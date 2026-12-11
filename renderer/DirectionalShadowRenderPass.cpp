@@ -7,6 +7,7 @@
 #include "light/shadow/directionalLightCSMShadow/directionalLightCSMShadow.h"
 #include "mesh/mesh.h"
 #include "renderer/PBRAlphaShadowBinder.h"
+#include "renderer/ShadowCulling.h"
 #include "renderer/ShadowMeshDraw.h"
 #include "renderer/ShaderLibrary.h"
 
@@ -59,9 +60,18 @@ ShadowRenderStats DirectionalShadowRenderPass::render(
 
 		shadowShader->begin();
 		shadowShader->setMat4("lightMatrix", lightMatrices[i]);
+
+		glm::vec4 frustumPlanes[6]{};
+		buildFrustumPlanes(lightMatrices[i], frustumPlanes);
+
 		for (const auto& mesh : meshes)
 		{
 			if (PBRAlphaShadowBinder::isAlphaMaskedPbrMesh(mesh))
+			{
+				continue;
+			}
+
+			if (!isMeshVisibleInFrustum(mesh, frustumPlanes))
 			{
 				continue;
 			}
@@ -79,6 +89,11 @@ ShadowRenderStats DirectionalShadowRenderPass::render(
 			alphaShadowShader->begin();
 			for (const auto& mesh : meshes)
 			{
+				if (!isMeshVisibleInFrustum(mesh, frustumPlanes))
+				{
+					continue;
+				}
+
 				if (!PBRAlphaShadowBinder::bindDirectional(alphaShadowShader, mesh, lightMatrices[i]))
 				{
 					continue;

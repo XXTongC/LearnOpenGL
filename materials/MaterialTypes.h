@@ -21,6 +21,9 @@ namespace GLframework
 		PhongShadowMaterial,
 		PhongCSMShadowMaterial,
 		PhongPointShadowMaterial,
+		UnlitTexturedMaterial,
+		AtmosphereMaterial,
+		PBRCelestialMaterial,
 	};
 
 	enum class PreStencilType

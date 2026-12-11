@@ -47,13 +47,19 @@ bool PBRSceneRenderPass::renderObject(
 ) const
 {
 	const auto material = mesh ? mesh->getMaterial() : nullptr;
-	if (!material || material->getMaterialType() != MaterialType::PBRMaterial)
+	if (!material)
+	{
+		return false;
+	}
+
+	const auto materialType = material->getMaterialType();
+	if (materialType != MaterialType::PBRMaterial && materialType != MaterialType::PBRCelestialMaterial)
 	{
 		return false;
 	}
 
 	RenderState::applyMaterialState(*material);
-	auto shader = shaderLibrary.get(MaterialType::PBRMaterial);
+	auto shader = shaderLibrary.get(materialType);
 	if (shader == nullptr)
 	{
 		return false;

@@ -14,7 +14,8 @@ namespace
 	bool isPbrMesh(const std::shared_ptr<Mesh>& mesh)
 	{
 		const auto material = mesh ? mesh->getMaterial() : nullptr;
-		return material && material->getMaterialType() == MaterialType::PBRMaterial;
+		const auto type = material ? material->getMaterialType() : MaterialType::PhongMaterial;
+		return type == MaterialType::PBRMaterial || type == MaterialType::PBRCelestialMaterial;
 	}
 
 	bool isTransparentMesh(const std::shared_ptr<Mesh>& mesh)

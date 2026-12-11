@@ -6,6 +6,7 @@
 
 #include "DebugControllerSectionRegistry.h"
 #include "DebugProfileControlSectionRegistry.h"
+#include "EditorSettingsSectionRegistry.h"
 #include "../inspector/SelectionInspectorProviderRegistry.h"
 
 namespace GL_EDITOR
@@ -16,6 +17,7 @@ namespace GL_EDITOR
 		DebugControllerSectionRegistry debugControllerSections{};
 		DebugProfileControlSectionRegistry pipelineProfileControls{};
 		DebugProfileControlSectionRegistry sceneProfileControls{};
+		EditorSettingsSectionRegistry editorSettingsSections{};
 		SelectionInspectorProviderRegistry selectionInspectors{};
 	};
 

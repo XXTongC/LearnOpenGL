@@ -5,6 +5,7 @@
 #include "RuntimePBRPassProfileVerification.h"
 #include "RuntimePBRPreparedSceneStatsVerification.h"
 #include "RuntimePBRSceneProbeVerification.h"
+#include "RuntimeSolarSystemVerification.h"
 #include "RuntimeVerificationConfig.h"
 
 namespace GL_RUNTIME
@@ -19,10 +20,12 @@ namespace GL_RUNTIME
 			return;
 		}
 
+		RuntimeSolarSystemVerification::applySolarSystemScene(context, config);
 		RuntimeEngineWorldVerification::addVerificationSceneProbes(context, config);
 		RuntimePBRSceneProbeVerification::addVerificationSceneProbes(context, config);
 		RuntimeImportedAssetVerification::addVerificationSceneProbes(context, config);
 		RuntimePBRPassProfileVerification::applyRendererPassProfile(context, config);
+		RuntimeSolarSystemVerification::enableGpuTimingProbe(context, config);
 		RuntimePBRPreparedSceneStatsVerification::reportPreparedScene(context, config);
 		RuntimeEngineWorldVerification::reportPreparedScene(context, config);
 	}

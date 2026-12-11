@@ -8418,3 +8418,101 @@
   - 已执行直接 CLI 空 module 组合检查：`x64\Debug\text2.exe --verify-renderer-backend-registry-noop --disable-sample-editor-ui-module --disable-core-editor-ui-module` 退出码为 0，确认 core/sample module 都禁用时 verification 路径仍不崩溃。
   - 已执行 full verification：`powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify_pbr.ps1 -SkipBuild -DiscardCaptures`，默认 verification mode 全部通过。
   - 本轮只增加 Editor UI module runtime policy/reapply active/pending/applied 可观察性，不修改 module policy、profile 文件格式、runtime reapply 时机、selection/edit transaction state、PBR pass、runtime frame pipeline 或 renderer backend contract；`imgui.ini` 仍是未处理的本地状态文件，本轮未触碰。
+
+- 启动第五百六十五轮 Editor Settings Section Registry：
+  - 继续 active goal：当前 goal 仍为 `继续推进项目，自行根据计划书决定下一步和自行进行测试`，因此不重复创建 goal，也不把长期重构目标标记完成。
+  - 已确认当前分支为 `codex/text2-refactor`，远端 `github/codex/text2-refactor` 已包含上一轮提交 `2399c9c Add editor UI module policy diagnostics`；本轮开始时只有 `imgui.ini` 是未处理本地状态文件。
+  - 已根据计划文档把 Editor UI module profile controls 提升到通用 Editor Settings section registry，避免后续系统设置继续直接堆到 Debug Controller 顶层。
+  - 新增 [EditorSettingsSectionRegistry.h](C:\Code\CodeOfC++\OpenGL_test\text2-refactor\tools\editor\EditorSettingsSectionRegistry.h)，定义 `EditorSettingsSection` 与 `EditorSettingsSectionRegistry`。
+  - 新增 [EditorSettingsPanel.h](C:\Code\CodeOfC++\OpenGL_test\text2-refactor\tools\editor\EditorSettingsPanel.h) 与 [EditorSettingsPanel.cpp](C:\Code\CodeOfC++\OpenGL_test\text2-refactor\tools\editor\EditorSettingsPanel.cpp)，注册 Debug Controller section `editor-settings`，统一绘制 active module registry 中的 settings sections。
+  - 更新 [EditorUiModuleRegistry.h](C:\Code\CodeOfC++\OpenGL_test\text2-refactor\tools\editor\EditorUiModuleRegistry.h)，`EditorUiModuleRegistries` 新增 `editorSettingsSections`。
+  - 更新 [EditorUiModuleComposition.cpp](C:\Code\CodeOfC++\OpenGL_test\text2-refactor\tools\editor\EditorUiModuleComposition.cpp)，core editor UI module 注册 settings panel 外壳，并把 `EditorUiModuleProfileControlsSection` 注册到 `editorSettingsSections`。
+  - 更新 [EditorUiModuleProfileControlsSection.h](C:\Code\CodeOfC++\OpenGL_test\text2-refactor\tools\editor\EditorUiModuleProfileControlsSection.h) 与 [EditorUiModuleProfileControlsSection.cpp](C:\Code\CodeOfC++\OpenGL_test\text2-refactor\tools\editor\EditorUiModuleProfileControlsSection.cpp)，注册入口从 `DebugControllerSectionRegistry&` 改为 `EditorSettingsSectionRegistry&`；保存、重载和 runtime apply 行为不变。
+  - 更新 [EditorUiModuleDiagnosticsSection.cpp](C:\Code\CodeOfC++\OpenGL_test\text2-refactor\tools\editor\EditorUiModuleDiagnosticsSection.cpp)，新增 Editor Settings section count。
+  - 更新 [text2.vcxproj](C:\Code\CodeOfC++\OpenGL_test\text2-refactor\text2.vcxproj) 与 [text2.vcxproj.filters](C:\Code\CodeOfC++\OpenGL_test\text2-refactor\text2.vcxproj.filters)，注册新增 settings panel / registry 文件。
+  - 已执行静态检查：确认 `EditorSettingsSectionRegistry`、`EditorSettingsPanel`、`editorSettingsSections`、`editor-settings` 与 `editor-ui-module-profile` 新注册链路均可检索。
+  - 已执行 `git diff --check`，通过；仅输出当前仓库已有的 LF/CRLF warning。
+  - 已执行 focused verification：`powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify_pbr.ps1 -NoLinkDebugInfo -Modes forward,engine-world-editor-create,renderer-backend-registry-noop -DiscardCaptures` 构建通过；3 个 focused verification mode 全部通过。
+  - 已执行直接 CLI 空 module 组合检查：`x64\Debug\text2.exe --verify-renderer-backend-registry-noop --disable-sample-editor-ui-module --disable-core-editor-ui-module` 退出码为 0，确认 core/sample module 都禁用时 settings registry 为空也不影响 verification 路径。
+  - 已执行 full verification：`powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify_pbr.ps1 -SkipBuild -DiscardCaptures`，默认 verification mode 全部通过。
+  - 本轮只改变 Editor UI module profile controls 的注册位置和 Settings 外壳，不修改 module policy、profile 文件格式、runtime reapply 时机、selection/edit transaction state、PBR pass、runtime frame pipeline 或 renderer backend contract；`imgui.ini` 仍是未处理的本地状态文件，本轮未触碰。
+启动第五百六十六轮 阴影视锥剔除与静态阴影缓存：
+  - 新增 `renderer/ShadowCulling.h`：方向光 CSM 层 frustum、点光 6 面 frustum 的 AABB 剔除；`isShadowCullable` 跳过 InstancedMesh。
+  - `framework/geometry` 增加 CPU 侧包围盒（构造时计算，`addVertex` 失效重算）。
+  - `framework/object` 增加 revision 计数（transform/visibility/mesh/parent），`getWorldRevision()` 合并父链。
+  - `PBRShadowAtlasRenderPass` 接入逐层逐面剔除与静态缓存 `ShadowAtlasCacheRevision`；未变化时跳过 clear + draw。
+  - `RendererFrameContext` 增加 `legacyShadowMapsNeeded`，`ShadowMaps`/`PointShadowRenderPass`/`DirectionalShadowRenderPass` 在没有 legacy 需求时提前返回。
+  - `application/RuntimeVerificationArgs.cpp` 增加 `--verify-frame-limit=N` 供基准测试。
+  - 验证：全量 34 modes 通过；PPM 与 baseline 逐字节一致；draw call 1584→483/470；A/B 帧时间 showcase 14.36→3.51ms、deferred 5.58→2.40ms、pressure 7.90→2.38ms。
+启动第五百六十七轮 点光阴影面级缓存：
+  - `PBRShadowAtlasRenderPass` 增加 `PointFaceCache`，按面保存内容指纹（光源矩阵 + 可见 caster 的指针/model matrix/alpha 标记/数量）。
+  - `renderPointAtlas` 两级判定：全局 revision 快速通道，有变化时逐面比较指纹，只重绘指纹变化的面。
+  - `cacheable == false`（InstancedMesh）时强制重绘；alpha-masked caster 计入指纹。
+  - 验证：全量 34 modes 通过；PPM 与 baseline 一致；静态捕获帧 facesRendered=0；长帧数 A/B showcase 3.25ms/308fps、pressure 2.00ms/500fps。
+
+启动第五百六十八轮 太阳系测试场景阶段 1：
+  - 新增 `UnlitTexturedMaterial`（枚举/binder/shader/vcxproj），太阳与地球夜球使用。
+  - 新增 `scene/solar/SolarSystemScene`：太阳 + 8 行星 + 地球夜球双球 hack（ε=0.002R），视觉压缩轨道/半径。
+  - 太阳以 PointLight(k0=1) 提供逐片元方向，方向光/聚光强度置 0 → 各行星亮面朝向太阳。
+  - 修复 `commonLight.glsl` 点光衰减除零（未用槽位 k0=0 → inf → NaN → Phong 全黑）。
+  - 新增 `--verify-solar-system`、`--verify-solar-system-earth`、`--solar-system` 三种入口。
+  - 验证：Debug 构建通过；两模式 PPM 两次运行逐字节一致；34 模式回归 passed。
+
+启动第五百六十九轮 太阳系测试场景阶段 1.4/1.5（星空 + 动画 + 木星特写）：
+  - 星空球：UnlitTexturedMaterial + 8k_stars_milky_way，半径 1200，cull GL_BACK + 关闭深度写。
+  - 公转：T = 60s·(r/23)^1.5；自转 2–30 s；夜球偏移方向每帧重算。
+  - `advanceFrame` 挂到 RuntimeFrameLifecycle，验证模式固定 1/60 步长，PPM 可复现。
+  - 新增 `--verify-solar-system-jupiter`（Option 1u<<28）+ `placeJupiterFocusCamera`。
+  - 三图出图、新基线三哈希；34 模式回归 passed。
+
+启动第五百七十轮 太阳系测试场景阶段 2（OrbitCameraRig + 聚焦过渡 + 交互 UI）：
+  - 新增 OrbitCameraRig（target/distance/yaw/pitch），写回相机 mPosition/mRight/mUp。
+  - RuntimeSolarSystemVerification 增加 1.2 s smoothstep 过渡与焦点跟随，聚焦方位取「天体→太阳 + 75°」。
+  - 新增 RuntimeSolarSystemUi：ImGui 天体面板 + 拖拽/滚轮/数字键/Esc。
+  - 交互模式打开 GUI 并旁路编辑器面板；新增 focus/orbit 两个验证模式。
+  - 交互截图三张与 focus/orbit 基线；34 模式回归 passed。
+
+启动第五百七十一轮 太阳系相机过渡升级（1+2+3+4）：
+  - 自适应时长 + smootherstep + 贝塞尔注视点（提前收敛）+ 对数距离鼓包 + 太阳避让 profile。
+  - 抽帧脚本 audit/transition_strip.py 与联系表 out/transition_strip.png。
+  - focus/orbit 终点哈希不变，34 模式回归 passed。
+
+启动第五百七十二轮 阶段 3.3 后处理曝光：
+  - 发现 screen.frag 的 Reinhard 分支忽略 exposure，修复为"先乘曝光再压亮"。
+  - 太阳系场景接管 PostProcessSettings：Reinhard + exposure 1.0；面板加曝光/色调映射控件。
+  - 6 个 solar 基线逐位不变，34 模式回归 passed。
+
+启动第五百七十三轮 阶段 3.5 大气边缘光：
+  - 新增 AtmosphereMaterial 材质与 atmosphere 着色器（Fresnel 加色、剔除正面、不写深度）。
+  - 地球加 1.09x 大气壳；四个地球相关基线重采，34 模式回归 passed。
+  - 按反馈把 Fresnel 硬边改成"视线最近距离 + 指数衰减 + shellFade"，壳放大到 2.0x；光晕连续淡出。
+
+启动第五百七十四轮 夜面灯光修复：
+  - 夜球挂载从世界坐标改为 pivot 局部偏移，自转角度单位修正。
+  - 地球验证基线改为垂直侧视；交互视角 +110°；34 模式回归 passed。
+## 第 576 轮（2026-12-11）单球昼夜材质 + 聚焦相位跟踪
+
+- 新增 `materials/celestialMaterial.h`、`shaders/celestial/celestial.{vert,frag}`，注册 `MaterialType::CelestialMaterial` 与 `bindCelestialMaterial`。
+- 地球改单球；删除夜球创建与 `advanceFrame` 夜球分支，`dayNightSpheres` 现在表示"带夜面贴图的天体数"（=1）。
+- 聚焦取景 `canonicalFocusYaw(index, offset)`：太阳方位 + 135°；过渡分支每帧重算；`orbitBy` 累加偏移。
+- 基线：focus `A3E650F5F…`、orbit `AA5450AF…`；34 模式回归通过。
+- 文档：`02-design.md` §14.9 增补取景/相位跟踪说明，`06-verification.md` 基线表更新。
+
+第 577 轮（2026-12-11）：太阳系 PBR 化——行星 PBRMaterial、地球 PBRCelestialMaterial 单球昼夜、PBRSceneRenderPass 接受新材质、太阳辐照 π 补偿、六条基线重采 + 34 模式回归。
+
+启动第五百七十八轮 阶段 4.4 性能测量 + 4.5 文档收尾：
+  - --verify-solar-system-timing：120 帧回读 GPU 逐 pass；修 profile reset 顺序。
+  - GPU 帧 2.1 ms 量级，阴影 ~38%，PBR 不透明 ~45%。
+  - 02/03/04/05/06 状态与基线同步。
+
+启动第五百七十九轮 测试场景代码审查：
+  - 月球滞后一帧、轨道线材质共享、死参数/死常量/旧 timing 块清理。
+  - 夜图 sRGB 解码 + 强度补偿；昼夜混合不再重复衰减 ambient。
+  - UI 数字键动态化 + 键盘捕获保护；Esc 恢复全景姿态。
+  - 六条基线重采、34 模式回归通过。
+
+启动第五百八十一轮 ISS-009 真实尺度开关：
+  - aAU/radiusEarth 表列 + realOrbitRadius/realDisplayRadius；两套布局共用公转/自转/轨道线。
+  - 全景距离 = 外圈 ×2.0；轨道线按布局半径建环。
+  - 面板复选框 + --solar-system-real-scale / --verify-solar-system-real-scale。
+  - 新基线 0BE61307…；默认 6 基线不变；34 模式通过。

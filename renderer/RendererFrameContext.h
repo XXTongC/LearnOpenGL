@@ -66,5 +66,10 @@ namespace GLframework
 		RendererFramePassProfile* framePassProfile{ nullptr };
 		RendererGpuTimerQueryPool* gpuTimerQueries{ nullptr };
 		RendererFrameStats* stats{ nullptr };
+
+		// True when the frame plan contains a pass that draws with legacy shaders
+		// (the only consumers of the legacy shadow maps). Filled by Renderer from
+		// the resolved pass plan before the passes run.
+		bool legacyShadowMapsNeeded{ false };
 	};
 }

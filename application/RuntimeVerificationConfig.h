@@ -19,6 +19,23 @@ namespace GL_RUNTIME
 		bool enableGpuTimingProbe{ false };
 	};
 
+	struct RuntimeSolarSystemVerificationConfig
+	{
+		bool enabled{ false };
+		bool earthFocus{ false };
+		bool jupiterFocus{ false };
+		bool saturnFocus{ false };
+		// Stage 2: start a cinematic focus transition to Earth once the scene
+		// is prepared. Used by the deterministic focus/orbit verification
+		// modes; the interactive path triggers it from the UI instead.
+		bool focusEarthTransition{ false };
+		// Extra yaw applied to the destination orbit pose of that transition.
+		float orbitYawOffsetDegrees{ 0.0f };
+		// ISS-009: use the real-scale layout (R = 40 * aAU^0.75, r = 1.2 *
+		// sqrt(rEarth)) instead of the compressed demo layout.
+		bool realScale{ false };
+	};
+
 	struct RuntimeVerificationConfig
 	{
 		bool enabled{ false };
@@ -28,5 +45,7 @@ namespace GL_RUNTIME
 		RuntimePBRVerificationConfig pbr{};
 		RuntimeEngineWorldVerificationConfig engineWorld{};
 		RuntimeRendererVerificationConfig renderer{};
+		RuntimeSolarSystemVerificationConfig solarSystem{};
 	};
 }
+

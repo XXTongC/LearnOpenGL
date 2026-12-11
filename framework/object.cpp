@@ -2,6 +2,16 @@
 
 using namespace GLframework;
 
+namespace
+{
+	std::uint64_t gTransformRevision = 0;
+}
+
+std::uint64_t Object::getTransformRevision()
+{
+	return gTransformRevision;
+}
+
 glm::vec3 Object::getDirection() const
 {
 	auto modelMatrix = glm::mat3(this->getModelMatrix());
@@ -31,24 +41,70 @@ glm::vec3 Object::getPosition() const
 
 glm::mat4 Object::getModelMatrix() const
 {
-	glm::mat4 parentModleMatrix{ 1.0f };
-	if(mParent!=nullptr)
+	return ensureWorldMatrix();
+}
+
+const glm::mat3& Object::getNormalMatrix() const
+{
+	ensureWorldMatrix();
+	if (mNormalDirty)
 	{
-		parentModleMatrix = mParent->getModelMatrix();
+		mNormalMatrix = glm::transpose(glm::inverse(glm::mat3(mWorldMatrix)));
+		mNormalDirty = false;
 	}
+	return mNormalMatrix;
+}
 
-	//˳������ -> ��ת -> ƽ��
-	glm::mat4 transform{ 1.0f };
+const glm::mat4& Object::ensureWorldMatrix() const
+{
+	if (mWorldDirty)
+	{
+		const glm::mat4 parentModelMatrix = (mParent != nullptr)
+			? mParent->ensureWorldMatrix()
+			: glm::mat4(1.0f);
 
-	transform = glm::scale(transform, mScale);
+		mWorldMatrix = parentModelMatrix
+			* glm::translate(glm::mat4(1.0f), mPosition)
+			* buildLocalMatrix();
 
-	//��ת˳��pitch yaw roll
-	transform = glm::rotate(transform, glm::radians(mAngleX), glm::vec3(1.0f, 0.0f, 0.0f));
-	transform = glm::rotate(transform, glm::radians(mAngleY), glm::vec3(0.0f, 1.0f, 0.0f));
-	transform = glm::rotate(transform, glm::radians(mAngleZ), glm::vec3(0.0f, 0.0f, 1.0f));
+		mWorldDirty = false;
+		mNormalDirty = true;
+	}
+	return mWorldMatrix;
+}
 
-	transform = parentModleMatrix * glm::translate(glm::mat4(1.0f),mPosition) * transform;
-	return transform;
+glm::mat4 Object::buildLocalMatrix() const
+{
+	if (mLocalDirty)
+	{
+		//˳������ -> ��ת -> ƽ��
+		glm::mat4 transform{ 1.0f };
+
+		transform = glm::scale(transform, mScale);
+
+		//��ת˳��pitch yaw roll
+		transform = glm::rotate(transform, glm::radians(mAngleX), glm::vec3(1.0f, 0.0f, 0.0f));
+		transform = glm::rotate(transform, glm::radians(mAngleY), glm::vec3(0.0f, 1.0f, 0.0f));
+		transform = glm::rotate(transform, glm::radians(mAngleZ), glm::vec3(0.0f, 0.0f, 1.0f));
+
+		mLocalMatrix = transform;
+		mLocalDirty = false;
+	}
+	return mLocalMatrix;
+}
+
+void Object::markWorldDirty()
+{
+	++gTransformRevision;
+	mWorldDirty = true;
+	mNormalDirty = true;
+	for (const auto& child : mChildren)
+	{
+		if (child != nullptr)
+		{
+			child->markWorldDirty();
+		}
+	}
 }
 
 glm::vec3 Object::getScale() const
@@ -59,26 +115,35 @@ glm::vec3 Object::getScale() const
 void Object::rotateX(float angle)
 {
 	mAngleX += angle;
+	mLocalDirty = true;
+	markWorldDirty();
 }
 
 void Object::rotateY(float angle)
 {
 	mAngleY += angle;
+	mLocalDirty = true;
+	markWorldDirty();
 }
 
 void Object::rotateZ(float angle)
 {
 	mAngleZ += angle;
+	mLocalDirty = true;
+	markWorldDirty();
 }
 
 void Object::setPosition(glm::vec3 pos)
 {
 	mPosition = pos;
+	markWorldDirty();
 }
 
 void Object::setScale(glm::vec3 scale)
 {
 	mScale = scale;
+	mLocalDirty = true;
+	markWorldDirty();
 }
 
 void Object::setName(const std::string& name)
@@ -104,6 +169,7 @@ void Object::addChild(std::shared_ptr<Object> obj)
 	mChildren.push_back(obj);
 	// 3. �����¼���ĺ������ĸ�����˭
 	obj->mParent = this->getShared();
+	obj->markWorldDirty();
 }
 
 std::vector<std::shared_ptr<Object>> Object::getChildren()
@@ -119,6 +185,7 @@ std::shared_ptr<Object> Object::getParent()
 void Object::addParent(std::shared_ptr<Object> obj)
 {
 	mParent = obj;
+	markWorldDirty();
 }
 
 ObjectType Object::getType() const
@@ -134,15 +201,21 @@ void Object::setType(ObjectType type)
 void Object::setAngleX(float angle)
 {
 	mAngleX = angle;
+	mLocalDirty = true;
+	markWorldDirty();
 }
 
 void Object::setAngleY(float angle)
 {
 	mAngleY = angle;
+	mLocalDirty = true;
+	markWorldDirty();
 }
 
 void Object::setAngleZ(float angle)
 {
 	mAngleZ = angle;
+	mLocalDirty = true;
+	markWorldDirty();
 }
 

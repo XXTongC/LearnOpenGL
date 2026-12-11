@@ -107,6 +107,20 @@ namespace
 			return;
 		}
 
+		// The legacy shadow renderer only feeds legacy scene shaders. When the
+		// frame plan contains no legacy-drawing pass, that depth data would be
+		// pure cost with nothing sampling it.
+		if (!context.legacyShadowMapsNeeded)
+		{
+			return;
+		}
+
+		if (context.renderQueue->getLegacyOpacityObjects().empty() &&
+			context.renderQueue->getLegacyTransparentObjects().empty())
+		{
+			return;
+		}
+
 		const auto stats = context.shadowRenderer->render(
 			context.camera,
 			context.renderQueue->getOpacityObjects(),

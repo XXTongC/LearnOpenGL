@@ -1,8 +1,8 @@
 #include "EditorUiModuleProfileControlsSection.h"
 
 #include "DebugControllerContext.h"
-#include "DebugControllerSectionRegistry.h"
 #include "DebugSectionRegistration.h"
+#include "EditorSettingsSectionRegistry.h"
 #include "EditorUiModuleProfile.h"
 #include "EditorUiModuleProfileConfig.h"
 #include "../../third_party/imgui/imgui.h"
@@ -12,7 +12,7 @@
 
 namespace
 {
-	constexpr int kEditorUiModuleProfileControlsOrder = 860;
+	constexpr int kEditorUiModuleProfileControlsOrder = 100;
 
 	void drawEditorUiModuleProfileControls(const GL_EDITOR::DebugControllerContext& context)
 	{
@@ -90,7 +90,7 @@ namespace
 	}
 }
 
-void GL_EDITOR::registerEditorUiModuleProfileControlsSection(DebugControllerSectionRegistry& registry)
+void GL_EDITOR::registerEditorUiModuleProfileControlsSection(EditorSettingsSectionRegistry& registry)
 {
 	registerRequiredDebugSection(registry, {
 		"editor-ui-module-profile",

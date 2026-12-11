@@ -1,0 +1,90 @@
+#pragma once
+
+#include <string>
+#include <vector>
+
+namespace GLframework
+{
+	struct AppRuntimeContext;
+	struct PostProcessSettings;
+}
+
+namespace GL_RUNTIME
+{
+	struct RuntimeVerificationConfig;
+
+	class RuntimeSolarSystemVerification
+	{
+	public:
+		// Replaces the off-screen scene with the solar-system scene when the
+		// verification config asks for it. Must run after scene infrastructure
+		// preparation and before probes/stats are reported.
+		static void applySolarSystemScene(
+			GLframework::AppRuntimeContext& context,
+			const RuntimeVerificationConfig& verification
+		);
+
+		// Advances the orbital/spin animation and the orbit camera. Called once
+		// per frame with the frame delta, before rendering, so captures stay
+		// deterministic.
+		static void advanceFrame(
+			GLframework::AppRuntimeContext& context,
+			const RuntimeVerificationConfig& verification,
+			float deltaSeconds
+		);
+
+		// Re-enables the renderer's per-pass GPU queries for the solar timing
+		// probe. Must run after the PBR pass-profile verification step, which
+		// resets the profile to its defaults.
+		static void enableGpuTimingProbe(
+			GLframework::AppRuntimeContext& context,
+			const RuntimeVerificationConfig& verification
+		);
+
+		static bool isActive();
+
+		// Body list used by the focus UI: index 0 is the sun, 1..N are planets.
+		static int bodyCount();
+		static std::string bodyName(int index);
+		static int focusedBody();
+		static float focusedDistance();
+
+		// index >= 0 focuses that body (0 = sun), -1 returns to the overview.
+		static void requestFocus(int index);
+		static void requestOverview();
+		static void orbitBy(float deltaYawDegrees, float deltaPitchDegrees);
+		static void zoomBy(float wheelSteps);
+
+		// Runtime tuning for the focus-flight duration model, exposed by the
+		// Solar System panel so the feel can be dialled in without a rebuild.
+		static float transitionTravelSecondsPerRatio();
+		static void setTransitionTravelSecondsPerRatio(float value);
+		static float maxTransitionSeconds();
+		static void setMaxTransitionSeconds(float value);
+		// Live simulation controls (default 1): animation speed, orbit
+		// distance multiplier, and the spacing exponent between planets
+		// around Earth.
+		static float simulationTimeScale();
+		static void setSimulationTimeScale(float value);
+		static float orbitRadiusScale();
+		static void setOrbitRadiusScale(float value);
+
+		// ISS-009: swap between the compressed demo layout and the real-scale
+		// layout (R = 40 * aAU^0.75, r = 1.2 * sqrt(rEarth)). Rebuilds the scene
+		// in place, keeps the simulation clock and resets the camera to the
+		// overview pose that fits the new layout.
+		static void setRealScale(bool enabled);
+		static bool realScale();
+		static float orbitSpacing();
+		static void setOrbitSpacing(float value);
+
+		// Post-process controls (solar scene only). The solar profile starts
+		// on Reinhard tone mapping so the sun keeps highlight detail, and the
+		// panel can retune exposure without touching the PBR scene defaults.
+		static float exposure();
+		static void setExposure(float value);
+		static int toneMappingMode();
+		static void setToneMappingMode(int value);
+	};
+}
+

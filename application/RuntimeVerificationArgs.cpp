@@ -1,5 +1,6 @@
 #include "RuntimeVerificationArgs.h"
 
+#include <cstdlib>
 #include <limits>
 #include <string>
 
@@ -36,7 +37,13 @@ namespace
 		OptionEngineWorldMinimalScene = 1u << 22,
 		OptionEngineWorldEditorCreate = 1u << 23,
 		OptionEngineWorldScenePackageRoundTrip = 1u << 24,
-		OptionRendererBackendNoOp = 1u << 25
+		OptionRendererBackendNoOp = 1u << 25,
+		OptionSolarSystemScene = 1u << 26,
+		OptionSolarSystemEarthFocus = 1u << 27,
+		OptionSolarSystemJupiterFocus = 1u << 28,
+		OptionSolarSystemFocusTransition = 1u << 29,
+		OptionSolarSystemOrbitOffset = 1u << 30,
+		OptionSolarSystemSaturnFocus = 1u << 31
 	};
 
 	struct RuntimeVerificationModeDescriptor
@@ -46,6 +53,8 @@ namespace
 		unsigned int options{ OptionNone };
 		int tileSizeOverride{ 0 };
 		float tiledLightCutoffOverride{ 0.0f };
+		bool solarTimingProbe{ false };
+		bool solarRealScale{ false };
 	};
 
 	constexpr unsigned int kDeferredPbrOptions =
@@ -86,7 +95,15 @@ namespace
 		{ "--verify-engine-world-minimal-scene", "out/engine_world_minimal_scene_verification.ppm", kDeferredPbrOptions | OptionEngineWorldMinimalScene },
 		{ "--verify-engine-world-editor-create", "out/engine_world_editor_create_verification.ppm", kDeferredPbrOptions | OptionEngineWorldMinimalScene | OptionEngineWorldEditorCreate },
 		{ "--verify-engine-world-scene-package", "out/engine_world_scene_package_verification.ppm", kDeferredPbrOptions | OptionEngineWorldMinimalScene | OptionEngineWorldScenePackageRoundTrip },
-		{ "--verify-renderer-backend-registry-noop", "out/renderer_backend_registry_noop_verification.ppm", OptionRendererBackendNoOp }
+		{ "--verify-renderer-backend-registry-noop", "out/renderer_backend_registry_noop_verification.ppm", OptionRendererBackendNoOp },
+		{ "--verify-solar-system", "out/solar_system_verification.ppm", OptionSolarSystemScene },
+		{ "--verify-solar-system-earth", "out/solar_system_earth_verification.ppm", OptionSolarSystemScene | OptionSolarSystemEarthFocus },
+		{ "--verify-solar-system-jupiter", "out/solar_system_jupiter_verification.ppm", OptionSolarSystemScene | OptionSolarSystemJupiterFocus },
+		{ "--verify-solar-system-saturn", "out/solar_system_saturn_verification.ppm", OptionSolarSystemScene | OptionSolarSystemSaturnFocus },
+		{ "--verify-solar-system-focus", "out/solar_system_focus_verification.ppm", OptionSolarSystemScene | OptionSolarSystemFocusTransition },
+		{ "--verify-solar-system-orbit", "out/solar_system_orbit_verification.ppm", OptionSolarSystemScene | OptionSolarSystemFocusTransition | OptionSolarSystemOrbitOffset },
+		{ "--verify-solar-system-timing", "out/solar_system_timing_verification.ppm", OptionSolarSystemScene, 0, 0.0f, true },
+		{ "--verify-solar-system-real-scale", "out/solar_system_real_scale_verification.ppm", OptionSolarSystemScene, 0, 0.0f, false, true }
 	};
 
 	bool hasArgument(int argc, char** argv, const std::string& expected)
@@ -129,6 +146,7 @@ namespace
 		auto& pbrDeferred = pbr.deferred;
 		auto& engineWorld = verification.engineWorld;
 		auto& renderer = verification.renderer;
+		auto& solarSystem = verification.solarSystem;
 		if (mode.capturePath != nullptr)
 		{
 			verification.capturePath = mode.capturePath;
@@ -158,11 +176,42 @@ namespace
 		pbrProbes.enablePbrClusteredStatsReadback |= hasOption(mode.options, OptionPbrClusteredStatsReadback);
 		pbrProbes.enablePbrLightPressureProbe |= hasOption(mode.options, OptionPbrLightPressureProbe);
 		renderer.enableGpuTimingProbe |= hasOption(mode.options, OptionRendererGpuTimingProbe);
+		solarSystem.enabled |= hasOption(mode.options, OptionSolarSystemScene);
+		solarSystem.earthFocus |= hasOption(mode.options, OptionSolarSystemEarthFocus);
+		solarSystem.jupiterFocus |= hasOption(mode.options, OptionSolarSystemJupiterFocus);
+		solarSystem.saturnFocus |= hasOption(mode.options, OptionSolarSystemSaturnFocus);
+		solarSystem.focusEarthTransition |= hasOption(mode.options, OptionSolarSystemFocusTransition);
+		solarSystem.realScale |= mode.solarRealScale;
+		if (mode.solarTimingProbe)
+		{
+			renderer.enableGpuTimingProbe = true;
+		}
+		if (hasOption(mode.options, OptionSolarSystemOrbitOffset))
+		{
+			solarSystem.orbitYawOffsetDegrees = 40.0f;
+		}
 		pbrDeferred.disablePbrDeferredTiledLights |= hasOption(mode.options, OptionDisablePbrDeferredTiledLights);
 		if (hasOption(mode.options, OptionRendererGpuTimingProbe))
 		{
 			verification.maxFrames = 5;
 			verification.captureFrame = 5;
+		}
+
+		if (mode.solarTimingProbe)
+		{
+			// 120 frames at the fixed 1/60 s step: long enough to average the
+			// warm-up away, short enough to keep the run under ~10 s.
+			verification.maxFrames = 120;
+			verification.captureFrame = 120;
+		}
+
+		if (hasOption(mode.options, OptionSolarSystemFocusTransition))
+		{
+			// Focus flights now scale with the travelled distance (up to 3 s),
+			// so capture at 240 frames (4 s) to be safely past the settle for
+			// every hop and to show the destination pose, not a blend.
+			verification.maxFrames = 240;
+			verification.captureFrame = 240;
 		}
 
 		if (mode.tileSizeOverride > 0)
@@ -233,6 +282,29 @@ namespace
 		}
 	}
 
+	void applyVerificationFrameLimit(GL_RUNTIME::RuntimeApplicationShellConfig& config, int argc, char** argv)
+	{
+		const std::string prefix = "--verify-frame-limit=";
+		for (int index = 1; index < argc; ++index)
+		{
+			const std::string argument = argv[index];
+			if (argument.rfind(prefix, 0) != 0)
+			{
+				continue;
+			}
+
+			const long limit = std::strtol(argument.c_str() + prefix.size(), nullptr, 10);
+			if (limit > 0 && limit <= std::numeric_limits<int>::max())
+			{
+				config.verification.maxFrames = static_cast<int>(limit);
+				// Capture on the last frame so that profiling runs report GPU
+				// timings after the deferred readback has settled instead of the
+				// first, still cold, frames.
+				config.verification.captureFrame = static_cast<int>(limit);
+			}
+		}
+	}
+
 	void applyInteractivePbrShowcaseMode(GL_RUNTIME::RuntimeApplicationShellConfig& config)
 	{
 		applyRuntimeVerificationDefaults(config);
@@ -247,16 +319,51 @@ namespace
 		};
 		applyRuntimeVerificationMode(config, showcaseMode);
 	}
+
+	void applyInteractiveSolarSystemMode(GL_RUNTIME::RuntimeApplicationShellConfig& config)
+	{
+		applyRuntimeVerificationDefaults(config);
+		// The demo needs the ImGui overlay for the body list and for mouse
+		// input, but none of the editor panels that come with the runtime.
+		config.enableGui = true;
+		config.enableCoreEditorUiModule = false;
+		config.coreEditorUiModuleCommandLineOverride = true;
+		config.enableSampleEditorUiModule = false;
+		config.sampleEditorUiModuleCommandLineOverride = true;
+		config.verification.maxFrames = std::numeric_limits<int>::max();
+		config.verification.captureFrame = std::numeric_limits<int>::max();
+
+		RuntimeVerificationModeDescriptor solarMode{
+			"--solar-system",
+			nullptr,
+			OptionSolarSystemScene
+		};
+		applyRuntimeVerificationMode(config, solarMode);
+	}
 }
 
 GL_RUNTIME::RuntimeApplicationShellConfig GL_RUNTIME::makeShellConfigFromArguments(int argc, char** argv)
 {
 	RuntimeApplicationShellConfig config{};
-	if (!applyRequestedRuntimeVerificationModes(config, argc, argv)
-		&& hasArgument(argc, argv, "--pbr-showcase-spheres"))
+	if (!applyRequestedRuntimeVerificationModes(config, argc, argv))
 	{
-		applyInteractivePbrShowcaseMode(config);
+		if (hasArgument(argc, argv, "--pbr-showcase-spheres"))
+		{
+			applyInteractivePbrShowcaseMode(config);
+		}
+		else if (hasArgument(argc, argv, "--solar-system"))
+		{
+			applyInteractiveSolarSystemMode(config);
+		}
+	}
+	if (hasArgument(argc, argv, "--solar-system-real-scale"))
+	{
+		config.verification.solarSystem.realScale = true;
 	}
 	applyEditorUiModuleArguments(config, argc, argv);
+	applyVerificationFrameLimit(config, argc, argv);
 	return config;
 }
+
+
+

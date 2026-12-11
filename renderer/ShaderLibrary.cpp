@@ -23,6 +23,9 @@ void GLframework::ShaderLibrary::initialize()
 	mMaterialShaders[MaterialType::PhongShadowMaterial] = createShader("shaders/phong/phongShadow.vert", "shaders/phong/phongShadow.frag");
 	mMaterialShaders[MaterialType::PhongCSMShadowMaterial] = createShader("shaders/phongCSMShadow/phongCSMShadow.vert", "shaders/phongCSMShadow/phongCSMShadow.frag");
 	mMaterialShaders[MaterialType::PhongPointShadowMaterial] = createShader("shaders/phongPointShadow/phongPointShadow.vert", "shaders/phongPointShadow/phongPointShadow.frag");
+	mMaterialShaders[MaterialType::UnlitTexturedMaterial] = createShader("shaders/unlit/unlit.vert", "shaders/unlit/unlit.frag");
+	mMaterialShaders[MaterialType::AtmosphereMaterial] = createShader("shaders/atmosphere/atmosphere.vert", "shaders/atmosphere/atmosphere.frag");
+	mMaterialShaders[MaterialType::PBRCelestialMaterial] = createShader("shaders/pbr/pbr_celestial.vert", "shaders/pbr/pbr_celestial.frag");
 
 	mShadowShader = createShader("shaders/shadow/shadow.vert", "shaders/shadow/shadow.frag");
 	mShadowDistanceShader = createShader("shaders/shadowDistance/shadowDistance.vert", "shaders/shadowDistance/shadowDistance.frag");

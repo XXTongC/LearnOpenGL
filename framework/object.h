@@ -1,5 +1,6 @@
 #pragma once
 #include "core.h"
+#include <cstdint>
 #include <string>
 
 namespace GLframework
@@ -58,7 +59,13 @@ namespace GLframework
 		std::string getName() const;
 
 		glm::mat4 getModelMatrix() const;
+		const glm::mat3& getNormalMatrix() const;
 		glm::vec3 getDirection() const;
+
+		// Monotonic counter bumped whenever any object transform or hierarchy
+		// changes (including children of a moved parent). Shadow-map caches use
+		// it to skip re-rendering depth that cannot have changed.
+		static std::uint64_t getTransformRevision();
 
 	protected:
 		glm::vec3 mPosition{ 0.0f };
@@ -71,5 +78,17 @@ namespace GLframework
 		std::shared_ptr<Object>					mParent = nullptr;
 		
 		ObjectType mType;
+
+	private:
+		const glm::mat4& ensureWorldMatrix() const;
+		glm::mat4        buildLocalMatrix() const;
+		void             markWorldDirty();
+
+		mutable glm::mat4 mWorldMatrix{ 1.0f };
+		mutable glm::mat3 mNormalMatrix{ 1.0f };
+		mutable glm::mat4 mLocalMatrix{ 1.0f };
+		mutable bool      mWorldDirty{ true };
+		mutable bool      mNormalDirty{ true };
+		mutable bool      mLocalDirty{ true };
 	};
 }

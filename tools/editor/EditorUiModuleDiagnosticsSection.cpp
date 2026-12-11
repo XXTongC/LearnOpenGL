@@ -65,6 +65,7 @@ namespace
 		ImGui::Text("Debug Controller Sections: %d", static_cast<int>(modules->debugControllerSections.sectionCount()));
 		ImGui::Text("Pipeline Profile Sections: %d", static_cast<int>(modules->pipelineProfileControls.sectionCount()));
 		ImGui::Text("Scene Profile Sections: %d", static_cast<int>(modules->sceneProfileControls.sectionCount()));
+		ImGui::Text("Editor Settings Sections: %d", static_cast<int>(modules->editorSettingsSections.sectionCount()));
 		ImGui::Text("Selection Inspector Providers: %d", static_cast<int>(modules->selectionInspectors.providerCount()));
 
 		ImGui::Separator();

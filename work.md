@@ -1,4 +1,4 @@
-# 重构工作文档
+﻿# 重构工作文档
 
 ## 目的
 
@@ -11150,3 +11150,270 @@ Subagent 审查：
 
 - 这是 Editor UI Module Policy Diagnostics slice，只增加 runtime editor UI module policy/reapply 的 active/pending/applied 可观察性；不改变 module policy、profile 文件格式、runtime reapply 时机、selection/edit transaction state、PBR pass、runtime frame pipeline 或 renderer backend contract。
 - 下一步建议把 profile controls section 提升为更通用的 Editor Settings section registry，或进入下一类 UI provider/system settings 的模块化边界；当前仍不建议继续扩张 PBR 功能。
+
+### 2026-06-01 Editor Settings Section Registry
+
+本轮把上一轮仍挂在 Debug Controller 顶层的 `EditorUiModuleProfileControlsSection` 提升到更通用的 Editor Settings section registry。目标是建立一条“模块注册 settings section，Debug Controller 只提供统一 Settings 外壳”的路径，后续新增系统设置 UI 不再需要直接往 Debug Controller 顶层堆 section。
+
+新增与修改：
+
+- 新增 `tools/editor/EditorSettingsSectionRegistry.h`，定义 `EditorSettingsSection` 与 `EditorSettingsSectionRegistry`，继续复用 `KeyedSectionRegistry` 的 key/order/duplicate diagnostics。
+- 新增 `tools/editor/EditorSettingsPanel.h/.cpp`，注册 Debug Controller section `editor-settings`，绘制当前 active module registries 中的 `editorSettingsSections`。
+- `EditorUiModuleRegistries` 新增 `editorSettingsSections` registry。
+- `EditorUiModuleComposition.cpp` 中 core editor UI module 现在注册 `Editor Settings` Debug Controller 外壳，并把 `EditorUiModuleProfileControlsSection` 注册到 `registries.editorSettingsSections`。
+- `EditorUiModuleProfileControlsSection.h/.cpp` 的注册入口改为接收 `EditorSettingsSectionRegistry&`；section key 仍为 `editor-ui-module-profile`，UI 行为与 Save / Reload / Apply 语义不变。
+- `EditorUiModuleDiagnosticsSection.cpp` 新增 `Editor Settings Sections` count，方便观察 settings registry 是否被 active module 组合注册。
+- `text2.vcxproj` 与 `text2.vcxproj.filters` 已注册新增 settings panel / registry 文件。
+
+已完成验证：
+
+- 静态检查确认 `EditorSettingsSectionRegistry`、`EditorSettingsPanel`、`editorSettingsSections`、`editor-settings` 与 `editor-ui-module-profile` 新注册链路均可检索。
+- `git diff --check` 已通过，仅保留当前仓库已有的 LF/CRLF warning。
+- focused verification：`powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify_pbr.ps1 -NoLinkDebugInfo -Modes forward,engine-world-editor-create,renderer-backend-registry-noop -DiscardCaptures` 已通过，MSBuild 编译了 `EditorSettingsPanel.cpp`、`EditorUiModuleComposition.cpp`、`EditorUiModuleDiagnosticsSection.cpp`、`EditorUiModuleProfileControlsSection.cpp` 与 `EditorUiModuleRegistry.cpp`。
+- 直接 CLI 空 module 组合检查：`x64\Debug\text2.exe --verify-renderer-backend-registry-noop --disable-sample-editor-ui-module --disable-core-editor-ui-module` 已通过，确认 core/sample module 都禁用时 settings registry 为空也不影响 verification 路径。
+- full verification：`powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify_pbr.ps1 -SkipBuild -DiscardCaptures` 已通过，默认 verification mode 全部通过。
+
+结论：
+
+- 这是 Editor Settings Section Registry slice，只改变 Editor UI module profile controls 的注册位置和 Settings 外壳，不改变 module policy、profile 文件格式、runtime reapply 时机、selection/edit transaction state、PBR pass、runtime frame pipeline 或 renderer backend contract。
+- 下一步建议把更多系统级设置入口逐步迁入 `EditorSettingsSectionRegistry`，或为 sample/external editor module 增加一个 settings section 示例，验证 settings registry 不是只服务 core module。
+
+### 2026-12-10 阴影视锥剔除与静态阴影缓存
+
+背景：性能分析确认 `PBRShadowAtlasRenderPass` 占 CPU 样本约 39.8%，静态 showcase 场景每帧都要重复渲染 1584 次点光阴影与 165 次方向光阴影，且 legacy `ShadowMaps` pass 与 PBR atlas 会重复渲染同一批 caster。
+
+改动：
+
+- 新增 `renderer/ShadowCulling.h`（header-only）：`computeShadowCullBounds`（方向光按 5 层 CSM frustum、点光按 6 面 frustum）、`buildFrustumPlanes`、`boundsIntersectFrustum`、`isMeshVisibleInFrustum`、`isShadowCullable`。
+- `framework/geometry.h/.cpp`：新增 `getBounds/getBoundsCenter/getBoundsRadius`，包围盒在构造时由顶点 positions 计算，`addVertex` 后失效重算。
+- `framework/object.h/.cpp`：新增 revision 计数（`mTransformRevision/mVisibilityRevision/mMeshRevision/mParentRevision/mWorldRevision`），各 setter 触发 `markWorldDirty()`，`getWorldRevision()` 合并父链 revision。
+- `renderer/RendererFrameContext.h` 新增 `legacyShadowMapsNeeded`，由 `renderer.cpp` 扫描 pass plan 设置；`RendererFramePassRegistry.cpp` 的 `ShadowMaps` 在没有 legacy 需求时提前返回。
+- `renderer/PBRShadowAtlasRenderPass.h/.cpp`：方向光逐层剔除、点光逐面剔除；新增静态缓存 `ShadowAtlasCacheRevision`，按方向层/点面记录光源矩阵、caster 集合 revision 哈希与渲染标记，未变化时跳过 clear + draw。
+- `PointShadowRenderPass.cpp`、`DirectionalShadowRenderPass.cpp` 接入同一剔除与 legacy 需求判断；`text2.vcxproj` 与 `.filters` 注册新头文件。
+- `application/RuntimeVerificationArgs.cpp` 新增 `--verify-frame-limit=N`（仅用于基准测试，默认行为不变）。
+
+验证：
+
+- 全量 verification（34 modes，Debug）全部通过。
+- PPM 像素一致性：showcase `664A137C…`、deferred `9F84BA87…`，baseline 与 cached 构建 SHA256 完全一致。
+- draw call：showcase 方向光 165→147/152、点光 1584→483/470；legacy shadow 1584→0（showcase）。
+- A/B 帧时间（/O2、`--verify-frame-limit=220`、排除启动）：showcase 14.36→3.51ms（4.1×）、deferred 5.58→2.40ms（2.3×）、pressure 7.90→2.38ms（3.3×）。
+
+结论：静态阴影缓存把静态场景的阴影重渲成本降到接近 0；编辑/动画场景仍按 revision 回退逐帧重渲。
+
+下一步建议：把缓存失效粒度细化到单层/单面（例如仅某盏点光移动时只重渲该光 6 面），并评估方向光 CSM 层与点光面共享 caster 列表的成本。
+
+### 2026-12-10 点光阴影面级缓存
+
+背景：上一轮的静态阴影缓存以全局 `Object::getTransformRevision()` 作为点光图集的整体失效条件，场景中任意一个物体运动都会让 48 个点光面全部重绘，动态场景退化为全量。
+
+改动：
+
+- `PBRShadowAtlasRenderPass::ShadowAtlasCache` 新增 `PointFaceCache`（`valid/contentHash/depthTexture/resolution`），按 `atlasPointIndex * 6 + face` 索引。
+- `renderPointAtlas` 改为两级判定：全局 revision 未变时走快速通道直接返回；有变化时逐面计算内容指纹（光源矩阵 + 该面 frustum 内 caster 的指针、model matrix、alpha-masked 标记、数量），指纹相同则跳过 `glClear` + draw。
+- 快速通道增加 `pointLightCount` 校验；`cacheable == false`（存在 InstancedMesh）时强制重绘，避免实例变换漏检。
+- alpha-masked caster 参与指纹，保证 alpha pass 内容变化也能触发对应面重绘。
+
+验证：
+
+- 全量 verification 34 modes 通过。
+- PPM 与 baseline 一致：showcase `664A137C…`、deferred `9F84BA87…`。
+- 静态场景捕获帧 `pbrShadowAtlasPointFacesRendered=0`（整张图集复用），说明快速通道生效。
+- 长帧数 A/B（`--verify-frame-limit=220` 与 `820`，取 600 帧差值）：showcase 3.25 ms / 308 fps，pressure 2.00 ms / 500 fps。
+
+说明：当前 verification 场景没有运动物体，面级失效路径由指纹逻辑保证，尚未有自动化的“单物体运动只重绘 N 个面”回归用例；后续可加一个旋转 caster 的验证 mode。
+
+下一步建议：方向光 CSM 层同样改为逐层指纹；并为面级缓存补动态场景的 PPM 回归。
+
+### 2026-12-11 太阳系测试场景阶段 1（Unlit 材质 / 太阳点光 / 地球双球 / 入口）
+
+背景：按 `C:\Users\asus\Desktop\works\Render\docs` 的太阳系测试场景计划，阶段 1 目标为"能看"：太阳 + 8 行星可渲染、行星亮面朝向太阳、地球昼夜可辨，并能用验证模式出固定帧图。
+
+改动：
+
+- 新增 `UnlitTexturedMaterial`（`materials/unlitTexturedMaterial.h/.cpp`）：`setDiffuseTexture` + `setIntensity`，`MaterialType::UnlitTexturedMaterial`，`MaterialBinder` 增加 `bindUnlitTexturedMaterial`，`ShaderLibrary` 注册 `shaders/unlit/unlit.vert|.frag`，vcxproj/filters 同步。
+- 新增 `scene/solar/SolarSystemScene.h/.cpp`：`buildSolarSystem` 装配 10 个网格（太阳 Unlit + 8 行星 Phong + 地球夜球 Unlit）；视觉压缩尺度（轨道 10–90、半径 1.2–5、太阳半径 8）；`placeOverviewCamera` / `placeEarthFocusCamera` / `formatSolarSystemStats`。
+- 新增 `application/RuntimeSolarSystemVerification.h/.cpp`：替换 `context.renderResources.sceneOffScreen()` 为太阳系 Scene；太阳点光 `color(1,0.96,0.90)`、`intensity=1`、`setK(0,0,1)` 恒定衰减、`setShadow(false)`；方向光/聚光强度置 0；相机 near 0.1 / far 6000。
+- `RuntimeVerificationConfig` 增加 `solarSystem{enabled, earthFocus}`；`RuntimeVerificationArgs` 增加 `--verify-solar-system`、`--verify-solar-system-earth`、`--solar-system`（option 位 1<<26 / 1<<27）。
+- `RuntimeVerificationPreparedSceneLifecycle` 在 engine world 探针之前应用太阳系场景。
+- 修复 `shaders/common/commonLight.glsl` 点光衰减除零：`max(k2*d²+k1*d+k0, 1e-4)`。
+
+验证：
+
+- Debug x64 构建通过（仅既有 C4244 警告）。
+- `--verify-solar-system` / `--verify-solar-system-earth` 出图，默认 3 帧两次运行 PPM 逐字节一致（`2D174086…` / `A14EC09F…`）。
+- 全量 `verify_pbr.ps1 -SkipBuild -DiscardCaptures` 34 模式 Result: passed。
+- 统计输出：`Solar system stats: sun=1 planets=8 meshes=10 dayNightSpheres=2 pointLights=1`。
+
+已知限制（详见 `docs/05-issues.md`）：
+
+- ISS-007：点光源不足 4 个时 Phong 材质衰减除零 → NaN 全黑（已修）。
+- ISS-008：双球 hack 在晨昏线附近有暗带（昼球未受光面遮挡夜球），ε=0.002R 仍存在，待 ADR-002 日/夜材质收口。
+- ISS-009：真实尺度不可读，阶段 1 用视觉压缩布局。
+
+下一步建议：星空球 + 公转/自转动画（1.5），木星特写出图（1.7），再进入阶段 2 相机与 UI。
+
+### 2026-12-11 太阳系测试场景阶段 1.4/1.5：星空 + 公转自转 + 木星特写
+
+背景：
+
+阶段 1 上一轮已完成材质、点光源、地球双球与入口，剩余 1.4（星空）、1.5（动画）、1.7（第二张行星特写）。
+
+改动：
+
+- `scene/solar/SolarSystemScene` 增加星空天空球：半径 1200 的 `UnlitTexturedMaterial` 球（`8k_stars_milky_way.jpg`，强度 1.6），`setFaceCullingState(true) + setCullFace(GL_BACK)`（内侧可见面是 back face，`GL_FRONT` 会整球剔除）、`setDepthWrite(false)`。
+- `SolarSystemScene` 增加公转/自转：周期 `60s * (r/23)^1.5`（开普勒第三定律作用在压缩半径上），各天体自转 2–30 s；夜球偏移方向每帧按 `normalize(position)` 重算。
+- `application/RuntimeSolarSystemVerification`：新增 `advanceFrame(context, verification, delta)`，每帧调用 `GL_SOLAR::updateSolarSystem`；`RuntimeFrameLifecycle` 把同一个 `delta` 同时交给动画与渲染（验证模式固定 1/60）。
+- `application/RuntimeVerificationArgs`：新增 `--verify-solar-system-jupiter` 与 `OptionSolarSystemJupiterFocus`（1u<<28），`RuntimeSolarSystemVerificationConfig` 增加 `jupiterFocus`。
+- `SolarSystemScene` 增加 `placeJupiterFocusCamera`，抽出 `planetFocusEye` 供地球/木星特写复用。
+
+验证：
+
+- Debug x64 构建通过（仅既有 C4244 警告）。
+- 三模式出图：`out/solar_system_verification.png`、`out/solar_system_earth_verification.png`、`out/solar_system_jupiter_verification.png`。
+- 动画确认：日志 `Solar system animation: advancing with delta=0.0166667`。
+- 新基线：overview `F24C1CC9…`、earth `3A92F4F2…`、jupiter `B743B787…`。
+- 全量 `verify_pbr.ps1 -SkipBuild -DiscardCaptures` 34 模式 Result: passed。
+- 统计：`Solar system stats: sun=1 planets=8 meshes=11 starfield=yes dayNightSpheres=2 pointLights=1 simulationTime=0`。
+
+已知限制：
+
+- ISS-008（双球晨昏线暗带）仍在，待 ADR-002 日/夜材质收口。
+- 月球与行星环未做（1.5 标记 ◐、阶段 3 范围）。
+
+下一步：阶段 2 相机与 UI（`OrbitCameraRig`、聚焦过渡），月球/环留到阶段 3。
+
+## 2026-12-11 太阳系测试场景阶段 2（相机轨道 + 聚焦过渡 + 交互 UI）
+
+- 新增 scene/solar/OrbitCameraRig.h/.cpp：target/distance/yaw/pitch 轨道相机模型，pplyRigToCamera 用 front=normalize(target-eye)、right=cross(front,worldUp)、up=cross(right,front) 写相机。
+- RuntimeSolarSystemVerification 增加 SolarCameraRuntime：焦点索引、1.2 s smoothstep 过渡（位置/距离/最短角差 yaw/pitch 插值）、焦点跟随运动天体；公共 API 
+equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
+- 聚焦构图：目标方位 = 天体→太阳方位 + 75°（保证明暗界线与夜面灯光入画），pitch 18°；orbit 验证模式再叠加 +40°。
+- 新增 pplication/RuntimeSolarSystemUi.h/.cpp：ImGui "Solar System" 面板（9 天体 Selectable + Overview + Distance），左键拖拽 orbit、滚轮 zoom、数字 1-8 聚焦行星、0 太阳、Esc 全景。
+- RuntimeEditorLifecycle::makeFrameCallbacks 在太阳系模式下只画太阳系面板，避免与编辑器面板叠加；交互式 --solar-system 打开 GUI 并关闭 core/sample editor UI module。
+- 新增验证模式 --verify-solar-system-focus（Option 1u<<29，100 帧后取帧）与 --verify-solar-system-orbit（1u<<30，叠加 40° 轨道偏移）。
+- 基线：focus 30F135EE…、orbit 923F95981E…；earth/jupiter 因相机改为跟随天体目标更新为 D95B1372…/C7F7EC4A…；overview F24C1CC9… 不变。
+- 交互联调：--solar-system + SendKeys 数字键，截图 out/solar_ui_overview.png、out/solar_ui_earth.png、out/solar_ui_jupiter.png；日志 Solar focus settled: target=(...) yaw=… pitch=… distance=…。
+- 全量 erify_pbr.ps1 -SkipBuild -DiscardCaptures 34 模式 Result: passed。
+
+已知限制：
+
+- ISS-008（双球晨昏线暗带）仍在，本阶段让晨昏线处灯光可见以规避观感问题，正式解仍待 ADR-002 日/夜材质。
+- 月球、土星环、太阳自发光、星空时间流动、轨道线仍在阶段 3。
+
+交互反馈修正：左键拖拽的俯仰方向原先反了（向上拖相机反而上移），改为 `orbitBy(+0.25°/px * Δy)`，向上拖相机向 -y 移动、画面跟随鼠标；已重建并重启验证。
+
+下一步：阶段 3（月球 + 土星环 + 太阳材质 + 时间流动 + 轨道线）。
+
+相机过渡升级（1+2+3+4，用户批准方案）：
+
+- 自适应时长 T=clamp(0.45+0.005·arc+0.35·|log2(d1/d0)|, 0.7, 2.2)；smootherstep 缓动；
+- 注视点二次贝塞尔（外推 0.25·|span|）且 targetT=smootherstep(min(1, s/0.8)) 提前收敛；
+- 距离对数插值 + 鼓包 1+0.9·clamp(arc/90,0,1)·sin(πs)；
+- 行星聚焦时半径保持 max(终点,55) 到 s=0.85 再俯冲，避免太阳穿满画面；过渡期间忽略输入。
+- 抽帧工具 audit/transition_strip.py；联系表 out/transition_strip.png；focus/orbit 终点哈希不变；34 模式回归 passed。
+
+一键启动脚本（C:\Users\asus\Desktop\works\Render，与文档同目录）：launchsolar.ps1 预设表 + SetWindowTextW 重命名 GLFW 窗口；菜单/交互/概览/地球/木星/过渡终点/轨道视角/34 模式回归共 8 个 .bat；控制台与窗口标题均带场景名。
+星球间切换“太快”的修正（travel-aware 时长）：
+
+- 诊断：时长公式只含视线夹角与距离比，不含目标位移；等距行星跳转（如天王星→海王星 位移 99、距离 18→18）被压到 0.7 s 下限，实测 0.80 s 就飞完，观感像切换镜头。
+- 修正：T += 0.35*min(|Δt|/max(0.5*(d0+d1),1), 6)，clamp 0.9–3.0 s；鼓包 swing 改为 max(arc/90, travelRatio/3)。
+- 实测（交互，60 fps）：地球→火星 1.22→1.63、火星→木星 1.35→1.98、木星→天王星 1.36→2.44、天王星→海王星 0.80→2.09。
+- focus/orbit 验证模式改为 240 帧取帧（旧 100 帧在长过渡下会拍到中途），基线更新为 471403AF…/E5F4C83E…；34 模式回归 passed。
+
+### 2026-12-11 过渡时长运行时可调 + 重复点击 no-op
+
+- 背景：用户反馈（1）星球间切换“太快”；（2）已聚焦地球时再点地球，镜头会先拉远再拉回。
+- 根因：时长公式只含 arc 与距离比、不含目标位移；重复点击时 canonical yaw 随公转漂移 → arc 变大 → 鼓包拉远，同时太阳避让把半径抬到 55。
+- 改动：`travelSecondsPerRatio` / `maxTransitionSeconds` 提为 `SolarCameraRuntime` 成员（默认 0.35 / 3.0），面板新增两个滑块实时调；太阳避让按 `holdBlend` 只在大位移跳转时生效；`requestFocus` 同天体直接返回。
+- 验证：Debug 构建；重复点 3 不再出现 `Solar focus request`；拖动 max 滑块到 6.0 后 海王星→水星 duration=3.42 s（默认上限 3.0 时被截断）；截图 `audit/run/out/panel_after_drag.png`。
+
+### 2026-12-11 阶段 3：土星环 + 月球 + 轴倾角 + 轨道线
+
+- 文档 `Render/03` 阶段 3 的 3.2/3.4 标记完成，3.1 标记进行中（受 ISS-008 双球遮挡限制）；
+- 代码：`framework/geometry.{h,cpp}` 增 `createRing`；`shaders/unlit/unlit.frag` + `renderer/MaterialBinder.cpp` 增 `unlitOpacity`；`scene/solar/SolarSystemScene.{h,cpp}` 增土星环、月球、轨道线、轴倾角表、星空漂移；`application/RuntimeVerificationArgs.cpp` 增 `--verify-solar-system-saturn`（`1u<<31`）；
+- 验证：6 个 solar 模式全部重采基线；`verify_pbr.ps1 -SkipBuild -DiscardCaptures` 34 模式 passed；
+- 已知：土星环不受日照/行星阴影影响（unlit），环在地表的阴影缺失；近相机轨道线有轻微拖宽；ISS-008 未解。
+
+### 2026-12-11 阶段 3：真实自转轴 + 3D 蓝色轨道线
+
+- 用户反馈：轨道线不够明显、希望是"一根蓝色的线"而不是平面，从任意视角看都是同一路径；行星自转轴要符合现实（从地球看土星环应是斜的）。
+- 根因：`Object::buildLocalMatrix` 内部对 `setAngleX/Y/Z` 再取 `radians()`，之前场景里传的是 `glm::radians(...)`，倾角被缩小 57 倍（土星 28.05°→0.47°），所以环几乎躺平。
+- 轴向：每个天体改为 `pivot(Y 方位角) -> child(X 倾角, Y 自转)`，极点取 IAU RA/Dec 换算的黄道坐标（水星 7.03°/131.74° … 天王星 82.28°/-167.65°），世界矩阵 = Ry(az)·Rx(tilt)·Ry(spin)。
+- 轨道线：`Geometry::createTorus` 生成管状环（管径 0.18、256 段）；新增 `Texture::createSolidTexture`——原先 `Texture(unit, rawBytes, 1, 1)` 走 stbi 解析原始像素失败，纹理全黑；颜色 30/90/255、intensity 1.0、opacity 0.85、混合、关深度写、不剔除。
+- 淡出：`advanceFrame` 每帧按相机到 look-at 目标的距离设置轨道线透明度 `clamp((d-30)/30, 0, 0.85)`；总览全显、聚焦行星隐藏。
+- 验证：Debug 构建；6 个 solar 模式重采（overview 661B4771… / earth 47452FE3… / jupiter C8A6C267… / focus 456C628E… / orbit F5F2620A… / saturn 42F2F78C…）；34 模式回归 passed。
+
+### 2026-12-11 实时仿真控件：速度 / 距离 / 间距
+
+- 反馈：极点修正后自转看起来明显变快；希望能整体调所有星球的自转/公转速度，并能调行星之间的距离比例。
+- 实现：`SolarSystemBuildResult` 增 	imeScale / orbitRadiusScale / orbitSpacing（默认 1）；`updateSolarSystem` 用 `scaledDelta = delta * timeScale` 驱动公转与自转；轨道半径按 `r * scale * (r/r_earth)^(spacing-1)` 计算，轨道线 mesh 同步 setScale；月球轨道随 orbitRadiusScale。
+- UI：Solar System 面板新增 sim speed x（0.05–5）、orbit dist x（0.5–2.5）、spacing x（0.6–1.6）；面板默认高度 560，旧布局过矮时自动长高。
+- 验证：默认值下 6 个 solar 基线哈希与改动前完全一致（661B4771… / 47452FE3… / C8A6C267… / 456C628E… / F5F2620A… / 42F2F78C…）；交互拖动截图 `audit/run/out/sim_dist_max.png`、`sim_spacing_min.png`；34 模式回归 passed。
+
+### 2026-12-11 阶段 3.3：色调映射 / 曝光
+
+- 反馈：太阳中心整片死白、高光没有细节；需要能调的曝光能力。
+- 根因：`shaders/screen/screen.frag` 的 `toneMappingReinhard()` 只做 `hdr/(hdr+1)`，完全忽略 `exposure`——把曝光从 1.6 调到 2.2 输出逐位不变，就是该 bug 的直接证据。
+- 修复：Reinhard 分支先乘曝光再压亮 `vec3 exposed = hdrColor * exposure; return exposed / (exposed + vec3(1.0));`；`toneMappingExposure` 不动。
+- 接入：`RuntimeSolarSystemVerification` 接管 `context.profiles.postProcessSettings()`，场景激活时 `toneMappingMode = Reinhard`、`exposure = 1.0`；面板 "Post process" 段新增 `exposure`（0.1–4）与 `tone mapping`（Exposure/Reinhard）。
+- 验证：exposure=1.0 时 6 个 solar 基线逐位不变（旧实现等价 exposure=1.0）；34 模式 `Result: passed`。
+
+### 2026-12-11 阶段 3.5：大气边缘光
+
+- 新材质 `AtmosphereMaterial`（`MaterialTypes` 新枚举、`materials/atmosphereMaterial.{h,cpp}`、`ShaderLibrary` 注册、`MaterialBinder` 分发）：关深度写、加色混合（SRC_ALPHA + ONE）、剔除正面。
+- 新着色器 `shaders/atmosphere/atmosphere.{vert,frag}`：`rim = pow(1 - N·V, power)` × 日照因子 `smoothstep(-0.15, 0.35, N·L)`，夜面保留 5% 底光。
+- 地球外套 1.09x 半径壳（颜色 0.25/0.50/1.0，强度 1.0，Fresnel 1.8）；深度测试让壳只在地球剪影外露出，透明队列不进不透明阴影列表。
+- 验证：overview/earth/focus/orbit 重采（34C7FC8F… / 68EAD961… / 5B50E358… / 61402618…），jupiter/saturn 不变（B5AB98B9… / CBCF9C59…）；34 模式 `Result: passed`。
+
+- 迭代（用户反馈"边缘太生硬，应该向外逐渐淡化"）：第一版 `pow(1-N·V,p)` + 1.09x 壳在壳体剪影处最亮且几何在此终止，形成硬边。改为**视线到行星中心的最近距离 b**：`glow = exp(-(b-R)/H)`、`visibility = smoothstep(0.995R,1.005R,b)`、`shellFade = 1-smoothstep(0.75S,0.98S,b)`，壳放大到 2.0x，H = 0.12R；日照因子改用 `limbNormal·sunDir`（sunDir 从行星中心取）。现在光晕从行星边缘连续衰减到空间，没有外边界。
+- 注意：`shaders/atmosphere/*.frag/.vert` 不能用 PowerShell `Set-Content -Encoding UTF8` 保存（会加 BOM，GLSL 报 `unexpected token`），必须无 BOM。
+
+### 2026-12-11 修复地球夜面城市灯光不可见
+
+- 根因：自转轴 pivot 化后，夜球是 pivot 子节点，但 `advanceFrame` 仍按世界坐标写 `nightSphere->setPosition(body.position + awayFromSun*ε)`，位移被叠加两次，夜球飘到行星外约一个行星位置，画面上看不到灯光；同时自转角度误传弧度。
+- 修复：把 awayFromSun 绕 -poleAzimuth 转回 pivot 局部空间后只写 ε 偏移；自转角度改与昼球一致的 `spinDegrees`。
+- 取景：`--verify-solar-system-earth` 改为垂直侧视（bias 0），晨昏线落在盘面中央、夜面灯光进入基线；交互规范视角 +75°→+110°（+75° 实测视点与太阳夹角只有 ~64°，整盘昼面）。
+- 验证：earth/orbit 基线出现夜面灯光，overview 中地球夜面带灯；6 条基线重采（earth 0E6D910D…、focus C1137913…、orbit 5AA6746D…、saturn ECCFD1BF…、overview 4AFB42A9…，jupiter 不变）；34 模式 `Result: passed`。
+### 2026-12-11 单球昼夜材质与聚焦相位跟踪（ADR-002）
+
+- 现象：地球暗面看不到城市灯光，晨昏线处有锯齿接缝；根因是自转轴 pivot 化后夜球把世界坐标偏移又写成局部坐标（位移叠加两次），且自转值误传弧度。
+- 处置：按 ADR-002 用单球 `CelestialMaterial`（day/night 双贴图 + 日落向 blend）替换双球 hack，`ε` 放大实验证明锯齿来自两张三角化曲面相交、调偏移无效。
+- 聚焦取景改为"太阳方位 + 135°"（实测太阳角 132°，晨昏线过盘心），并在过渡期每帧按行星当前位置重算 yaw，消除 2.5 s 内 13.5° 的公转漂移；`focusYawOffsetDegrees` 持久化手动环绕角度。
+- 验证：六条 solar 基线重采（focus `A3E650F5…`、orbit `AA5450AF…`，其余不变），34 模式 `Result: passed`。
+
+
+## 2026-12-11 太阳系 PBR 化（行星 + 地球昼夜材质）
+
+- 背景：用户问"我们是使用 pong 光源计算的吗？为什么不能使用 pbr"——太阳系此前用 Phong/Lambert，与引擎 PBR 管线脱节。
+- 行星：makePlanetMaterial 改 PBRMaterial（albedo + metallic 0 + roughness 0.95）；地球：PBRCelestialMaterial + shaders/pbr/pbr_celestial.{vert,frag}（单球昼夜混合，白天完整 PBR，夜里夜灯自发光）。
+- 管线：isPbrMesh / PBRSceneRenderPass 接受 PBRCelestialMaterial 并按材质类型取 shader；PBRMaterialBinder 追加 celestial uniform；删除旧 CelestialMaterial 与 shaders/celestial。
+- 能量：太阳点光源 (1,0.96,0.90) → (6.0,5.76,5.40) 抵消 1/π；环境光 0.12 → 0.32。
+- 验证：6 个 solar 基线重采，34 模式 Result: passed，Debug 构建 0 error。
+- 教训：用 [Encoding]::UTF8 写 .frag 会带 BOM，GLSL 编译失败后表现为"球体全黑"，排查时先看字节。
+## 2026-12-11 阶段 4.4 / 4.5（性能测量 + 文档收尾）
+
+- 新增验证模式 `--verify-solar-system-timing`：120 帧后回读渲染器 per-pass GPU 查询，输出 `rendererGpu*Ns` 与 draw call；参数表用描述符里的 `solarTimingProbe` 而非第 33 个 option bit（`unsigned int` 只有 32 位）。
+- 坑：`RuntimePBRPassProfileVerification::applyRendererPassProfile` 在场景装配之后 `resetToDefaults()`，会把 `rendererGpuTimingEnabled` 清掉；改为在 profile 应用之后调用 `RuntimeSolarSystemVerification::enableGpuTimingProbe`。
+- 测量（1280x720 / Debug / 120 帧，三次中位）：GPU 帧 2.04–2.34 ms；CSM 0.49–0.51 ms；PBR 图集 0.28–0.31 ms；深度预通道 0.027 ms；PBR 不透明 0.88–1.18 ms；transparent 0.0002 ms。draw：legacy 12、PBR 9、方向阴影 37、点阴影 23；pass 8。
+- 文档收尾：`03-plan` 4.4 新增「性能测量（4.4）」表、4.5 勾选、0.6/1.5/2.5/3.1 状态回填；`04` ADR-002 标记已采纳并升级为 PBR 版；`05` ISS-003/004/005 关闭；`06` 模式表 + 基线说明 + stats 行（dayNightSpheres=1）；`02` 材质树与 §3.4 备注同步。
+
+## 2026-12-11 测试场景代码审查（第 579 轮）
+
+- 月球更新块原本在行星循环之前，读的是上一帧 `earth.position`（月球滞后一帧）；移到循环之后。
+- 轨道线原本每条各建一个材质，`result.orbitMaterial` 在循环里被覆盖；改为先在循环外建一次共享材质，淡出逻辑直接写 `build.orbitMaterial`。
+- 删除死代码：`AtmosphereMaterial::setFresnelPower`（shader 已无该 uniform，binder 仍在 setFloat）、`atmosphere.vert` 无人使用的 `vNormal` 输出、`kSaturnTiltDegrees` 常量、`buildSolarSystem` 里旧的 GPU timing 开关块与调试打印。
+- `pbr_celestial.frag`：夜图做 sRGB 解码（与 albedo 一致），强度 1.0 → 2.4 补偿；`ambient`/`emissive` 不再先乘 `dayBlend` 再被 `mix` 乘一次。
+- `RuntimeSolarSystemUi`：数字键 1..N 按 `bodyCount()` 生成、加 `WantCaptureKeyboard` 保护、提示文字改为动态 `1-%d`；`requestOverview` 现在恢复全景 yaw/pitch（此前会保留行星俯视 18°）。
+- 清理重复注释与过时注释（"sun-facing + 75 deg" → 135°）。
+- 验证：6 条 solar 基线重采（`C1E18F04…`、`F3347C3D…`、`13DD1301…`、`78898ECA…`、`2CDE5296…`、`CA2A3539…`），34 模式 `Result: passed`，`--verify-solar-system-timing` 仍输出 GPU 帧 1.99 ms。
+- 文档：`03-plan` 增加本轮日志行；`05` ISS-009 状态改为「已采用 + 可选未实现」、ISS-011 角度与状态修正；`02` §14.8 补删 Fresnel 的说明。
+
+## 2026-12-11 ISS-009 真实尺度开关（第 581 轮）
+
+- `SolarSystemBuildOptions{ realScale }`：`kBodyTable` 增加 `aAU` / `radiusEarth` 两列，`realOrbitRadius()=40*aAU^0.75`、`realDisplayRadius()=1.2*sqrt(rEarth)`、太阳半径 12、月球轨道 3.0 / 半径 0.63；公转周期按布局地球轨道算开普勒。
+- 轨道线改为按每个天体的布局半径建环（真实布局管径 `max(0.08, r*0.008)`，压缩布局保持 0.22），更新时装换用 `build.planets[i].orbitRadius` 做缩放基准。
+- 全景：真实布局相机距离 = 最外轨道 × 2.0（1028）；`placeOverviewCamera(camera, distance)` 按 111 基准等比缩放，默认布局哈希不变。
+- 交互：面板 `real scale` 复选框 → `setRealScale()` 就地重建场景、保留仿真时钟、重置全景位姿；命令行 `--solar-system-real-scale`；验证模式 `--verify-solar-system-real-scale`（`SolarSystemBuildOptions` 走 descriptor 新字段，避免 32 位 option 位耗尽）。
+- 验证：新基线 `0BE61307369B3A57…`（real scale，相机 1028）；默认 6 条 solar 基线不变；34 模式 `Result: passed`。
+- 文档：`02` §14.11、`03` 日志行、`05` ISS-009 关闭、`06` 模式表 + 基线行。

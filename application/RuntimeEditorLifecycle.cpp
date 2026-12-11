@@ -4,6 +4,8 @@
 #include "RuntimeEditorLifecycleState.h"
 #include "RuntimeFrameCallbacks.h"
 #include "RuntimeEditorPanelCoordinator.h"
+#include "RuntimeSolarSystemUi.h"
+#include "RuntimeSolarSystemVerification.h"
 #include "RuntimeGuiHost.h"
 #include "RuntimeGuiHostTypes.h"
 
@@ -42,6 +44,13 @@ namespace GL_RUNTIME
 				config.window,
 				[&context, &state, config]()
 				{
+					if (RuntimeSolarSystemVerification::isActive())
+					{
+						// The solar-system demo replaces the editor panels with its
+						// own overlay; the two would overlap otherwise.
+						RuntimeSolarSystemUi::draw();
+						return;
+					}
 					RuntimeEditorPanelCoordinator::drawPanels(
 						context,
 						state,
@@ -54,3 +63,5 @@ namespace GL_RUNTIME
 		return callbacks;
 	}
 }
+
+

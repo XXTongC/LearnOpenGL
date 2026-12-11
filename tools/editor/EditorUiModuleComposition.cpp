@@ -3,6 +3,7 @@
 #include "DebugControllerSections.h"
 #include "DebugPipelineProfileControlSections.h"
 #include "DebugSceneProfileControlSections.h"
+#include "EditorSettingsPanel.h"
 #include "EditorUiModuleDiagnosticsSection.h"
 #include "EditorUiModuleProfileControlsSection.h"
 #include "SampleEditorUiModule.h"
@@ -14,7 +15,8 @@ namespace
 	{
 		GL_EDITOR::registerDefaultDebugControllerSections(registries.debugControllerSections);
 		GL_EDITOR::registerEditorUiModuleDiagnosticsSection(registries.debugControllerSections);
-		GL_EDITOR::registerEditorUiModuleProfileControlsSection(registries.debugControllerSections);
+		GL_EDITOR::registerEditorSettingsPanelSection(registries.debugControllerSections);
+		GL_EDITOR::registerEditorUiModuleProfileControlsSection(registries.editorSettingsSections);
 		GL_EDITOR::registerDefaultDebugPipelineProfileControlSections(registries.pipelineProfileControls);
 		GL_EDITOR::registerDefaultDebugSceneProfileControlSections(registries.sceneProfileControls);
 		GL_EDITOR::registerDefaultSelectionInspectorProviders(registries.selectionInspectors);

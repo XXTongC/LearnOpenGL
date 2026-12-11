@@ -7,6 +7,7 @@
 #include "RuntimeFrameLifecycleState.h"
 #include "RuntimeFrameRunner.h"
 #include "RuntimeFrameRunnerTypes.h"
+#include "RuntimeSolarSystemVerification.h"
 #include "RuntimeVerificationFrameCaptureLifecycle.h"
 #include "RuntimeVerificationStopPolicy.h"
 #include "../engine/Engine.h"
@@ -90,6 +91,9 @@ namespace GL_RUNTIME
 			frameCallbacks.renderUi = callbacks.renderUi;
 		}
 
+		const float deltaSeconds = state.frameClock().tick(makeFrameClockConfig(config));
+		RuntimeSolarSystemVerification::advanceFrame(context, config.verification, deltaSeconds);
+
 		RuntimeFrameRunner::run(
 			context,
 			legacyExperiments,
@@ -98,7 +102,7 @@ namespace GL_RUNTIME
 				rendererSubsystem,
 				framebufferWidth,
 				framebufferHeight,
-				state.frameClock().tick(makeFrameClockConfig(config))
+				deltaSeconds
 			},
 			frameCallbacks
 		);

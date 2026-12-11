@@ -7,6 +7,7 @@
 #include "light/shadow/pointLightShadow/pointLightShadow.h"
 #include "mesh/mesh.h"
 #include "renderer/PBRAlphaShadowBinder.h"
+#include "renderer/ShadowCulling.h"
 #include "renderer/ShadowMeshDraw.h"
 #include "renderer/ShaderLibrary.h"
 #include "tools/tools.h"
@@ -73,15 +74,24 @@ ShadowRenderStats PointShadowRenderPass::render(
 				pointLight->getPosition() + Tools::getCubemapFaceDirection(face),
 				Tools::getCubemapFaceUp(face)
 			);
+			const glm::mat4 shadowMatrix = shadowProj * shadowView;
+
+			glm::vec4 frustumPlanes[6]{};
+			buildFrustumPlanes(shadowMatrix, frustumPlanes);
 
 			shadowDistanceShader->begin();
-			shadowDistanceShader->setMat4("lightSpaceMatrix", shadowProj * shadowView);
+			shadowDistanceShader->setMat4("lightSpaceMatrix", shadowMatrix);
 			shadowDistanceShader->setVector3("lightPos", pointLight->getPosition());
 			shadowDistanceShader->setFloat("far_plane", pointShadow->mCamera->mFar);
 
 			for (const auto& mesh : meshes)
 			{
 				if (PBRAlphaShadowBinder::isAlphaMaskedPbrMesh(mesh))
+				{
+					continue;
+				}
+
+				if (!isMeshVisibleInFrustum(mesh, frustumPlanes))
 				{
 					continue;
 				}
@@ -100,10 +110,15 @@ ShadowRenderStats PointShadowRenderPass::render(
 				alphaPointShadowShader->begin();
 				for (const auto& mesh : meshes)
 				{
+					if (!isMeshVisibleInFrustum(mesh, frustumPlanes))
+					{
+						continue;
+					}
+
 					if (!PBRAlphaShadowBinder::bindPoint(
 						alphaPointShadowShader,
 						mesh,
-						shadowProj * shadowView,
+						shadowMatrix,
 						pointLight->getPosition(),
 						pointShadow->mCamera->mFar))
 					{

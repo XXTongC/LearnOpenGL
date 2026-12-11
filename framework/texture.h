@@ -7,6 +7,13 @@ namespace GLframework
 	{
 	public:
 		static std::shared_ptr<Texture> createTexture(const std::string& path, unsigned int unit);
+		static std::shared_ptr<Texture> createSolidTexture(
+			unsigned char r,
+			unsigned char g,
+			unsigned char b,
+			unsigned char a = 255,
+			unsigned int unit = 0
+		);
 		static std::shared_ptr<Texture> createTextureFromMemory(
 			const std::string& path,
 			unsigned int unit,

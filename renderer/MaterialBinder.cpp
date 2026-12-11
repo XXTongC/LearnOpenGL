@@ -18,6 +18,8 @@
 #include "materials/phongParallaxMaterial/phongParallaxMaterial.h"
 #include "materials/phongPointShadowMaterial/phongPointShadowMaterial.h"
 #include "materials/phongShadowMaterial/phongShadowMaterial.h"
+#include "materials/unlitTexturedMaterial.h"
+#include "materials/atmosphereMaterial.h"
 #include "materials/material.h"
 #include "materials/whiteMaterial.h"
 #include "mesh/mesh.h"
@@ -41,7 +43,7 @@ namespace
 
 	void setNormalMatrix(const std::shared_ptr<Shader>& shader, const std::shared_ptr<Mesh>& mesh)
 	{
-		shader->setMat3("normalMatrix", glm::transpose(glm::inverse(glm::mat3(mesh->getModelMatrix()))));
+		shader->setMat3("normalMatrix", mesh->getNormalMatrix());
 	}
 
 	void setCommonMaterialUniforms(const std::shared_ptr<Shader>& shader, const std::shared_ptr<Material>& material, Camera* camera)
@@ -413,6 +415,41 @@ namespace
 		shader->setInt("debugShadowMap", 1);
 		shader->setInt("debugLightIndex", 0);
 	}
+	void bindUnlitTexturedMaterial(
+		const std::shared_ptr<Shader>& shader,
+		const std::shared_ptr<Material>& material,
+		const std::shared_ptr<Mesh>& mesh,
+		Camera* camera
+	)
+	{
+		std::shared_ptr<UnlitTexturedMaterial> unlitMat = std::static_pointer_cast<UnlitTexturedMaterial>(material);
+		setMVPMatrices(shader, mesh, camera);
+		if (unlitMat->getDiffuseTexture() != nullptr)
+		{
+			bindTexture(shader, "unlitDiffuse", unlitMat->getDiffuseTexture());
+		}
+		shader->setFloat("unlitIntensity", unlitMat->getIntensity());
+		shader->setFloat("unlitOpacity", material->getOpacity());
+	}
+	void bindAtmosphereMaterial(
+		const std::shared_ptr<Shader>& shader,
+		const std::shared_ptr<Material>& material,
+		const std::shared_ptr<Mesh>& mesh,
+		Camera* camera
+	)
+	{
+		std::shared_ptr<AtmosphereMaterial> atmosphereMat = std::static_pointer_cast<AtmosphereMaterial>(material);
+		setMVPMatrices(shader, mesh, camera);
+		setNormalMatrix(shader, mesh);
+		setCommonMaterialUniforms(shader, material, camera);
+		shader->setVector3("atmosphereColor", atmosphereMat->getColor());
+		shader->setFloat("atmosphereIntensity", atmosphereMat->getIntensity());
+		shader->setVector3("atmosphereSunPosition", atmosphereMat->getSunPosition());
+		shader->setFloat("atmospherePlanetRadius", atmosphereMat->getPlanetRadius());
+		shader->setFloat("atmosphereShellRadius", atmosphereMat->getShellRadius());
+		shader->setFloat("atmosphereScaleHeight", atmosphereMat->getScaleHeight());
+	}
+
 }
 
 bool MaterialBinder::bind(
@@ -472,7 +509,15 @@ bool MaterialBinder::bind(
 	case MaterialType::PhongPointShadowMaterial:
 		bindPhongPointShadowMaterial(shader, material, mesh, context.camera, context.dirLight, context.spotLight, context.getPointLights(), context.ambient);
 		return true;
+	case MaterialType::UnlitTexturedMaterial:
+		bindUnlitTexturedMaterial(shader, material, mesh, context.camera);
+		return true;
+	case MaterialType::AtmosphereMaterial:
+		bindAtmosphereMaterial(shader, material, mesh, context.camera);
+		return true;
 	default:
 		return false;
 	}
 }
+
+

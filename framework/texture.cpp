@@ -114,6 +114,27 @@ Texture::Texture(const std::vector<std::string>& paths, unsigned int unit, unsig
 	GL_CALL(glTexParameteri(getTextureTarget(), GL_TEXTURE_WRAP_T, GL_REPEAT));
 }
 
+
+std::shared_ptr<GLframework::Texture> GLframework::Texture::createSolidTexture(
+	unsigned char r,
+	unsigned char g,
+	unsigned char b,
+	unsigned char a,
+	unsigned int unit)
+{
+	// 1x1 solid color texture: The stb based constructor above expects an
+	// encoded image file, so raw RGBA bytes go through the empty texture
+	// constructor plus a sub image upload instead.
+	auto texture = std::make_shared<Texture>(1u, 1u, unit, GL_RGBA);
+	const unsigned char texel[4] = { r, g, b, a };
+	glActiveTexture(GL_TEXTURE0 + unit);
+	glBindTexture(GL_TEXTURE_2D, texture->getTexture());
+	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, texel);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	return texture;
+}
+
 std::shared_ptr<Texture> Texture::createColorAttachment(
 	unsigned width, 
 	unsigned height, 

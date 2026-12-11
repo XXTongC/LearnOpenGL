@@ -1,0 +1,988 @@
+#include "RuntimeSolarSystemVerification.h"
+
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <memory>
+
+#include "../camera/camera.h"
+#include "../framework/scene.h"
+#include "../light/ambientLight.h"
+#include "../light/directionalLight.h"
+#include "../light/pointLight.h"
+#include "../light/spotLight.h"
+#include "../scene/solar/OrbitCameraRig.h"
+#include "../materials/material.h"
+#include "../mesh/mesh.h"
+#include "../scene/solar/SolarSystemScene.h"
+#include "../renderer/PostProcessSettings.h"
+#include "AppRuntimeContext.h"
+#include "RuntimeRenderResourceState.h"
+#include "RuntimeRendererStateResourceAdapter.h"
+#include "../renderer/RendererFramePassProfile.h"
+#include "RuntimeVerificationConfig.h"
+
+namespace
+{
+	// Distance of the overview framing: the eye sits at (0, 62, 92) looking at
+	// the origin, which is what placeOverviewCamera uses.
+	constexpr float kOverviewDistance = 111.0f;
+	// Yaw/pitch of that same eye position.
+	constexpr float kOverviewYawDegrees = 90.0f;
+	constexpr float kOverviewPitchDegrees = 34.0f;
+	constexpr float kPi = 3.14159265358979323846f;
+	constexpr float kMinTransitionSeconds = 0.9f;
+	constexpr float kMaxTransitionSeconds = 3.0f;
+	// Seconds added per unit of travel ratio (target displacement divided by the
+	// framing distance). Without this term a hop between two similar-sized
+	// planets used to hit the floor duration even when the target crossed the
+	// whole system, which read as a cut instead of a flight.
+	constexpr float kTravelRatioCap = 6.0f;
+	// Runtime-tunable defaults (see the Solar System panel sliders).
+	constexpr float kDefaultTravelSecondsPerRatio = 0.35f;
+	constexpr float kDefaultMaxTransitionSeconds = 3.0f;
+	// Below this travel ratio the eye never approaches the sun, so the
+	// sun-clearance profile must not inflate the radius (that inflation is
+	// what made re-clicking the focused body pull back and return).
+	constexpr float kSunHoldTravelRatio = 1.2f;
+	constexpr float kSunHoldTravelRatioFade = 1.5f;
+	// Mid-flight the camera may not scrape the sun: the eye is pushed out to
+	// this radius while a planet focus flight is underway.
+	constexpr float kSunFlightClearance = 55.0f;
+	constexpr float kOrbitDegreesPerPixel = 0.25f;
+
+	struct SolarCameraRuntime
+	{
+		bool ready{ false };
+		GL_SOLAR::OrbitCameraRig rig{};
+		// -1 = overview, 0 = sun, 1..N = planets (index into bodyName).
+		int focusIndex{ -1 };
+		bool transitioning{ false };
+		float transitionElapsedSeconds{ 0.0f };
+		float transitionDurationSeconds{ 1.2f };
+		float transitionArcDegrees{ 0.0f };
+		float transitionTravelRatio{ 0.0f };
+		float travelSecondsPerRatio{ kDefaultTravelSecondsPerRatio };
+		float maxTransitionSeconds{ kDefaultMaxTransitionSeconds };
+		GL_SOLAR::OrbitCameraRig transitionStart{};
+		float desiredYawDegrees{ kOverviewYawDegrees };
+		// Commanded yaw measured from the body-to-sun direction, so the
+		// framing keeps its intended phase while the body orbits.
+		float focusYawOffsetDegrees{ 135.0f };
+		float desiredPitchDegrees{ kOverviewPitchDegrees };
+	};
+
+	// The solar-system scene is built once during scene preparation and then
+	// animated from the frame lifecycle. The builder output lives here so the
+	// animation path does not have to search the scene graph every frame.
+	struct SolarSystemRuntimeState
+	{
+		bool active{ false };
+		bool animationLogged{ false };
+		bool orbitFadeLogged{ false };
+		GL_SOLAR::SolarSystemBuildResult build{};
+		// Post-process settings owned by AppRuntimeContext; the solar panel
+		// edits them through the accessors below.
+		GLframework::PostProcessSettings* postProcess{ nullptr };
+		GLframework::AppRuntimeContext* context{ nullptr };
+		bool realScale{ false };
+	};
+
+	SolarSystemRuntimeState& runtimeState()
+	{
+		static SolarSystemRuntimeState state;
+		return state;
+	}
+
+	SolarCameraRuntime& cameraRuntime()
+	{
+		static SolarCameraRuntime state;
+		return state;
+	}
+
+	float wrapDegrees(float degrees)
+	{
+		float wrapped = std::fmod(degrees, 360.0f);
+		if (wrapped < 0.0f)
+		{
+			wrapped += 360.0f;
+		}
+		return wrapped;
+	}
+
+	float shortestAngleDelta(float fromDegrees, float toDegrees)
+	{
+		float delta = std::fmod(toDegrees - fromDegrees, 360.0f);
+		if (delta > 180.0f)
+		{
+			delta -= 360.0f;
+		}
+		else if (delta < -180.0f)
+		{
+			delta += 360.0f;
+		}
+		return delta;
+	}
+
+	glm::vec3 bodyPosition(int index)
+	{
+		const auto& build = runtimeState().build;
+		if (index <= 0 || index > static_cast<int>(build.planets.size()))
+		{
+			return glm::vec3{ 0.0f };
+		}
+		return build.planets[static_cast<std::size_t>(index - 1)].position;
+	}
+
+	// Canonical framing for a focused body: the camera sits `offsetDegrees`
+	// away from the body-to-sun direction. Around 135 degrees the terminator
+	// crosses the disc, so the lit hemisphere and the night lights share the
+	// frame instead of one of them falling off the limb.
+	float canonicalFocusYaw(int index, float offsetDegrees)
+	{
+		const glm::vec3 body = bodyPosition(index);
+		const glm::vec3 toSun = glm::normalize(glm::vec3{ 0.0f } - body);
+		return wrapDegrees(glm::degrees(std::atan2(toSun.z, toSun.x)) + offsetDegrees);
+	}
+
+	// C2 ease: velocity and acceleration both reach zero at the ends, which
+	// removes the visible jolt that a plain smoothstep has on long swings.
+	float smootherStep(float t)
+	{
+		return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);
+	}
+
+	glm::vec3 rigViewDirection(const GL_SOLAR::OrbitCameraRig& rig)
+	{
+		const glm::vec3 offset = GL_SOLAR::rigEyePosition(rig) - rig.target;
+		const float length = glm::length(offset);
+		if (length < 1e-4f)
+		{
+			return glm::vec3{ 0.0f, 0.0f, 1.0f };
+		}
+		return offset / length;
+	}
+
+	// Quadratic Bezier control point: bulges the look-at path away from the
+	// system centre so the camera arcs around the sun instead of cutting
+	// straight through it.
+	glm::vec3 arcControlPoint(const glm::vec3& from, const glm::vec3& to)
+	{
+		const glm::vec3 span = to - from;
+		const float spanLength = glm::length(span);
+		const glm::vec3 midpoint = (from + to) * 0.5f;
+		if (spanLength < 1e-4f)
+		{
+			return midpoint;
+		}
+
+		glm::vec3 outward = midpoint;
+		if (glm::length(outward) < 1e-3f)
+		{
+			// Targets mirror each other across the sun: bulge sideways.
+			outward = glm::cross(span, glm::vec3{ 0.0f, 1.0f, 0.0f });
+			if (glm::length(outward) < 1e-3f)
+			{
+				outward = glm::vec3{ 0.0f, 1.0f, 0.0f };
+			}
+		}
+		outward = glm::normalize(outward);
+		return midpoint + outward * (0.25f * spanLength);
+	}
+
+	glm::vec3 quadraticBezier(
+		const glm::vec3& from,
+		const glm::vec3& control,
+		const glm::vec3& to,
+		float t
+	)
+	{
+		const float inverse = 1.0f - t;
+		return inverse * inverse * from + 2.0f * inverse * t * control + t * t * to;
+	}
+
+	// Long trips get more time; short hops stay snappy. The travel term is what
+	// keeps a Mars -> Jupiter hop from finishing in the floor duration just
+	// because both framings happen to be about the same distance away.
+	float travelRatioFor(float travelDistance, float startDistance, float endDistance)
+	{
+		const float framing = std::max(0.5f * (startDistance + endDistance), 1.0f);
+		return std::min(travelDistance / framing, kTravelRatioCap);
+	}
+
+	float transitionDurationSeconds(
+		float arcDegrees,
+		float startDistance,
+		float endDistance,
+		float travelRatio,
+		float secondsPerRatio,
+		float maxSeconds
+	)
+	{
+		const float distanceRatio =
+			std::max(endDistance, 1e-3f) / std::max(startDistance, 1e-3f);
+		const float zoomTerm = std::fabs(std::log2(distanceRatio));
+		const float upper = std::max(maxSeconds, kMinTransitionSeconds);
+		return std::clamp(
+			0.45f + 0.005f * arcDegrees + 0.35f * zoomTerm
+				+ secondsPerRatio * travelRatio,
+			kMinTransitionSeconds,
+			upper
+		);
+	}
+
+	// Mid-flight pull-back: small swings are unaffected, wide swings rise to
+	// 1.9x the interpolated distance so the whole system stays readable.
+	float transitionHumpScale(float arcDegrees, float travelRatio, float t)
+	{
+		// Wide swings and long translations both pull the eye back so the whole
+		// system stays readable while the target crosses the frame.
+		const float swing = std::clamp(
+			std::max(arcDegrees / 90.0f, travelRatio / 3.0f),
+			0.0f,
+			1.0f
+		);
+		return 1.0f + 0.9f * swing * std::sin(kPi * t);
+	}
+
+	int findBodyIndex(const std::string& name)
+	{
+		const auto& build = runtimeState().build;
+		for (std::size_t index = 0; index < build.planets.size(); ++index)
+		{
+			if (build.planets[index].name == name)
+			{
+				return static_cast<int>(index) + 1;
+			}
+		}
+		return -1;
+	}
+
+	float bodyRadius(int index)
+	{
+		const auto& build = runtimeState().build;
+		if (index <= 0)
+		{
+			return build.sunRadius;
+		}
+		if (index > static_cast<int>(build.planets.size()))
+		{
+			return 1.0f;
+		}
+		return build.planets[static_cast<std::size_t>(index - 1)].displayRadius;
+	}
+
+	GL_SOLAR::OrbitCameraRig destinationRig()
+	{
+		auto& camera = cameraRuntime();
+		GL_SOLAR::OrbitCameraRig destination = camera.rig;
+		destination.yawDegrees = wrapDegrees(camera.desiredYawDegrees);
+		destination.pitchDegrees = std::clamp(camera.desiredPitchDegrees, -85.0f, 85.0f);
+
+		if (camera.focusIndex >= 0)
+		{
+			const glm::vec3 target = bodyPosition(camera.focusIndex);
+			const float radius = bodyRadius(camera.focusIndex);
+			destination.target = target;
+			destination.distance = std::clamp(
+				std::max(radius * 6.0f, 0.5f),
+				destination.minDistance,
+				destination.maxDistance
+			);
+		}
+		else
+		{
+			destination.target = glm::vec3{ 0.0f };
+			// The real-scale layout keeps the camera outside Neptune's orbit,
+			// so the overview distance comes from the build result.
+			const float overviewDistance = runtimeState().build.overviewDistance;
+			destination.distance = std::clamp(
+				overviewDistance > 0.0f ? overviewDistance : kOverviewDistance,
+				destination.minDistance,
+				destination.maxDistance
+			);
+		}
+		return destination;
+	}
+
+	void configureSunLighting(GLframework::AppRuntimeContext& context)
+	{
+		auto& cameraLights = context.cameraLights;
+
+		auto sunLight = std::make_shared<GLframework::PointLight>();
+		sunLight->setName("Sun Light");
+		sunLight->setPosition({ 0.0f, 0.0f, 0.0f });
+		// The PBR diffuse BRDF carries a 1/pi factor, so the analytical sun
+		// needs a brighter irradiance than the old Lambert path to keep the
+		// same albedo read.
+		sunLight->setColor({ 6.0f, 5.76f, 5.40f });
+		sunLight->setIntensity(1.0f);
+		sunLight->setSpecularIntensity(0.0f);
+		// Constant attenuation: the compressed solar-system table is not
+		// physically scaled, so inverse-square falloff would leave the outer
+		// planets black. The terminator still comes from the per-fragment
+		// light direction, which is what this test project exercises.
+		sunLight->setK(0.0f, 0.0f, 1.0f);
+		cameraLights.pointLights.assign(1, sunLight);
+
+		if (cameraLights.dirLight)
+		{
+			cameraLights.dirLight->setIntensity(0.0f);
+		}
+		if (cameraLights.spotLight)
+		{
+			cameraLights.spotLight->setIntensity(0.0f);
+		}
+		if (cameraLights.ambientLight)
+		{
+			cameraLights.ambientLight->setColor({ 0.32f, 0.32f, 0.36f });
+			cameraLights.ambientLight->setIntensity(1.0f);
+		}
+	}
+
+	void placeInitialCamera(
+		GLframework::AppRuntimeContext& context,
+		const GL_RUNTIME::RuntimeSolarSystemVerificationConfig& solar
+	)
+	{
+		Camera* camera = context.cameraLights.camera;
+		if (!camera)
+		{
+			return;
+		}
+
+		camera->mNear = 0.1f;
+		camera->mFar = 6000.0f;
+		glm::vec3 initialTarget{ 0.0f };
+		if (solar.earthFocus)
+		{
+			GL_SOLAR::placeEarthFocusCamera(*camera);
+			initialTarget = bodyPosition(findBodyIndex("Earth"));
+		}
+		else if (solar.jupiterFocus)
+		{
+			GL_SOLAR::placeJupiterFocusCamera(*camera);
+			initialTarget = bodyPosition(findBodyIndex("Jupiter"));
+		}
+		else if (solar.saturnFocus)
+		{
+			GL_SOLAR::placeSaturnFocusCamera(*camera);
+			initialTarget = bodyPosition(findBodyIndex("Saturn"));
+		}
+		else
+		{
+			// The real-scale layout needs a much wider overview shot.
+			GL_SOLAR::placeOverviewCamera(*camera, runtimeState().build.overviewDistance);
+		}
+
+		auto& rig = cameraRuntime();
+		rig.rig = GL_SOLAR::rigFromCamera(*camera, initialTarget);
+		rig.rig.minDistance = 0.5f;
+		rig.rig.maxDistance = 6000.0f;
+		rig.desiredYawDegrees = rig.rig.yawDegrees;
+		rig.desiredPitchDegrees = rig.rig.pitchDegrees;
+		rig.focusIndex = solar.earthFocus
+			? findBodyIndex("Earth")
+			: (solar.jupiterFocus
+				? findBodyIndex("Jupiter")
+				: (solar.saturnFocus ? findBodyIndex("Saturn") : -1));
+		rig.transitioning = false;
+		rig.ready = true;
+	}
+
+	void updateCamera(GLframework::AppRuntimeContext& context, float deltaSeconds)
+	{
+		auto& cameraState = cameraRuntime();
+		Camera* camera = context.cameraLights.camera;
+		if (!cameraState.ready || !camera)
+		{
+			return;
+		}
+
+		if (cameraState.transitioning)
+		{
+			cameraState.transitionElapsedSeconds += deltaSeconds;
+			const float duration = std::max(cameraState.transitionDurationSeconds, 0.05f);
+			const float rawT = std::clamp(
+				cameraState.transitionElapsedSeconds / duration,
+				0.0f,
+				1.0f
+			);
+			const float smoothT = smootherStep(rawT);
+			// The body keeps orbiting during the flight, so re-aim the
+			// commanded yaw at its live sun angle; otherwise the settled view
+			// drifts toward the day side by the angle swept during the flight.
+			if (cameraState.focusIndex > 0)
+			{
+				cameraState.desiredYawDegrees = canonicalFocusYaw(cameraState.focusIndex, cameraState.focusYawOffsetDegrees);
+			}
+			const GL_SOLAR::OrbitCameraRig start = cameraState.transitionStart;
+			// Recomputed every frame: the destination body keeps orbiting while
+			// the transition runs, so the camera follows it instead of aiming at
+			// a stale position.
+			const GL_SOLAR::OrbitCameraRig destination = destinationRig();
+			auto& rig = cameraState.rig;
+
+			// Look-at target travels a Bezier arc around the sun and settles
+			// before the final dolly, so the approach already frames the body
+			// instead of dragging the sun across the screen.
+			const float targetT = smootherStep(std::min(1.0f, smoothT / 0.8f));
+			rig.target = quadraticBezier(
+				start.target,
+				arcControlPoint(start.target, destination.target),
+				destination.target,
+				targetT
+			);
+
+			// Distance is interpolated in log space (uniform perceived dolly)
+			// and then multiplied by the mid-flight pull-back.
+			const float startLog = std::log(std::max(start.distance, 1e-3f));
+			const float endLog = std::log(std::max(destination.distance, 1e-3f));
+			const float baseDistance = std::exp(startLog + (endLog - startLog) * smoothT);
+			const float pulledBack = baseDistance
+				* transitionHumpScale(
+					cameraState.transitionArcDegrees,
+					cameraState.transitionTravelRatio,
+					smoothT
+				);
+			rig.distance = std::clamp(pulledBack, rig.minDistance, rig.maxDistance);
+
+			rig.yawDegrees = wrapDegrees(
+				start.yawDegrees
+				+ shortestAngleDelta(start.yawDegrees, destination.yawDegrees) * smoothT
+			);
+			rig.pitchDegrees = start.pitchDegrees
+				+ (destination.pitchDegrees - start.pitchDegrees) * smoothT;
+
+			// Planet flights would otherwise scrape the sun, because the focus
+			// pose sits on the sun-facing side. Hold the eye at a safe solar
+			// radius for most of the flight, then dive in along the final radial
+			// during the last stretch. Both endpoints keep their exact radius,
+			// so the start pose and the final framing are unchanged.
+			if (cameraState.focusIndex > 0)
+			{
+				// Only long hops that cross the system need the radial hold.
+				// Local moves (including re-clicking the focused body) must keep
+				// their current radius, otherwise the camera pulls back to the
+				// clearance radius and dives in again for no reason.
+				const float holdBlend = smootherStep(std::clamp(
+					(cameraState.transitionTravelRatio - kSunHoldTravelRatio)
+						/ kSunHoldTravelRatioFade,
+					0.0f,
+					1.0f
+				));
+				const float startRadius = glm::length(GL_SOLAR::rigEyePosition(start));
+				const float endRadius = glm::length(GL_SOLAR::rigEyePosition(destination));
+				const float holdRadius = std::max(endRadius, kSunFlightClearance);
+				const float diveStart = 0.85f;
+				const glm::vec3 eye = GL_SOLAR::rigEyePosition(rig);
+				const float radial = glm::length(eye);
+				float profileRadius = holdRadius;
+				if (smoothT < diveStart)
+				{
+					profileRadius = startRadius
+						+ (holdRadius - startRadius) * smootherStep(smoothT / diveStart);
+				}
+				else
+				{
+					profileRadius = holdRadius
+						+ (endRadius - holdRadius) * smootherStep((smoothT - diveStart) / (1.0f - diveStart));
+				}
+				const float radiusGoal = radial + (profileRadius - radial) * holdBlend;
+				if (holdBlend > 0.0f && radial > 1e-3f && radial < radiusGoal)
+				{
+					const glm::vec3 shaped = eye * (radiusGoal / radial);
+					const glm::vec3 offset = shaped - rig.target;
+					const float shapedDistance = std::max(glm::length(offset), 1e-4f);
+					rig.distance = std::clamp(shapedDistance, rig.minDistance, rig.maxDistance);
+					rig.pitchDegrees = glm::degrees(std::asin(std::clamp(
+						offset.y / shapedDistance,
+						-1.0f,
+						1.0f
+					)));
+					rig.yawDegrees = wrapDegrees(glm::degrees(std::atan2(offset.z, offset.x)));
+				}
+			}
+
+			if (rawT >= 1.0f)
+			{
+				cameraState.transitioning = false;
+				rig = destination;
+				const glm::vec3 settledEye = GL_SOLAR::rigEyePosition(rig);
+				const glm::vec3 toEyeDir = glm::normalize(settledEye - rig.target);
+				const glm::vec3 toSunDir = glm::normalize(glm::vec3{ 0.0f } - rig.target);
+				const float sunAngle = glm::degrees(std::acos(std::clamp(
+					glm::dot(toEyeDir, toSunDir), -1.0f, 1.0f)));
+				std::cout << "Solar focus settled: target=(" << rig.target.x << ","
+					<< rig.target.y << "," << rig.target.z << ") yaw=" << rig.yawDegrees
+					<< " pitch=" << rig.pitchDegrees << " distance=" << rig.distance
+					<< " sunAngle=" << sunAngle << std::endl;
+			}
+		}
+		else if (cameraState.focusIndex >= 0)
+		{
+			// Keep the focused body centered while it orbits.
+			cameraState.rig.target = bodyPosition(cameraState.focusIndex);
+		}
+
+		GL_SOLAR::applyRigToCamera(cameraState.rig, *camera);
+	}
+}
+
+namespace GL_RUNTIME
+{
+	void RuntimeSolarSystemVerification::applySolarSystemScene(
+		GLframework::AppRuntimeContext& context,
+		const RuntimeVerificationConfig& verification
+	)
+	{
+		const auto& solar = verification.solarSystem;
+		if (!solar.enabled)
+		{
+			return;
+		}
+
+		auto renderer = context.renderResources.renderer();
+		if (!renderer)
+		{
+			return;
+		}
+
+		auto scene = std::make_shared<GLframework::Scene>();
+		scene->setName("Solar System Scene");
+		context.renderResources.sceneOffScreen() = scene;
+
+		GL_SOLAR::SolarSystemBuildResult build = GL_SOLAR::buildSolarSystem(
+			*renderer,
+			*scene,
+			GL_SOLAR::SolarSystemBuildOptions{ solar.realScale }
+		);
+
+		configureSunLighting(context);
+
+		auto& state = runtimeState();
+		state.active = true;
+		state.build = build;
+		state.context = &context;
+		state.realScale = solar.realScale;
+
+		// Solar tone mapping: Reinhard + a raised exposure keeps the sun disc
+		// from flattening into a clipped white blob while leaving the PBR
+		// scene defaults (Exposure, 1.0) untouched.
+		auto& postProcess = context.profiles.postProcessSettings();
+		state.postProcess = &postProcess;
+		postProcess.toneMappingMode = GLframework::ToneMappingMode::Reinhard;
+		postProcess.exposure = 1.0f;
+
+		placeInitialCamera(context, solar);
+		std::cout << GL_SOLAR::formatSolarSystemStats(build) << std::endl;
+
+		if (solar.focusEarthTransition)
+		{
+			requestFocus(findBodyIndex("Earth"));
+			if (solar.orbitYawOffsetDegrees != 0.0f)
+			{
+				orbitBy(solar.orbitYawOffsetDegrees, 0.0f);
+			}
+		}
+	}
+
+	void RuntimeSolarSystemVerification::enableGpuTimingProbe(
+		GLframework::AppRuntimeContext& context,
+		const RuntimeVerificationConfig& verification
+	)
+	{
+		if (!verification.solarSystem.enabled || !verification.renderer.enableGpuTimingProbe)
+		{
+			return;
+		}
+
+		auto* passProfile = GL_RUNTIME::RuntimeRendererStateResourceAdapter::rendererFramePassProfile(context.renderResources);
+		if (passProfile != nullptr)
+		{
+			passProfile->rendererGpuTimingEnabled = true;
+		}
+	}
+
+	void RuntimeSolarSystemVerification::advanceFrame(
+		GLframework::AppRuntimeContext& context,
+		const RuntimeVerificationConfig& verification,
+		float deltaSeconds
+	)
+	{
+		if (!verification.solarSystem.enabled)
+		{
+			return;
+		}
+
+		auto& state = runtimeState();
+		if (!state.active)
+		{
+			return;
+		}
+
+		if (!state.animationLogged)
+		{
+			state.animationLogged = true;
+			std::cout << "Solar system animation: advancing with delta=" << deltaSeconds << std::endl;
+		}
+
+		GL_SOLAR::updateSolarSystem(state.build, deltaSeconds);
+		updateCamera(context, deltaSeconds);
+
+		// Up close the orbit tubes sweep across the frame and hide the body, so
+		// they fade out as the camera approaches the system center.
+		auto* orbitCamera = context.cameraLights.camera;
+		if (orbitCamera != nullptr && state.build.orbitMaterial != nullptr)
+		{
+			const float distanceToTarget = glm::length(orbitCamera->mPosition - cameraRuntime().rig.target);
+			const float opacity = glm::clamp((distanceToTarget - 30.0f) / 30.0f, 0.0f, 0.85f);
+			state.build.orbitMaterial->setOpacity(opacity);
+			if (!state.orbitFadeLogged)
+			{
+				state.orbitFadeLogged = true;
+				std::cout << "Solar orbit fade: distanceToTarget=" << distanceToTarget << " opacity=" << opacity << std::endl;
+			}
+		}
+	}
+
+	bool RuntimeSolarSystemVerification::isActive()
+	{
+		return runtimeState().active;
+	}
+
+	int RuntimeSolarSystemVerification::bodyCount()
+	{
+		return 1 + static_cast<int>(runtimeState().build.planets.size());
+	}
+
+	std::string RuntimeSolarSystemVerification::bodyName(int index)
+	{
+		const auto& build = runtimeState().build;
+		if (index <= 0)
+		{
+			return "Sun";
+		}
+		if (index > static_cast<int>(build.planets.size()))
+		{
+			return std::string{};
+		}
+		return build.planets[static_cast<std::size_t>(index - 1)].name;
+	}
+
+	int RuntimeSolarSystemVerification::focusedBody()
+	{
+		return cameraRuntime().focusIndex;
+	}
+
+	float RuntimeSolarSystemVerification::focusedDistance()
+	{
+		return cameraRuntime().rig.distance;
+	}
+
+	void RuntimeSolarSystemVerification::requestFocus(int index)
+	{
+		auto& camera = cameraRuntime();
+		if (!camera.ready)
+		{
+			return;
+		}
+
+		// Re-selecting the body that is already framed is a pure no-op. The
+		// canonical framing (sun-facing + 135 deg) keeps drifting as the body
+		// orbits, so recomputing it would swing the camera around for no
+		// reason, and the arc-based pull-back would zoom out and back in.
+		// Use Esc then the body key to recentre deliberately.
+		if (index >= 0 && index == camera.focusIndex)
+		{
+			return;
+		}
+
+		camera.focusIndex = index;
+
+		if (index > 0)
+		{
+			// Park the destination pose on the sun-facing side so the lit
+			// hemisphere fills the frame, with a small offset that keeps the
+			// terminator visible.
+			camera.focusYawOffsetDegrees = 135.0f;
+			camera.desiredYawDegrees = canonicalFocusYaw(index, camera.focusYawOffsetDegrees);
+			camera.desiredPitchDegrees = 18.0f;
+		}
+		else if (index == 0)
+		{
+			camera.desiredPitchDegrees = 20.0f;
+		}
+		else
+		{
+			// Back to the overview: restore the canonical pose instead of
+			// keeping the elevated pitch of a planet close-up.
+			camera.desiredYawDegrees = kOverviewYawDegrees;
+			camera.desiredPitchDegrees = kOverviewPitchDegrees;
+		}
+
+		// Duration and arc are latched once per request so the motion cannot
+		// stretch or shrink while the destination body drifts.
+		const GL_SOLAR::OrbitCameraRig destination = destinationRig();
+		const glm::vec3 startDirection = rigViewDirection(camera.rig);
+		const glm::vec3 endDirection = rigViewDirection(destination);
+		const float directionDot = std::clamp(
+			glm::dot(startDirection, endDirection),
+			-1.0f,
+			1.0f
+		);
+		const float arcDegrees = glm::degrees(std::acos(directionDot));
+
+		const float travelDistance = glm::length(destination.target - camera.rig.target);
+		const float travelRatio = travelRatioFor(
+			travelDistance,
+			camera.rig.distance,
+			destination.distance
+		);
+
+		// Re-selecting the body that is already framed is a no-op: no
+		// transition, no radius shaping, no camera movement at all.
+		const float yawDelta = shortestAngleDelta(
+			camera.rig.yawDegrees,
+			destination.yawDegrees
+		);
+		const bool samePose = travelDistance < 1e-2f
+			&& arcDegrees < 0.05f
+			&& std::fabs(destination.distance - camera.rig.distance) < 1e-2f
+			&& std::fabs(yawDelta) < 0.05f
+			&& std::fabs(destination.pitchDegrees - camera.rig.pitchDegrees) < 0.05f;
+		if (samePose)
+		{
+			camera.transitioning = false;
+			camera.rig = destination;
+			return;
+		}
+
+		camera.transitionStart = camera.rig;
+		camera.transitionElapsedSeconds = 0.0f;
+		camera.transitionArcDegrees = arcDegrees;
+		camera.transitionTravelRatio = travelRatio;
+		camera.transitionDurationSeconds = transitionDurationSeconds(
+			arcDegrees,
+			camera.rig.distance,
+			destination.distance,
+			travelRatio,
+			camera.travelSecondsPerRatio,
+			camera.maxTransitionSeconds
+		);
+		camera.transitioning = true;
+		std::cout << "Solar focus request: body=" << index << " arc=" << arcDegrees
+			<< " startDistance=" << camera.rig.distance
+			<< " endDistance=" << destination.distance
+			<< " travel=" << travelDistance
+			<< " duration=" << camera.transitionDurationSeconds << std::endl;
+	}
+
+	void RuntimeSolarSystemVerification::requestOverview()
+	{
+		requestFocus(-1);
+	}
+
+	void RuntimeSolarSystemVerification::orbitBy(float deltaYawDegrees, float deltaPitchDegrees)
+	{
+		auto& camera = cameraRuntime();
+		if (!camera.ready)
+		{
+			return;
+		}
+
+		GL_SOLAR::OrbitCameraRig target = camera.rig;
+		target.yawDegrees = camera.desiredYawDegrees;
+		target.pitchDegrees = camera.desiredPitchDegrees;
+		GL_SOLAR::orbitRig(target, deltaYawDegrees, deltaPitchDegrees);
+		camera.desiredYawDegrees = target.yawDegrees;
+		camera.desiredPitchDegrees = target.pitchDegrees;
+		if (camera.focusIndex > 0)
+		{
+			// Manual orbit edits are remembered relative to the body-to-sun
+			// angle, so the next flight re-aims at the edited phase instead of
+			// snapping back to the canonical framing.
+			camera.focusYawOffsetDegrees = wrapDegrees(
+				camera.focusYawOffsetDegrees + deltaYawDegrees);
+		}
+
+		if (!camera.transitioning)
+		{
+			GL_SOLAR::orbitRig(camera.rig, deltaYawDegrees, deltaPitchDegrees);
+		}
+	}
+
+	void RuntimeSolarSystemVerification::zoomBy(float wheelSteps)
+	{
+		auto& camera = cameraRuntime();
+		if (!camera.ready || camera.transitioning)
+		{
+			return;
+		}
+		GL_SOLAR::zoomRig(camera.rig, wheelSteps);
+	}
+
+	float RuntimeSolarSystemVerification::transitionTravelSecondsPerRatio()
+	{
+		return cameraRuntime().travelSecondsPerRatio;
+	}
+
+	void RuntimeSolarSystemVerification::setTransitionTravelSecondsPerRatio(float value)
+	{
+		cameraRuntime().travelSecondsPerRatio = std::clamp(value, 0.0f, 4.0f);
+	}
+
+	float RuntimeSolarSystemVerification::maxTransitionSeconds()
+	{
+		return cameraRuntime().maxTransitionSeconds;
+	}
+
+	void RuntimeSolarSystemVerification::setMaxTransitionSeconds(float value)
+	{
+		cameraRuntime().maxTransitionSeconds = std::clamp(value, 0.5f, 10.0f);
+	}
+
+	float RuntimeSolarSystemVerification::simulationTimeScale()
+	{
+		return runtimeState().build.timeScale;
+	}
+
+	void RuntimeSolarSystemVerification::setSimulationTimeScale(float value)
+	{
+		runtimeState().build.timeScale = std::clamp(value, 0.0f, 10.0f);
+	}
+
+	float RuntimeSolarSystemVerification::orbitRadiusScale()
+	{
+		return runtimeState().build.orbitRadiusScale;
+	}
+
+	void RuntimeSolarSystemVerification::setOrbitRadiusScale(float value)
+	{
+		runtimeState().build.orbitRadiusScale = std::clamp(value, 0.25f, 4.0f);
+	}
+
+	bool RuntimeSolarSystemVerification::realScale()
+	{
+		return runtimeState().realScale;
+	}
+
+	void RuntimeSolarSystemVerification::setRealScale(bool enabled)
+	{
+		auto& state = runtimeState();
+		if (state.realScale == enabled)
+		{
+			return;
+		}
+		state.realScale = enabled;
+
+		if (!state.active || state.context == nullptr)
+		{
+			return;
+		}
+
+		GLframework::AppRuntimeContext& context = *state.context;
+		auto renderer = context.renderResources.renderer();
+		if (!renderer)
+		{
+			return;
+		}
+
+		// Keep the simulation phase so toggling the layout does not reset the
+		// planets to t = 0; only the spatial scale changes.
+		const float simulationTime = state.build.simulationTimeSeconds;
+		const float timeScale = state.build.timeScale;
+		const float orbitRadiusScale = state.build.orbitRadiusScale;
+		const float orbitSpacing = state.build.orbitSpacing;
+
+		auto scene = std::make_shared<GLframework::Scene>();
+		scene->setName("Solar System Scene");
+		context.renderResources.sceneOffScreen() = scene;
+
+		GL_SOLAR::SolarSystemBuildResult build = GL_SOLAR::buildSolarSystem(
+			*renderer,
+			*scene,
+			GL_SOLAR::SolarSystemBuildOptions{ enabled }
+		);
+		build.simulationTimeSeconds = simulationTime;
+		build.timeScale = timeScale;
+		build.orbitRadiusScale = orbitRadiusScale;
+		build.orbitSpacing = orbitSpacing;
+		state.build = build;
+
+		// Reset to the overview pose that frames the new layout.
+		GL_SOLAR::OrbitCameraRig fresh{};
+		fresh.distance = build.overviewDistance;
+		fresh.minDistance = 0.05f;
+		fresh.maxDistance = 20000.0f;
+		auto& cameraState = cameraRuntime();
+		cameraState.rig = fresh;
+		cameraState.focusIndex = -1;
+		cameraState.transitioning = false;
+		cameraState.transitionElapsedSeconds = 0.0f;
+		cameraState.transitionDurationSeconds = 0.0f;
+		cameraState.desiredYawDegrees = kOverviewYawDegrees;
+		cameraState.desiredPitchDegrees = kOverviewPitchDegrees;
+
+		std::cout << GL_SOLAR::formatSolarSystemStats(build) << std::endl;
+	}
+
+	float RuntimeSolarSystemVerification::orbitSpacing()
+	{
+		return runtimeState().build.orbitSpacing;
+	}
+
+	void RuntimeSolarSystemVerification::setOrbitSpacing(float value)
+	{
+		runtimeState().build.orbitSpacing = std::clamp(value, 0.5f, 1.8f);
+	}
+
+	float RuntimeSolarSystemVerification::exposure()
+	{
+		auto* postProcess = runtimeState().postProcess;
+		return postProcess ? postProcess->exposure : 1.0f;
+	}
+
+	void RuntimeSolarSystemVerification::setExposure(float value)
+	{
+		auto* postProcess = runtimeState().postProcess;
+		if (postProcess)
+		{
+			postProcess->exposure = std::clamp(value, 0.1f, 4.0f);
+		}
+	}
+
+	int RuntimeSolarSystemVerification::toneMappingMode()
+	{
+		auto* postProcess = runtimeState().postProcess;
+		if (postProcess == nullptr)
+		{
+			return 0;
+		}
+		return postProcess->toneMappingMode == GLframework::ToneMappingMode::Reinhard ? 1 : 0;
+	}
+
+	void RuntimeSolarSystemVerification::setToneMappingMode(int value)
+	{
+		auto* postProcess = runtimeState().postProcess;
+		if (postProcess)
+		{
+			postProcess->toneMappingMode =
+				value == 1 ? GLframework::ToneMappingMode::Reinhard : GLframework::ToneMappingMode::Exposure;
+		}
+	}
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+

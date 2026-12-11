@@ -364,3 +364,7 @@ FodyWeavers.xsd
 
 # Local renderer profile overrides
 config/*.local.ini
+
+# Analysis scratch (profilers, captures, build variants)
+audit/
+

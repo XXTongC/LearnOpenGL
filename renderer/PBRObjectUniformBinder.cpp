@@ -15,7 +15,7 @@ namespace
 		shader->setMat4("modelMatrix", mesh->getModelMatrix());
 		shader->setMat4("viewMatrix", camera->getViewMatrix());
 		shader->setMat4("projectionMatrix", camera->getProjectionMatrix());
-		shader->setMat3("normalMatrix", glm::transpose(glm::inverse(glm::mat3(mesh->getModelMatrix()))));
+		shader->setMat3("normalMatrix", mesh->getNormalMatrix());
 	}
 
 	void bindCommonUniforms(

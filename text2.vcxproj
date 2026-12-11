@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|Win32">
@@ -230,6 +230,10 @@
     <ClCompile Include="application\RuntimePBRPreparedSceneStatsVerification.cpp" />
     <ClCompile Include="application\RuntimePBRRendererStatsVerification.cpp" />
     <ClCompile Include="application\RuntimePBRSceneProbeVerification.cpp" />
+    <ClCompile Include="application\RuntimeSolarSystemUi.cpp" />
+    <ClCompile Include="application\RuntimeSolarSystemVerification.cpp" />
+    <ClCompile Include="scene\solar\OrbitCameraRig.cpp" />
+    <ClCompile Include="scene\solar\SolarSystemScene.cpp" />
     <ClCompile Include="application\RuntimeProbeSceneResourceAdapter.cpp" />
     <ClCompile Include="application\RuntimePBRStatsResourceAdapter.cpp" />
     <ClCompile Include="application\RuntimePBRStartupProfileVerification.cpp" />
@@ -286,6 +290,7 @@
     <ClCompile Include="materials\phongEnvSphereMaterial.cpp" />
     <ClCompile Include="materials\phongInstanceMaterial.cpp" />
     <ClCompile Include="materials\phongMaterial.cpp" />
+    <ClCompile Include="materials\pbrMaterial\PBRCelestialMaterial.cpp" />
     <ClCompile Include="materials\pbrMaterial\PBRMaterial.cpp" />
     <ClCompile Include="materials\pbrMaterial\PBRMaterialProfile.cpp" />
     <ClCompile Include="materials\pbrMaterial\PBRMaterialProfileConfig.cpp" />
@@ -386,6 +391,7 @@
     <ClCompile Include="tools\editor\EditorUiModuleProfileControlsSection.cpp" />
     <ClCompile Include="tools\editor\EditorUiModuleRegistry.cpp" />
     <ClCompile Include="tools\editor\EditorPanels.cpp" />
+    <ClCompile Include="tools\editor\EditorSettingsPanel.cpp" />
     <ClCompile Include="tools\editor\HierarchyPanel.cpp" />
     <ClCompile Include="tools\editor\RendererFrameStatsPanel.cpp" />
     <ClCompile Include="tools\editor\SampleEditorUiModule.cpp" />
@@ -407,6 +413,8 @@
     <ClCompile Include="tools\tools.cpp" />
     <ClCompile Include="camera\trackBallCameraControl.cpp" />
     <ClCompile Include="materials\whiteMaterial.cpp" />
+    <ClCompile Include="materials\unlitTexturedMaterial.cpp" />
+    <ClCompile Include="materials\atmosphereMaterial.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="engine\ActorAdapters.h" />
@@ -529,6 +537,7 @@
     <ClInclude Include="renderer\RenderState.h" />
     <ClInclude Include="renderer\renderer.h" />
     <ClInclude Include="renderer\SceneRenderPass.h" />
+    <ClInclude Include="renderer\ShadowCulling.h" />
     <ClInclude Include="renderer\ShadowResourceBinder.h" />
     <ClInclude Include="renderer\ShadowMeshDraw.h" />
     <ClInclude Include="renderer\ShadowRenderStats.h" />
@@ -632,6 +641,10 @@
     <ClInclude Include="application\RuntimePBRPreparedSceneStatsVerification.h" />
     <ClInclude Include="application\RuntimePBRRendererStatsVerification.h" />
     <ClInclude Include="application\RuntimePBRSceneProbeVerification.h" />
+    <ClInclude Include="application\RuntimeSolarSystemUi.h" />
+    <ClInclude Include="application\RuntimeSolarSystemVerification.h" />
+    <ClInclude Include="scene\solar\OrbitCameraRig.h" />
+    <ClInclude Include="scene\solar\SolarSystemScene.h" />
     <ClInclude Include="application\RuntimeProbeSceneResourceAdapter.h" />
     <ClInclude Include="application\RuntimePBRStatsResourceAdapter.h" />
     <ClInclude Include="application\RuntimePBRStartupProfileVerification.h" />
@@ -1037,6 +1050,8 @@
     <ClInclude Include="tools\editor\EditorPanelFacades.h" />
     <ClInclude Include="tools\editor\EditorPanels.h" />
     <ClInclude Include="tools\editor\EditorSelectionState.h" />
+    <ClInclude Include="tools\editor\EditorSettingsPanel.h" />
+    <ClInclude Include="tools\editor\EditorSettingsSectionRegistry.h" />
     <ClInclude Include="tools\editor\EditorUiModuleComposition.h" />
     <ClInclude Include="tools\editor\EditorUiModuleDiagnosticsSection.h" />
     <ClInclude Include="tools\editor\EditorUiModulePolicyDiagnostics.h" />
@@ -1083,6 +1098,8 @@
     <ClInclude Include="tools\tools.h" />
     <ClInclude Include="camera\trackBallCameraControl.h" />
     <ClInclude Include="materials\whiteMaterial.h" />
+    <ClInclude Include="materials\unlitTexturedMaterial.h" />
+    <ClInclude Include="materials\atmosphereMaterial.h" />
   </ItemGroup>
   <ItemGroup>
     <None Include="config\environment_profile.example.ini" />
@@ -1388,3 +1405,6 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets"></ImportGroup>
 </Project>
+
+
+

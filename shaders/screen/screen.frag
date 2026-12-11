@@ -85,7 +85,8 @@ vec3 toneMappingExposure(vec3 hdrColor)
 
 vec3 toneMappingReinhard(vec3 hdrColor)
 {
-    return hdrColor / (hdrColor + vec3(1.0));
+    vec3 exposed = hdrColor * exposure;
+    return exposed / (exposed + vec3(1.0));
 }
 
 // calculate floating point numbers equality accurately

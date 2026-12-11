@@ -135,6 +135,83 @@ std::shared_ptr<Shader> Geometry::getShader()
     return mShader;
 }
 
+void Geometry::initializeBounds(const std::vector<float>& positions)
+{
+	mBoundsReady = true;
+	mBoundsMin = glm::vec3(0.0f);
+	mBoundsMax = glm::vec3(0.0f);
+
+	const size_t vertexCount = positions.size() / 3;
+	if (vertexCount == 0)
+	{
+		return;
+	}
+
+	mBoundsMin = glm::vec3(positions[0], positions[1], positions[2]);
+	mBoundsMax = mBoundsMin;
+	for (size_t i = 1; i < vertexCount; ++i)
+	{
+		const glm::vec3 position(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]);
+		mBoundsMin = glm::min(mBoundsMin, position);
+		mBoundsMax = glm::max(mBoundsMax, position);
+	}
+}
+
+void Geometry::ensureBounds() const
+{
+	if (mBoundsReady)
+	{
+		return;
+	}
+
+	mBoundsReady = true;
+	mBoundsMin = glm::vec3(0.0f);
+	mBoundsMax = glm::vec3(0.0f);
+	if (mPosVbo == 0)
+	{
+		return;
+	}
+
+	GLint previousBuffer = 0;
+	glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &previousBuffer);
+
+	glBindBuffer(GL_ARRAY_BUFFER, mPosVbo);
+	GLint byteSize = 0;
+	glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &byteSize);
+	if (byteSize > 0 && byteSize % static_cast<GLint>(sizeof(float)) == 0)
+	{
+		std::vector<float> positions(static_cast<size_t>(byteSize) / sizeof(float));
+		glGetBufferSubData(GL_ARRAY_BUFFER, 0, byteSize, positions.data());
+
+		const size_t vertexCount = positions.size() / 3;
+		if (vertexCount > 0)
+		{
+			mBoundsMin = glm::vec3(positions[0], positions[1], positions[2]);
+			mBoundsMax = mBoundsMin;
+			for (size_t i = 1; i < vertexCount; ++i)
+			{
+				const glm::vec3 position(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]);
+				mBoundsMin = glm::min(mBoundsMin, position);
+				mBoundsMax = glm::max(mBoundsMax, position);
+			}
+		}
+	}
+
+	glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(previousBuffer));
+}
+
+glm::vec3 Geometry::getBoundsMin() const
+{
+	ensureBounds();
+	return mBoundsMin;
+}
+
+glm::vec3 Geometry::getBoundsMax() const
+{
+	ensureBounds();
+	return mBoundsMax;
+}
+
 Geometry::Geometry(
     std::shared_ptr<GLframework::Shader> shader,
     const std::vector<float>& positions,
@@ -146,6 +223,7 @@ Geometry::Geometry(
 {
     mShader = shader;
     mIndicesCount = static_cast<GLsizei>(indices.size());
+    initializeBounds(positions);
 
     GLint positionLocation = glGetAttribLocation(shader->getProgram(), "aPos");
     GLint uvLocation = glGetAttribLocation(shader->getProgram(), "aUV");
@@ -192,6 +270,111 @@ Geometry::~Geometry()
 void Geometry::setShader(std::shared_ptr<GLframework::Shader>shader)
 {
     mShader = shader;
+}
+
+std::shared_ptr<Geometry> Geometry::createTorus(
+	std::shared_ptr<GLframework::Shader> shader,
+	float ringRadius,
+	float tubeRadius,
+	int ringSegments,
+	int tubeSegments
+)
+{
+	if (ringSegments < 3) { ringSegments = 3; }
+	if (tubeSegments < 3) { tubeSegments = 3; }
+
+	const float twoPi = 2.0f * glm::pi<float>();
+	std::vector<float> positions;
+	std::vector<float> normals;
+	std::vector<float> uvs;
+	std::vector<unsigned int> indices;
+	const std::size_t vertexCount =
+		static_cast<std::size_t>(ringSegments + 1) * static_cast<std::size_t>(tubeSegments + 1);
+	positions.reserve(vertexCount * 3);
+	normals.reserve(vertexCount * 3);
+	uvs.reserve(vertexCount * 2);
+
+	for (int i = 0; i <= ringSegments; ++i)
+	{
+		const float u = twoPi * static_cast<float>(i) / static_cast<float>(ringSegments);
+		const glm::vec3 radial{ std::cos(u), 0.0f, std::sin(u) };
+		const glm::vec3 center = radial * ringRadius;
+		for (int j = 0; j <= tubeSegments; ++j)
+		{
+			const float v = twoPi * static_cast<float>(j) / static_cast<float>(tubeSegments);
+			const glm::vec3 normal = radial * std::cos(v) + glm::vec3{ 0.0f, std::sin(v), 0.0f };
+			const glm::vec3 point = center + normal * tubeRadius;
+			positions.insert(positions.end(), { point.x, point.y, point.z });
+			normals.insert(normals.end(), { normal.x, normal.y, normal.z });
+			uvs.insert(uvs.end(), {
+				static_cast<float>(i) / static_cast<float>(ringSegments),
+				static_cast<float>(j) / static_cast<float>(tubeSegments)
+			});
+		}
+	}
+
+	const unsigned int stride = static_cast<unsigned int>(tubeSegments + 1);
+	for (int i = 0; i < ringSegments; ++i)
+	{
+		for (int j = 0; j < tubeSegments; ++j)
+		{
+			const unsigned int a = static_cast<unsigned int>(i) * stride + static_cast<unsigned int>(j);
+			const unsigned int b = a + stride;
+			const unsigned int c = b + 1u;
+			const unsigned int d = a + 1u;
+			indices.insert(indices.end(), { a, b, d, b, c, d });
+		}
+	}
+
+	return std::make_shared<Geometry>(shader, positions, normals, uvs, indices);
+}
+
+std::shared_ptr<Geometry> Geometry::createRing(
+	std::shared_ptr<GLframework::Shader> shader,
+	float innerRadius,
+	float outerRadius,
+	int segments
+)
+{
+	if (segments < 3)
+	{
+		segments = 3;
+	}
+	const float inner = std::max(innerRadius, 0.0f);
+	const float outer = std::max(outerRadius, inner + 1e-4f);
+
+	std::vector<float> positions;
+	std::vector<float> normals;
+	std::vector<float> uvs;
+	std::vector<unsigned int> indices;
+	positions.reserve(static_cast<std::size_t>(segments + 1) * 6);
+	normals.reserve(static_cast<std::size_t>(segments + 1) * 6);
+	uvs.reserve(static_cast<std::size_t>(segments + 1) * 4);
+
+	for (int i = 0; i <= segments; ++i)
+	{
+		const float angle = 2.0f * glm::pi<float>() * static_cast<float>(i) / static_cast<float>(segments);
+		const float c = std::cos(angle);
+		const float s = std::sin(angle);
+
+		positions.insert(positions.end(), { inner * c, 0.0f, inner * s });
+		positions.insert(positions.end(), { outer * c, 0.0f, outer * s });
+		normals.insert(normals.end(), { 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f });
+		uvs.insert(uvs.end(), { 0.0f, 0.5f, 1.0f, 0.5f });
+	}
+
+	for (int i = 0; i < segments; ++i)
+	{
+		const unsigned int inner0 = static_cast<unsigned int>(i * 2);
+		const unsigned int outer0 = inner0 + 1;
+		const unsigned int inner1 = inner0 + 2;
+		const unsigned int outer1 = inner0 + 3;
+		// Counter-clockwise seen from +Y.
+		indices.insert(indices.end(), { inner0, inner1, outer0 });
+		indices.insert(indices.end(), { inner1, outer1, outer0 });
+	}
+
+	return std::make_shared<Geometry>(shader, positions, normals, uvs, indices);
 }
 
 //need checck
@@ -775,6 +958,7 @@ Geometry::Geometry(
 {
     mShader = shader;
     mIndicesCount = static_cast<GLsizei>(indices.size());
+    initializeBounds(positions);
    
     GLint positionLocation = glGetAttribLocation(shader->getProgram(), "aPos");
     GLint uvLocation = glGetAttribLocation(shader->getProgram(), "aUV");
@@ -857,6 +1041,7 @@ Geometry::Geometry(
 {
     mShader = shader;
     mIndicesCount = static_cast<GLsizei>(indices.size());
+    initializeBounds(positions);
 
     GLint positionLocation = glGetAttribLocation(shader->getProgram(), "aPos");
     GLint uvLocation = glGetAttribLocation(shader->getProgram(), "aUV");

@@ -231,6 +231,23 @@ void Renderer::render(
 			? mImpl->framePassProfile.globalMaterialOverridePassOrder
 			: mImpl->framePassProfile.defaultPassOrder
 	);
+
+	for (const auto* pass : passPlan)
+	{
+		if (!pass)
+		{
+			continue;
+		}
+
+		if (pass->key == RendererFramePassKey::LegacyOpaqueScene ||
+			pass->key == RendererFramePassKey::LegacyTransparentScene ||
+			pass->key == RendererFramePassKey::GlobalMaterialScene)
+		{
+			frameContext.legacyShadowMapsNeeded = true;
+			break;
+		}
+	}
+
 	for (const auto* pass : passPlan)
 	{
 		if (pass)

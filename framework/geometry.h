@@ -20,6 +20,13 @@ namespace GLframework
 		GLsizei mIndicesCount{ 0 };
 		std::shared_ptr<GLframework::Shader> mShader = nullptr;
 
+		void ensureBounds() const;
+		void initializeBounds(const std::vector<float>& positions);
+
+		mutable bool mBoundsReady{ false };
+		mutable glm::vec3 mBoundsMin{ 0.0f };
+		mutable glm::vec3 mBoundsMax{ 0.0f };
+
 	public:
 		Geometry(std::shared_ptr<GLframework::Shader> shader) { mShader = shader; }
 		Geometry(
@@ -60,6 +67,26 @@ namespace GLframework
 			int mLatitude = 360,
 			int mLong = 180
 		);
+		// Flat annulus in the XZ plane (normal +Y), u runs across the radial
+		// direction from the inner to the outer edge and v is constant 0.5, so
+		// a radial strip texture (Saturn's ring alpha) maps straight onto it.
+		// Torus around the Y axis (major radius |ringRadius|, tube radius
+	// |tubeRadius|). Used for orbit guide lines so they read as a thin
+	// three-dimensional tube from every viewpoint instead of a flat band.
+	static std::shared_ptr<Geometry> createTorus(
+		std::shared_ptr<Shader> shader,
+		float ringRadius,
+		float tubeRadius,
+		int ringSegments = 256,
+		int tubeSegments = 6
+	);
+
+	static std::shared_ptr<Geometry> createRing(
+			std::shared_ptr<GLframework::Shader> shader,
+			float innerRadius,
+			float outerRadius,
+			int segments = 128
+		);
 		static std::shared_ptr<Geometry> createPlane(
 			std::shared_ptr<GLframework::Shader> shader,
 			float width,
@@ -72,6 +99,12 @@ namespace GLframework
 		std::shared_ptr<Shader> getShader();
 		GLuint getVao() const { return mVao; }
 		GLuint getIndicesCount() const { return mIndicesCount; }
+
+		// Local-space (model-space) bounds of the position buffer. Computed lazily
+		// once from the VBO and cached, so culling can use a stable AABB without
+		// keeping a second CPU copy of every mesh's vertices.
+		glm::vec3 getBoundsMin() const;
+		glm::vec3 getBoundsMax() const;
 
 
 	};

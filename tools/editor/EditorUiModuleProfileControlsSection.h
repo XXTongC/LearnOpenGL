@@ -1,8 +1,8 @@
 #pragma once
 
-#include "DebugControllerSectionRegistry.h"
+#include "EditorSettingsSectionRegistry.h"
 
 namespace GL_EDITOR
 {
-	void registerEditorUiModuleProfileControlsSection(DebugControllerSectionRegistry& registry);
+	void registerEditorUiModuleProfileControlsSection(EditorSettingsSectionRegistry& registry);
 }

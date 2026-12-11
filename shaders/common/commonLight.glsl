@@ -94,7 +94,9 @@ vec3 calculatePointLight(PointLight light, vec3 normal,vec3 viewDir)
 	
 	//计算衰减
 	float dist = length(worldPosition - light.position);
-    float attenuation = 1.0f / (light.k2 * dist * dist + light.k1 * dist + light.k0);
+	// Unused point-light slots are zero-initialised, so k0 can be 0. Clamp the
+	// denominator to keep the attenuation finite instead of producing NaN.
+	float attenuation = 1.0f / max(light.k2 * dist * dist + light.k1 * dist + light.k0, 1e-4);
 
 	vec3 diffuseColor = calculateDiffuse(light.color,objectColor,lightDir,normal);
 	vec3 specularColor = calculateSpecular(light.color,lightDir,normal,viewDir,light.specularIntensity);

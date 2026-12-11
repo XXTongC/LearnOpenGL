@@ -629,6 +629,8 @@ public:
 419. 下一步建议为 Editor UI module policy 增加 active/pending/applied diagnostics，或把 profile controls section 提升为更通用的 Editor Settings section registry。
 420. Editor UI Module Policy Diagnostics 已完成第一版：新增 `EditorUiModulePolicyDiagnostics`，由 `RuntimeEditorLifecycleState` 记录 active/pending/last applied policy、pending 标记、request/apply 计数、registry build count 与 last apply rebuild 结果。
 421. Debug Controller 的 `Editor UI Modules` diagnostics section 只读取 context 注入的 diagnostics 指针并展示状态；profile 编辑和 apply 操作仍保留在独立 profile controls section。下一步建议把 profile controls 提升为通用 Editor Settings section registry，或继续推进下一类 UI provider/system settings 模块化边界。
+422. Editor Settings Section Registry 已完成第一版：新增 `EditorSettingsSectionRegistry` 与 `EditorSettingsPanel`，`EditorUiModuleRegistries` 新增 `editorSettingsSections`，Debug Controller 通过 `editor-settings` 外壳统一绘制 settings sections。
+423. `EditorUiModuleProfileControlsSection` 现在注册到 `editorSettingsSections`，不再直接注册为 Debug Controller 顶层 section；下一步建议迁移更多系统级设置入口，或让 sample/external module 注册 settings section 验证外部扩展路径。
 
 ## 约束
 

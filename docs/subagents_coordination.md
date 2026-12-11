@@ -1673,24 +1673,24 @@ Task:
 
 ## Current Active Agent Round
 
-Round: 2026-06-01 Runtime Render Resource PostProcessPass Owner Boundary Cleanup.
+Round: 2026-12-10 Shadow Culling And Static Shadow Cache.
 
 Parent local work:
 
 - Owns the active goal and keeps implementation moving without redefining the goal.
-- Owns source edits for the current slice and any integration that follows from the sidecar audit.
-- Must keep the existing `RuntimeFramePipeline` render path operational and must not expand PBR feature scope unless explicitly required by the engine architecture.
+- Owns source edits for the current slice: shadow frustum culling plus static shadow cache for the PBR shadow atlas, legacy point/directional shadow passes, and revision-based invalidation.
+- Must keep the existing PBR shadow output pixel-identical for static scenes and must not expand PBR feature scope unless explicitly required.
 - Must keep `imgui.ini` treated as unrelated local state.
-- Current local implementation target for this slice: remove `PostProcessPass.h` propagation from `RuntimeRenderResourceState.h` by hiding the post-process pass owner behind an implementation-managed pointer, while keeping frame pass behavior unchanged.
+- Current local implementation target for this slice: cull directional CSM layers and point-light faces by frustum against per-mesh AABB, skip legacy shadow passes when no legacy scene pass is scheduled, and reuse shadow atlas render targets when no caster/light/matrix changed.
 - Parent owns final integration, verification commands, `work.md`, `worked.md`, and user-facing summary.
 
 Delegated sidecar work:
 
 - Sidecar subagents in this round are read-only unless the parent explicitly assigns a disjoint write scope.
 - No active subagent has write ownership in this round.
-- No new sidecar subagent is started in this round; the Runtime render resource post-process pass owner cleanup is parent-owned and has no delegated write scope.
+- No new sidecar subagent is started in this round; the shadow culling and static shadow cache slice is parent-owned and has no delegated write scope.
 - No active sidecar remains open in this round.
-- Parent-owned write scope for this round: `application/RuntimeRenderResourceState.h`, `application/RuntimeRenderResourceState.cpp`, `application/RuntimeFramePasses.cpp`, `text2.vcxproj`, `text2.vcxproj.filters`, docs, and logs.
+- Parent-owned write scope for this round: `renderer/ShadowCulling.h`, `framework/geometry.h`, `framework/geometry.cpp`, `framework/object.h`, `framework/object.cpp`, `renderer/RendererFrameContext.h`, `renderer/PBRShadowAtlasRenderPass.h`, `renderer/PBRShadowAtlasRenderPass.cpp`, `renderer/PointShadowRenderPass.cpp`, `renderer/DirectionalShadowRenderPass.cpp`, `renderer/renderer.cpp`, `renderer/RendererFramePassRegistry.cpp`, `application/RuntimeVerificationArgs.cpp`, `text2.vcxproj`, `text2.vcxproj.filters`, `docs`, `work.md`, `worked.md`.
 - Parent local work is not blocked on the sidecar audit; implementation, project registration, verification, and documentation remain parent-owned.
 - Sidecar findings must be reported in the shared communication format and are not accepted until the parent records accepted work in `worked.md`.
 - This round restarts/continues the active goal under the existing objective; no new goal is created while the current goal remains active.
@@ -2028,6 +2028,8 @@ Delegated sidecar work:
 - Parent-owned write scope for this round: `tools/editor/EditorUiModuleDiagnosticsSection.cpp`, `tools/editor/EditorUiModuleProfileControlsSection.h`, `tools/editor/EditorUiModuleProfileControlsSection.cpp`, `tools/editor/EditorUiModuleComposition.cpp`, `text2.vcxproj`, `text2.vcxproj.filters`, `work.md`, `worked.md`, and planning docs.
 - No new sidecar subagent was started in this round; the Editor UI module policy diagnostics slice is parent-owned and has no disjoint sidecar write scope.
 - Parent-owned write scope for this round: `tools/editor/EditorUiModulePolicyDiagnostics.h`, `application/RuntimeEditorLifecycleState.h`, `application/RuntimeEditorLifecycleState.cpp`, `application/RuntimeEditorPanelCoordinator.cpp`, `tools/editor/DebugControllerContext.h`, `tools/editor/EditorUiModuleDiagnosticsSection.cpp`, `text2.vcxproj`, `text2.vcxproj.filters`, `work.md`, `worked.md`, and planning docs.
+- No new sidecar subagent was started in this round; the Editor Settings section registry slice is parent-owned and has no disjoint sidecar write scope.
+- Parent-owned write scope for this round: `tools/editor/EditorSettingsSectionRegistry.h`, `tools/editor/EditorSettingsPanel.h`, `tools/editor/EditorSettingsPanel.cpp`, `tools/editor/EditorUiModuleRegistry.h`, `tools/editor/EditorUiModuleComposition.cpp`, `tools/editor/EditorUiModuleProfileControlsSection.h`, `tools/editor/EditorUiModuleProfileControlsSection.cpp`, `tools/editor/EditorUiModuleDiagnosticsSection.cpp`, `text2.vcxproj`, `text2.vcxproj.filters`, `work.md`, `worked.md`, and planning docs.
 
 Merge rule:
 
