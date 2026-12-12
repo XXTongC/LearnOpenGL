@@ -1,6 +1,8 @@
 #include "RuntimeEditorLifecycleState.h"
 
 #include "../tools/editor/EditorSelectionState.h"
+#include "../tools/editor/EditorDocument.h"
+#include "../tools/editor/EditorFileMenu.h"
 #include "../tools/editor/EditorUiModuleComposition.h"
 #include "../tools/editor/EditorUiModulePolicyDiagnostics.h"
 #include "../tools/editor/EditorUiModuleProfile.h"
@@ -64,6 +66,8 @@ namespace GL_RUNTIME
 	{
 		GL_EDITOR::SelectionContext selection{};
 		GL_EDITOR::EditTransactionLog editTransactions{};
+		GL_EDITOR::EditorDocument editorDocument{ &editTransactions };
+		GL_EDITOR::EditorRecentFiles editorRecentFiles{};
 		GL_EDITOR::EditorUiModuleCompositionPolicy editorUiModulePolicy{ GL_EDITOR::defaultEditorUiModuleCompositionPolicy() };
 		GL_EDITOR::EditorUiModuleRegistries editorUiModules{ buildEditorUiModuleRegistries(editorUiModulePolicy) };
 		bool hasPendingEditorUiModulePolicy{ false };
@@ -76,6 +80,7 @@ namespace GL_RUNTIME
 	RuntimeEditorLifecycleState::RuntimeEditorLifecycleState()
 		: mImpl(std::make_unique<Impl>())
 	{
+		mImpl->editorRecentFiles.loadFromFile(GL_EDITOR::EditorRecentFiles::defaultPath());
 	}
 
 	RuntimeEditorLifecycleState::~RuntimeEditorLifecycleState() = default;
@@ -98,6 +103,26 @@ namespace GL_RUNTIME
 	const GL_EDITOR::EditTransactionLog& RuntimeEditorLifecycleState::editTransactions() const
 	{
 		return mImpl->editTransactions;
+	}
+
+	GL_EDITOR::EditorDocument& RuntimeEditorLifecycleState::editorDocument()
+	{
+		return mImpl->editorDocument;
+	}
+
+	const GL_EDITOR::EditorDocument& RuntimeEditorLifecycleState::editorDocument() const
+	{
+		return mImpl->editorDocument;
+	}
+
+	GL_EDITOR::EditorRecentFiles& RuntimeEditorLifecycleState::editorRecentFiles()
+	{
+		return mImpl->editorRecentFiles;
+	}
+
+	const GL_EDITOR::EditorRecentFiles& RuntimeEditorLifecycleState::editorRecentFiles() const
+	{
+		return mImpl->editorRecentFiles;
 	}
 
 	bool RuntimeEditorLifecycleState::configureEditorUiModules(

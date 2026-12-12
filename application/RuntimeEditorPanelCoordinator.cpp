@@ -8,6 +8,7 @@
 #include "../tools/editor/DebugControllerPanel.h"
 #include "../tools/editor/EditorPanelContext.h"
 #include "../tools/editor/EditorPanelFacades.h"
+#include "../tools/editor/EditorFileMenu.h"
 
 namespace GL_RUNTIME
 {
@@ -78,6 +79,10 @@ namespace GL_RUNTIME
 		float* orbitAngle
 	)
 	{
+		GL_EDITOR::drawEditorFileMenu(
+			editorState.editorDocument(),
+			editorState.editorRecentFiles()
+		);
 		GL_EDITOR::drawDebugControllerPanel(makeDebugControllerContext(context, editorState, orbitAngle));
 		const auto editorContext = makeEditorPanelContext(
 			context,

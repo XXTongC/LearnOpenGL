@@ -31,6 +31,7 @@
 #include "../mesh/mesh.h"
 #include "../renderer/Renderer.h"
 #include "../tools/editor/EditorDocument.h"
+#include "../tools/editor/EditorFileMenu.h"
 #include "../tools/Logger/LogManager.h"
 #include "../tools/sceneSetup/WorldSceneBuilder.h"
 #include "AppRuntimeContext.h"
@@ -1734,6 +1735,222 @@ namespace
 			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
 		}
 	}
+
+	// P3-2 acceptance: the File menu actions are plain functions, so the three
+	// unsaved-changes decisions and the recent-list rules are verified without a
+	// GUI. The menu itself calls the same functions; it is smoke-tested manually
+	// (interactive run stays alive and logs no error).
+	void reportEditorFileMenu()
+	{
+		using GL_EDITOR::EditTransactionLog;
+		using GL_EDITOR::EditorDocument;
+		using GL_EDITOR::EditorFileActionResult;
+		using GL_EDITOR::EditorRecentFiles;
+		using GL_EDITOR::UnsavedDecision;
+
+		const std::string probePath = "out/editor_file_menu_probe.scene";
+		const std::string recentPath = "config/editor_recent_probe.local.ini";
+		std::string error;
+		std::filesystem::remove(recentPath);
+
+		EditTransactionLog transactions{};
+		EditorDocument document(&transactions);
+		EditorRecentFiles recents{};
+		const bool newOk = document.newDocument("File Menu Probe", &error) && !document.isDirty();
+
+		bool cancelOk = false;
+		bool saveAsOk = false;
+		if (newOk)
+		{
+			document.sceneAsset().name = "File Menu Probe Edited";
+			document.markDirty();
+			transactions.recordVec3(
+				"Probe Actor", "Actor", 1u, 0u, nullptr, "position",
+				glm::vec3{ 0.0f }, glm::vec3{ 1.0f, 0.0f, 0.0f });
+			const EditorFileActionResult cancelResult = GL_EDITOR::performNewDocument(
+				document,
+				"Should Not Apply",
+				UnsavedDecision::Cancel,
+				&recents
+			);
+			cancelOk = !cancelResult.ok
+				&& cancelResult.cancelled
+				&& document.sceneAsset().name == "File Menu Probe Edited"
+				&& document.isDirty();
+			saveAsOk = cancelOk
+				&& GL_EDITOR::performSaveAs(document, probePath, &recents).ok
+				&& document.path() == probePath
+				&& !document.isDirty()
+				&& std::filesystem::is_regular_file(probePath)
+				&& recents.entries().size() == 1u;
+		}
+
+		bool saveWithoutPathOk = false;
+		if (saveAsOk)
+		{
+			EditTransactionLog pathlessTransactions{};
+			EditorDocument pathless(&pathlessTransactions);
+			const bool prepared = pathless.newDocument("Pathless", &error);
+			pathless.sceneAsset().name = "Pathless Edited";
+			pathless.markDirty();
+			pathlessTransactions.recordVec3(
+				"Pathless Actor", "Actor", 1u, 0u, nullptr, "position",
+				glm::vec3{ 0.0f }, glm::vec3{ 0.0f, 1.0f, 0.0f });
+			const EditorFileActionResult result = GL_EDITOR::performNewDocument(
+				pathless,
+				"Next",
+				UnsavedDecision::SaveAndContinue,
+				&recents
+			);
+			saveWithoutPathOk = prepared
+				&& !result.ok
+				&& !result.cancelled
+				&& !result.savedBeforeAction
+				&& !result.error.empty()
+				&& pathless.sceneAsset().name == "Pathless Edited"
+				&& pathless.isDirty();
+		}
+
+		bool saveAndContinueOk = false;
+		if (saveWithoutPathOk)
+		{
+			document.sceneAsset().name = "File Menu Probe Edited";
+			document.markDirty();
+			transactions.recordVec3(
+				"Probe Actor", "Actor", 1u, 0u, nullptr, "rotation",
+				glm::vec3{ 0.0f }, glm::vec3{ 0.0f, 45.0f, 0.0f });
+			const EditorFileActionResult result = GL_EDITOR::performNewDocument(
+				document,
+				"Brand New",
+				UnsavedDecision::SaveAndContinue,
+				&recents
+			);
+			saveAndContinueOk = result.ok
+				&& result.savedBeforeAction
+				&& document.sceneAsset().name == "Brand New"
+				&& !document.hasPath()
+				&& !document.isDirty();
+		}
+
+		bool discardOk = false;
+		if (saveAndContinueOk)
+		{
+			document.sceneAsset().name = "Discarded Edit";
+			document.markDirty();
+			transactions.recordVec3(
+				"Discard Actor", "Actor", 2u, 0u, nullptr, "scale",
+				glm::vec3{ 1.0f }, glm::vec3{ 2.0f, 2.0f, 2.0f });
+			const EditorFileActionResult result = GL_EDITOR::performOpenDocument(
+				document,
+				probePath,
+				UnsavedDecision::Discard,
+				&recents
+			);
+			discardOk = result.ok
+				&& result.discardedChanges
+				&& !document.isDirty()
+				&& document.path() == probePath
+				&& document.sceneAsset().name == "File Menu Probe Edited";
+		}
+
+		bool saveBeforeOpenOk = false;
+		if (discardOk)
+		{
+			document.sceneAsset().name = "Saved Before Open";
+			document.markDirty();
+			transactions.recordVec3(
+				"Open Actor", "Actor", 3u, 0u, nullptr, "position",
+				glm::vec3{ 0.0f }, glm::vec3{ 0.0f, 0.0f, 3.0f });
+			const EditorFileActionResult result = GL_EDITOR::performOpenDocument(
+				document,
+				probePath,
+				UnsavedDecision::SaveAndContinue,
+				&recents
+			);
+			saveBeforeOpenOk = result.ok
+				&& result.savedBeforeAction
+				&& document.path() == probePath
+				&& document.sceneAsset().name == "Saved Before Open";
+		}
+
+		bool saveOk = false;
+		bool dirtyMarkerOk = false;
+		if (saveBeforeOpenOk)
+		{
+			saveOk = GL_EDITOR::performSave(document, &recents).ok && !document.isDirty();
+			const std::string cleanTitle = GL_EDITOR::displayName(document);
+			transactions.recordVec3(
+				"Title Actor", "Actor", 4u, 0u, nullptr, "position",
+				glm::vec3{ 0.0f }, glm::vec3{ 1.0f, 1.0f, 1.0f });
+			const std::string dirtyTitle = GL_EDITOR::displayName(document);
+			dirtyMarkerOk = cleanTitle == "Saved Before Open"
+				&& dirtyTitle == "Saved Before Open*";
+		}
+
+		bool recentLimitOk = false;
+		bool recentDedupeOk = false;
+		bool recentPersistOk = false;
+		if (dirtyMarkerOk)
+		{
+			recents.clear();
+			for (int index = 0; index < 10; ++index)
+			{
+				recents.add("out/recent_" + std::to_string(index) + ".scene");
+			}
+			recentLimitOk = recents.entries().size() == EditorRecentFiles::kMaxEntries
+				&& recents.entries().front() == "out/recent_9.scene"
+				&& recents.entries().back() == "out/recent_2.scene";
+
+			recents.add("out/recent_5.scene");
+			bool unique = true;
+			for (std::size_t lhs = 0; lhs < recents.entries().size(); ++lhs)
+			{
+				for (std::size_t rhs = lhs + 1; rhs < recents.entries().size(); ++rhs)
+				{
+					if (recents.entries()[lhs] == recents.entries()[rhs])
+					{
+						unique = false;
+					}
+				}
+			}
+			recentDedupeOk = recents.entries().size() == EditorRecentFiles::kMaxEntries
+				&& recents.entries().front() == "out/recent_5.scene"
+				&& unique;
+
+			EditorRecentFiles loaded{};
+			recentPersistOk = recents.saveToFile(recentPath, &error)
+				&& loaded.loadFromFile(recentPath, &error)
+				&& loaded.entries() == recents.entries();
+			std::filesystem::remove(recentPath);
+		}
+
+		const bool passed = newOk && cancelOk && saveAsOk && saveWithoutPathOk
+			&& saveAndContinueOk && discardOk && saveBeforeOpenOk && saveOk
+			&& dirtyMarkerOk && recentLimitOk && recentDedupeOk && recentPersistOk;
+
+		std::string report = "Editor file menu stats: new=" + std::string(newOk ? "yes" : "no")
+			+ ", saveAs=" + (saveAsOk ? "yes" : "no")
+			+ ", save=" + (saveOk ? "yes" : "no")
+			+ ", confirmCancel=" + (cancelOk ? "yes" : "no")
+			+ ", confirmDiscard=" + (discardOk ? "yes" : "no")
+			+ ", confirmSave=" + (saveAndContinueOk ? "yes" : "no")
+			+ ", saveWithoutPath=" + (saveWithoutPathOk ? "yes" : "no")
+			+ ", dirtyMarker=" + (dirtyMarkerOk ? "yes" : "no")
+			+ ", recentLimit=" + (recentLimitOk ? "yes" : "no")
+			+ ", recentDedupe=" + (recentDedupeOk ? "yes" : "no")
+			+ ", recentPersist=" + (recentPersistOk ? "yes" : "no")
+			+ ", path=" + probePath
+			+ ", passed=" + (passed ? "yes" : "no");
+		if (!passed && !error.empty())
+		{
+			report += ", error=" + error;
+		}
+		reportLine(report);
+		if (!passed)
+		{
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+		}
+	}
 }
 
 namespace GL_RUNTIME
@@ -1766,6 +1983,11 @@ namespace GL_RUNTIME
 		if (config.scene.enableEditorDocument)
 		{
 			reportEditorDocument();
+		}
+
+		if (config.scene.enableEditorFileMenu)
+		{
+			reportEditorFileMenu();
 		}
 
 		if (!config.scene.enableGeometrySource)

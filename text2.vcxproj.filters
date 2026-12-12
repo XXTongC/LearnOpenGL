@@ -1179,6 +1179,9 @@
     <ClCompile Include="tools\editor\EditorDocument.cpp">
       <Filter>cppfile\GLframework\tools</Filter>
     </ClCompile>
+    <ClCompile Include="tools\editor\EditorFileMenu.cpp">
+      <Filter>cppfile\GLframework\tools</Filter>
+    </ClCompile>
     <ClCompile Include="renderer\Bloom\Bloom.cpp">
       <Filter>cppfile\GLframework\renderer\Bloom</Filter>
     </ClCompile>
@@ -3228,6 +3231,9 @@
       <Filter>include\GLframework\tools</Filter>
     </ClInclude>
     <ClInclude Include="tools\editor\EditorDocument.h">
+      <Filter>include\GLframework\tools</Filter>
+    </ClInclude>
+    <ClInclude Include="tools\editor\EditorFileMenu.h">
       <Filter>include\GLframework\tools</Filter>
     </ClInclude>
     <ClInclude Include="tools\inspector\ActorPropertyProviderRegistry.h">

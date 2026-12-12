@@ -5,6 +5,8 @@
 namespace GL_EDITOR
 {
 	class EditTransactionLog;
+	class EditorDocument;
+	class EditorRecentFiles;
 	struct EditorUiModuleCompositionPolicy;
 	struct EditorUiModulePolicyDiagnostics;
 	struct EditorUiModuleProfile;
@@ -28,6 +30,12 @@ namespace GL_RUNTIME
 
 		GL_EDITOR::EditTransactionLog& editTransactions();
 		const GL_EDITOR::EditTransactionLog& editTransactions() const;
+
+		GL_EDITOR::EditorDocument& editorDocument();
+		const GL_EDITOR::EditorDocument& editorDocument() const;
+
+		GL_EDITOR::EditorRecentFiles& editorRecentFiles();
+		const GL_EDITOR::EditorRecentFiles& editorRecentFiles() const;
 
 		bool configureEditorUiModules(const GL_EDITOR::EditorUiModuleCompositionPolicy& policy);
 		bool requestEditorUiModuleReconfiguration(const GL_EDITOR::EditorUiModuleProfile& profile);

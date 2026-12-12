@@ -11690,3 +11690,10 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - `--verify-editor-document` 覆盖新建/改脏/保存清/撤销回保存点/撤销越界/重做回保存点/重做越界/autosave 标记清除/重开内容相等/最近列表去重，输出 `passed=yes`。
 - 接线：`RuntimeVerificationConfig.scene.enableEditorDocument`、模式表与 apply、`RuntimeSceneGeometrySourceVerification::reportPreparedScene` 分发；`text2.vcxproj`/`.filters` 登记新文件。
 - 回归：scene 五验证全 `passed=yes`，34 模式 `Result: passed`，基线未动。
+
+### 2026-12-13 P3-2 File 菜单（保存系统）
+
+- 新增 `tools/editor/EditorFileMenu.{h,cpp}`：`performNewDocument/performOpenDocument/performSave/performSaveAs` 四个动作函数 + 未保存三决策（SaveAndContinue/Discard/Cancel）+ `EditorRecentFiles`（config/editor_recent.local.ini，去重/最近在前/上限 8）+ `displayName()`（dirty 加 `*`）；`drawEditorFileMenu()` 画 ImGui 主菜单栏 File→New/Open…/Save/Save As…/Recent，Open/Save As 路径输入 popup，未保存时弹三按钮确认。
+- 接线：`RuntimeEditorLifecycleState::Impl` 持 `EditorDocument` + `EditorRecentFiles`（构造读 recent INI）；`RuntimeEditorPanelCoordinator::drawPanels` 每帧画菜单；验证模式 `--verify-editor-file-menu`（`RuntimeVerificationConfig.scene.enableEditorFileMenu`）直接调同一批函数。
+- 验证：`Editor file menu stats: … passed=yes`（exit=0）；GUI 启动 8s 存活、日志无 error；scene 六验证 passed；34 模式 `Result: passed`、8 条 solar 基线未重采。
+- `text2.vcxproj`/`.filters` 登记两个新文件；P3-3（未保存提示 + 自动保存/崩溃恢复）待做。
