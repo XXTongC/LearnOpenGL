@@ -11609,3 +11609,11 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - `--verify-scene-asset-build` 增 P2-0 段：PBRMaterial 设 5 个非默认字段 → capture（断言 5 条）→ apply 到新实例 → 逐字段相等 + 未知键负例；输出 `materialTypes=2/21, materialFields=5, materialRoundTrip=yes`，失败则 `passed=no`。
 - 验证：`--verify-scene-asset-build` `passed=yes`；`--verify-scene-asset-roundtrip` `passed=yes`；`tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式，8 条 solar 基线未动）。
 - 未做（后续）：P2-1 材质分派接入场景构建、P2-2 贴图、P2-3 生产几何 resolver、P2-4 WorldSceneBuilder、P2-5 两阶段引用解析、P2-6 资产清单对齐。
+
+### 2026-12-13 P2-1 材质类分派（保存系统）
+
+- `SceneAssetWorldBuilder::createMaterial` 改为按 `SceneAssetMaterial::class` 解析 `MaterialType`：`PBR`/`PBRMaterial` → `PBRMaterial`，`Phong`/`PhongMaterial` → `PhongMaterial`；参数统一走 `MaterialFieldRegistry::applyFields`，不再手工读 PBR 字段。`createMesh` 用材质类型对应的 shader 重建几何（Phong → phong_V2），不再固定 PBR shader。
+- 降级与计数：未绑定 schema 的 class 在 build 前预扫描计 `unsupportedMaterials`，文档 `param.*` 原样保留，引用它的网格回落默认 PBR 材质（不崩、不丢节点）；已绑定 class 的非法 `param.*` 计 `materialErrors` 并保留已应用字段，不 fail build。`SceneAssetBuildStats` 新增 `materialsCreated/unsupportedMaterials/materialErrors` 并纳入 `operator==`。
+- `--verify-scene-asset-build` 场景扩为 5 对象 / 3 材质：PBR（Root）+ Phong（Hull，shininess=42、opacity=0.75，挂在 Sibling 下）+ 未绑定 class `Anisotropic`（id=3 仅声明不引用，`param.anisotropy=0.5` 验证保留）；断言两实例类型、逐 schema capture 回读等于文档值/默认值、未绑定参数仍在文档里；输出新增 `materialClasses=2, materialDispatchRoundTrip=yes, materials=2, unsupportedMaterials=1`，失败打印 `materialDetail=<字段>`。
+- 验证：`--verify-scene-asset-build` `passed=yes`（objects=5, actors=7, components=7, roots=3, parentLinks=4, meshes=2, materials=2, unsupportedMaterials=1）；`--verify-scene-asset-roundtrip` `passed=yes`；`tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式，8 条 solar 基线未动）。
+- 未做（后续）：P2-2 贴图槽、P2-3 生产几何 resolver、P2-4 WorldSceneBuilder、P2-5 两阶段引用解析、P2-6 资产清单对齐。

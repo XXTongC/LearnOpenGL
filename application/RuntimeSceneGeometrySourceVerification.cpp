@@ -3,6 +3,7 @@
 #include <cmath>
 #include <iostream>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -19,6 +20,8 @@
 #include "../light/pointLight.h"
 #include "../materials/MaterialTypes.h"
 #include "../materials/pbrMaterial/PBRMaterial.h"
+#include "../materials/phongMaterial.h"
+#include "../mesh/mesh.h"
 #include "../renderer/Renderer.h"
 #include "../tools/Logger/LogManager.h"
 #include "AppRuntimeContext.h"
@@ -59,6 +62,122 @@ namespace
 			}
 			if (!nearlyEqual(leftMax[axis], rightMax[axis]))
 			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	bool propertyValuesEqual(
+		const GLengine::Serialization::PropertyValue& left,
+		const GLengine::Serialization::PropertyValue& right)
+	{
+		using GLengine::Serialization::PropertyKind;
+		if (left.kind != right.kind)
+		{
+			return false;
+		}
+		switch (left.kind)
+		{
+		case PropertyKind::Bool:
+			return left.b == right.b;
+		case PropertyKind::Int:
+			return left.i == right.i;
+		case PropertyKind::Float:
+			return nearlyEqual(left.f, right.f);
+		case PropertyKind::Vec3:
+		case PropertyKind::Color3:
+			return nearlyEqual(left.v.x, right.v.x)
+				&& nearlyEqual(left.v.y, right.v.y)
+				&& nearlyEqual(left.v.z, right.v.z);
+		case PropertyKind::String:
+		case PropertyKind::Enum:
+		case PropertyKind::AssetRef:
+			return left.s == right.s;
+		case PropertyKind::ObjectRef:
+			return left.ref == right.ref;
+		case PropertyKind::StringList:
+			return left.strings == right.strings;
+		default:
+			return false;
+		}
+	}
+
+	// P2-1: a built material round-trips when every bound schema field is either
+	// still at its class default (the document has no param.* entry for it) or
+	// equal to the document value. The "name" field binds to
+	// SceneAssetMaterial::name instead of param.*, hence expectedName.
+	bool materialFieldsRoundTrip(
+		const GLframework::Material& instance,
+		const GLengine::Serialization::PropertyBag& source,
+		const std::string& expectedName,
+		std::string* detail)
+	{
+		using GLengine::Serialization::MaterialFieldRegistry;
+		using GLengine::Serialization::MaterialTypeSchema;
+		using GLengine::Serialization::PropertyBag;
+		using GLengine::Serialization::PropertyKind;
+		using GLengine::Serialization::PropertyValue;
+
+		const MaterialTypeSchema* schema = MaterialFieldRegistry::instance().find(instance.getMaterialType());
+		if (schema == nullptr || !schema->supported)
+		{
+			if (detail != nullptr)
+			{
+				*detail = "unbound material schema";
+			}
+			return false;
+		}
+		PropertyBag captured;
+		if (!captureFields(instance, captured))
+		{
+			if (detail != nullptr)
+			{
+				*detail = "capture failed for " + schema->className;
+			}
+			return false;
+		}
+		for (const auto& field : schema->fields)
+		{
+			PropertyValue expected = field.defaultValue;
+			if (field.name == "name")
+			{
+				expected = PropertyValue{};
+				expected.kind = PropertyKind::String;
+				expected.s = expectedName;
+			}
+			else if (const PropertyValue* sourceValue = source.find(field.name))
+			{
+				expected = *sourceValue;
+			}
+			const bool expectDefault = propertyValuesEqual(expected, field.defaultValue);
+			const PropertyValue* capturedValue = captured.find(field.name);
+			if (expectDefault)
+			{
+				if (capturedValue != nullptr)
+				{
+					if (detail != nullptr)
+					{
+						*detail = "unexpected field " + field.name;
+					}
+					return false;
+				}
+				continue;
+			}
+			if (capturedValue == nullptr)
+			{
+				if (detail != nullptr)
+				{
+					*detail = "missing field " + field.name;
+				}
+				return false;
+			}
+			if (!propertyValuesEqual(*capturedValue, expected))
+			{
+				if (detail != nullptr)
+				{
+					*detail = "field mismatch " + field.name;
+				}
 				return false;
 			}
 		}
@@ -343,6 +462,25 @@ namespace
 		material.parameters.setBool("useIbl", false);
 		asset.materials.push_back(material);
 
+		// P2-1 dispatch target: a Phong material with two non-default bound fields
+		// (one from PhongMaterial, one from the shared Material base).
+		SceneAssetMaterial phongMaterialAsset;
+		phongMaterialAsset.id = 2;
+		phongMaterialAsset.className = "Phong";
+		phongMaterialAsset.name = "Hull";
+		phongMaterialAsset.parameters.setFloat("shininess", 42.0f);
+		phongMaterialAsset.parameters.setFloat("opacity", 0.75f);
+		asset.materials.push_back(phongMaterialAsset);
+
+		// P2-1 downgrade target: no bound schema; the class must be counted and its
+		// param.* must survive the build untouched.
+		SceneAssetMaterial unboundMaterialAsset;
+		unboundMaterialAsset.id = 3;
+		unboundMaterialAsset.className = "Anisotropic";
+		unboundMaterialAsset.name = "Anisotropic Unbound";
+		unboundMaterialAsset.parameters.setFloat("anisotropy", 0.5f);
+		asset.materials.push_back(unboundMaterialAsset);
+
 		SceneAssetObject root;
 		root.id = 1;
 		root.className = "Mesh";
@@ -375,6 +513,17 @@ namespace
 		sibling.name = "Sibling";
 		sibling.position = GLengine::Vector3(-3.0f, 0.5f, 1.0f);
 		asset.objects.push_back(sibling);
+
+		// P2-1: second mesh, parented under Sibling, bound to the Phong material.
+		SceneAssetObject hull;
+		hull.id = 5;
+		hull.className = "Mesh";
+		hull.name = "Hull";
+		hull.parent = 4;
+		hull.geometry = 1;
+		hull.material = 2;
+		hull.position = GLengine::Vector3(0.0f, 0.0f, 2.0f);
+		asset.objects.push_back(hull);
 
 		SceneAssetLight light;
 		light.id = 1;
@@ -434,11 +583,14 @@ namespace
 		const bool fileEqual = readOk && reloaded == asset;
 
 		SceneAssetBuildStats expected{};
-		expected.actorsCreated = 6;
-		expected.componentsCreated = 6;
+		expected.actorsCreated = 7;
+		expected.componentsCreated = 7;
 		expected.roots = 3;
-		expected.parentLinks = 3;
-		expected.meshesCreated = 1;
+		expected.parentLinks = 4;
+		expected.meshesCreated = 2;
+		expected.materialsCreated = 2;
+		expected.unsupportedMaterials = 1;
+		expected.materialErrors = 0;
 		expected.lightsCreated = 1;
 		expected.camerasCreated = 1;
 		const bool statsOk = buildOk && stats == expected;
@@ -463,6 +615,7 @@ namespace
 		const GLengine::Actor* childActor = findActor("Child");
 		const GLengine::Actor* grandchildActor = findActor("Grandchild");
 		const GLengine::Actor* siblingActor = findActor("Sibling");
+		const GLengine::Actor* hullActor = findActor("Hull");
 		const GLengine::Actor* lightActor = findActor("Key Light");
 		const GLengine::Actor* cameraActor = findActor("Main Camera");
 
@@ -474,6 +627,7 @@ namespace
 		const GLengine::SceneComponent* childComponent = componentOf(childActor);
 		const GLengine::SceneComponent* grandchildComponent = componentOf(grandchildActor);
 		const GLengine::SceneComponent* siblingComponent = componentOf(siblingActor);
+		const GLengine::SceneComponent* hullComponent = componentOf(hullActor);
 		const GLengine::SceneComponent* lightComponent = componentOf(lightActor);
 		const GLengine::SceneComponent* cameraComponent = componentOf(cameraActor);
 
@@ -485,6 +639,9 @@ namespace
 			&& grandchildComponent->getParent() == childComponent
 			&& siblingComponent != nullptr
 			&& siblingComponent->getParent() == nullptr
+			&& hullComponent != nullptr
+			&& hullComponent->getParent() == siblingComponent
+			&& siblingComponent->getChildren().size() == 1u
 			&& lightComponent != nullptr
 			&& lightComponent->getParent() == rootComponent
 			&& cameraComponent != nullptr
@@ -544,6 +701,74 @@ namespace
 				&& nearlyEqual(perspectiveCamera->mPosition.z, 6.0f);
 		}
 
+		// P2-1: one PBR and one Phong material must dispatch to the matching class,
+		// apply param.* through the field registry and capture the same values back
+		// from the built instances. The unbound third class is counted, not fatal, and
+		// its param.* must still be in the document after the build.
+		const auto meshMaterialOf = [&findActor](const char* name) -> std::shared_ptr<GLframework::Material>
+		{
+			const GLengine::Actor* actor = findActor(name);
+			const GLengine::MeshActor* meshActor = dynamic_cast<const GLengine::MeshActor*>(actor);
+			if (meshActor == nullptr || meshActor->getMeshComponent() == nullptr)
+			{
+				return nullptr;
+			}
+			const std::shared_ptr<GLframework::Mesh>& mesh = meshActor->getMeshComponent()->getMesh();
+			return mesh != nullptr ? mesh->getMaterial() : nullptr;
+		};
+		const std::shared_ptr<GLframework::Material> rootMaterial = meshMaterialOf("Root");
+		const std::shared_ptr<GLframework::Material> hullMaterial = meshMaterialOf("Hull");
+		const bool rootMaterialClassOk = rootMaterial != nullptr
+			&& dynamic_pointer_cast<GLframework::PBRMaterial>(rootMaterial) != nullptr
+			&& rootMaterial->getMaterialType() == GLframework::MaterialType::PBRMaterial;
+		const bool hullMaterialClassOk = hullMaterial != nullptr
+			&& dynamic_pointer_cast<GLframework::PhongMaterial>(hullMaterial) != nullptr
+			&& hullMaterial->getMaterialType() == GLframework::MaterialType::PhongMaterial;
+
+		std::set<int> builtMaterialTypes;
+		if (level != nullptr)
+		{
+			for (const auto& actor : level->getActors())
+			{
+				const GLengine::MeshActor* meshActor = dynamic_cast<const GLengine::MeshActor*>(actor.get());
+				if (meshActor == nullptr || meshActor->getMeshComponent() == nullptr)
+				{
+					continue;
+				}
+				const std::shared_ptr<GLframework::Mesh>& mesh = meshActor->getMeshComponent()->getMesh();
+				if (mesh != nullptr && mesh->getMaterial() != nullptr)
+				{
+					builtMaterialTypes.insert(static_cast<int>(mesh->getMaterial()->getMaterialType()));
+				}
+			}
+		}
+
+		std::string materialDispatchDetail;
+		const bool rootMaterialFieldsOk = rootMaterial != nullptr
+			&& materialFieldsRoundTrip(
+				*rootMaterial,
+				asset.materials[0].parameters,
+				asset.materials[0].name,
+				&materialDispatchDetail);
+		const bool hullMaterialFieldsOk = hullMaterial != nullptr
+			&& materialFieldsRoundTrip(
+				*hullMaterial,
+				asset.materials[1].parameters,
+				asset.materials[1].name,
+				&materialDispatchDetail);
+		const bool unboundParamsPreserved = readOk
+			&& reloaded.materials.size() == 3u
+			&& reloaded.materials[2].className == "Anisotropic"
+			&& reloaded.materials[2].parameters.find("anisotropy") != nullptr;
+		const bool materialDispatchOk = buildOk
+			&& statsOk
+			&& rootMaterialClassOk
+			&& hullMaterialClassOk
+			&& rootMaterialFieldsOk
+			&& hullMaterialFieldsOk
+			&& builtMaterialTypes.size() == 2u
+			&& unboundParamsPreserved;
+
 		// P2-0: material type field registry round trip. Capture five non-default
 		// fields of a PBRMaterial, apply them to a fresh instance and compare the
 		// values field by field; no rendering behavior is involved.
@@ -590,6 +815,7 @@ namespace
 
 		const bool passed = parseOk && textEqual && fileEqual && writeOk
 			&& statsOk && hierarchyOk && transformsOk && lightFieldsOk && cameraFieldsOk
+			&& materialDispatchOk
 			&& materialRoundTripOk;
 
 		std::string report = "Scene asset build stats: objects="
@@ -614,11 +840,19 @@ namespace
 			+ "/" + std::to_string(materialFieldRegistry.typeCount())
 			+ ", materialFields=" + std::to_string(materialFields.size())
 			+ ", materialRoundTrip=" + (materialRoundTripOk ? "yes" : "no")
+			+ ", materialClasses=" + std::to_string(builtMaterialTypes.size())
+			+ ", materialDispatchRoundTrip=" + (materialDispatchOk ? "yes" : "no")
+			+ ", materials=" + std::to_string(stats.materialsCreated)
+			+ ", unsupportedMaterials=" + std::to_string(stats.unsupportedMaterials)
 			+ ", path=" + path
 			+ ", passed=" + (passed ? "yes" : "no");
 		if (!passed && !error.empty())
 		{
 			report += ", error=" + error;
+		}
+		if (!passed && !materialDispatchOk && !materialDispatchDetail.empty())
+		{
+			report += ", materialDetail=" + materialDispatchDetail;
 		}
 		reportLine(report);
 		if (!passed)

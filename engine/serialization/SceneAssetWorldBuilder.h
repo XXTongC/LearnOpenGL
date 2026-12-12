@@ -45,6 +45,14 @@ namespace GLengine
 			int camerasCreated{ 0 };
 			int unsupportedCameras{ 0 };
 			int unsupportedObjects{ 0 };
+			// P2-1: material instantiation is per material section, not per object:
+			// materialsCreated counts the meshes that received a material, while
+			// unsupportedMaterials counts document material classes with no bound
+			// MaterialFieldRegistry schema (they keep param.* untouched and fall
+			// back to a default PBR material so references do not dangle).
+			int materialsCreated{ 0 };
+			int unsupportedMaterials{ 0 };
+			int materialErrors{ 0 };
 			std::vector<std::string> unsupportedClasses;
 
 			bool operator==(const SceneAssetBuildStats& other) const;

@@ -11,6 +11,7 @@
 #include "../../light/directionalLight.h"
 #include "../../light/pointLight.h"
 #include "../../materials/pbrMaterial/PBRMaterial.h"
+#include "../../materials/phongMaterial.h"
 #include "../../mesh/mesh.h"
 #include "../../renderer/renderer.h"
 #include "engine/Actor.h"
@@ -18,6 +19,7 @@
 #include "engine/Level.h"
 #include "engine/SceneComponent.h"
 #include "engine/World.h"
+#include "engine/serialization/MaterialFieldRegistry.h"
 
 namespace
 {
@@ -91,52 +93,82 @@ namespace
 		return nullptr;
 	}
 
-	// Only the PBR surface/IBL fields exist as document parameters today; any
-	// other parameter stays in the bag and is ignored here on purpose (the
-	// material classes it would bind to are P2 work).
-	std::shared_ptr<GLframework::PBRMaterial> createMaterial(const SceneAssetMaterial* source)
+	// P2-1: document class name -> bound MaterialType. "PBR"/"Phong" are the P0
+	// document spellings; the full type names are accepted as aliases so assets
+	// written by other tools bind instead of silently falling back.
+	bool materialTypeFromClassName(const std::string& className, GLframework::MaterialType* type)
 	{
-		auto material = std::make_shared<GLframework::PBRMaterial>();
-		GLframework::PBRSurfaceInput surface{};
-		GLframework::PBRIblInput ibl{};
-		if (source != nullptr)
+		if (className == "PBR" || className == "PBRMaterial")
 		{
-			Vector3 albedo{ 1.0f, 1.0f, 1.0f };
-			if (source->parameters.getVec3("albedo", &albedo))
-			{
-				surface.albedo = toGlm(albedo);
-			}
-			Vector3 emissive{ 0.0f, 0.0f, 0.0f };
-			if (!source->parameters.getVec3("emissiveColor", &emissive))
-			{
-				source->parameters.getVec3("emissive", &emissive);
-			}
-			surface.emissiveColor = toGlm(emissive);
-			source->parameters.getFloat("metallic", &surface.metallic);
-			source->parameters.getFloat("roughness", &surface.roughness);
-			source->parameters.getFloat("ao", &surface.ao);
-			source->parameters.getFloat("emissiveIntensity", &surface.emissiveIntensity);
-			source->parameters.getBool("useIbl", &ibl.useIbl);
-			source->parameters.getFloat("iblDiffuseStrength", &ibl.diffuseStrength);
-			source->parameters.getFloat("iblSpecularStrength", &ibl.specularStrength);
+			*type = GLframework::MaterialType::PBRMaterial;
+			return true;
 		}
-		material->setSurface(surface);
-		material->setIbl(ibl);
-		if (source != nullptr && !source->name.empty())
+		if (className == "Phong" || className == "PhongMaterial")
+		{
+			*type = GLframework::MaterialType::PhongMaterial;
+			return true;
+		}
+		return false;
+	}
+
+	std::shared_ptr<GLframework::Material> instantiateMaterial(GLframework::MaterialType type)
+	{
+		if (type == GLframework::MaterialType::PhongMaterial)
+		{
+			return std::make_shared<GLframework::PhongMaterial>();
+		}
+		return std::make_shared<GLframework::PBRMaterial>();
+	}
+
+	// Material binding is schema driven: the document's param.* bag is applied
+	// through MaterialFieldRegistry::applyFields, so every class with a bound
+	// schema needs no bespoke code here. An unbound class never fails the build:
+	// the section keeps its param.* untouched, is counted by the build pre-pass,
+	// and the object keeps a default PBR material so the reference does not dangle.
+	std::shared_ptr<GLframework::Material> createMaterial(
+		const SceneAssetMaterial* source,
+		SceneAssetBuildStats& stats)
+	{
+		GLframework::MaterialType type = GLframework::MaterialType::PBRMaterial;
+		bool classBound = true;
+		if (source != nullptr && !source->className.empty())
+		{
+			classBound = materialTypeFromClassName(source->className, &type);
+		}
+		const std::shared_ptr<GLframework::Material> material =
+			instantiateMaterial(classBound ? type : GLframework::MaterialType::PBRMaterial);
+		if (source == nullptr)
+		{
+			return material;
+		}
+		if (!source->name.empty())
 		{
 			material->setName(source->name);
+		}
+		if (!classBound)
+		{
+			return material;
+		}
+		std::string applyError;
+		if (!applyFields(*material, source->parameters, &applyError))
+		{
+			// Downgrade instead of failing: the instance keeps whatever the schema
+			// applied before the offending key (class defaults otherwise) and the
+			// document's param.* bag is left untouched.
+			++stats.materialErrors;
 		}
 		return material;
 	}
 
-	// Rebuilds geometry from its factory recipe and binds a PBR material. Any
-	// missing piece (no renderer, unknown geometry reference, load-only mesh)
-	// returns nullptr so the caller can fall back to a plain object and count the
-	// skip instead of dropping the node from the hierarchy.
+	// Rebuilds geometry from its factory recipe and binds the material of the
+	// document class. Any missing piece (no renderer, unknown geometry/material
+	// shader, load-only mesh) returns nullptr so the caller can fall back to a
+	// plain object and count the skip instead of dropping the node.
 	std::shared_ptr<GLframework::Mesh> createMesh(
 		const SceneAsset& asset,
 		const SceneAssetObject& source,
-		const SceneAssetBuildContext& context)
+		const SceneAssetBuildContext& context,
+		SceneAssetBuildStats& stats)
 	{
 		if (context.renderer == nullptr)
 		{
@@ -147,8 +179,12 @@ namespace
 		{
 			return nullptr;
 		}
+		const std::shared_ptr<GLframework::Material> material =
+			createMaterial(findMaterial(asset, source.material), stats);
+		// Rebuild with the shader of the bound material type so a Phong mesh gets
+		// the Phong attribute layout instead of always using PBR.
 		const std::shared_ptr<GLframework::Shader> shader =
-			context.renderer->getShader(GLframework::MaterialType::PBRMaterial);
+			context.renderer->getShader(material->getMaterialType());
 		if (!shader)
 		{
 			return nullptr;
@@ -158,12 +194,12 @@ namespace
 		{
 			return nullptr;
 		}
-		const std::shared_ptr<GLframework::PBRMaterial> material = createMaterial(findMaterial(asset, source.material));
 		auto mesh = std::make_shared<GLframework::Mesh>(geometry, material);
 		if (!source.name.empty())
 		{
 			mesh->setName(source.name);
 		}
+		++stats.materialsCreated;
 		return mesh;
 	}
 
@@ -260,6 +296,9 @@ namespace GLengine
 				&& camerasCreated == other.camerasCreated
 				&& unsupportedCameras == other.unsupportedCameras
 				&& unsupportedObjects == other.unsupportedObjects
+				&& materialsCreated == other.materialsCreated
+				&& unsupportedMaterials == other.unsupportedMaterials
+				&& materialErrors == other.materialErrors
 				&& unsupportedClasses == other.unsupportedClasses;
 		}
 
@@ -290,6 +329,18 @@ namespace GLengine
 			std::map<int, SceneComponent*> lightComponents;
 			std::map<int, SceneComponent*> cameraComponents;
 
+			// P2-1: material sections are document-wide, so unbound classes are
+			// counted here even when no object references them; the document keeps
+			// their param.* untouched and referenced meshes fall back to default PBR.
+			for (const SceneAssetMaterial& source : asset.materials)
+			{
+				GLframework::MaterialType type{};
+				if (!materialTypeFromClassName(source.className, &type))
+				{
+					++local.unsupportedMaterials;
+				}
+			}
+
 			// Pass 1: every object section becomes an actor with a scene root.
 			for (const SceneAssetObject& source : asset.objects)
 			{
@@ -307,7 +358,7 @@ namespace GLengine
 				}
 				else if (source.className == "Mesh" || source.className == "MeshActor")
 				{
-					const std::shared_ptr<GLframework::Mesh> mesh = createMesh(asset, source, context);
+					const std::shared_ptr<GLframework::Mesh> mesh = createMesh(asset, source, context, local);
 					if (mesh)
 					{
 						MeshActor& actor = level.spawnActor<MeshActor>(mesh, actorName);
