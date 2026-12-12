@@ -11711,3 +11711,10 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - 接线：`EditorFileMenu` 增 `beforeSave`/`afterOpen` 钩子（保存前同步相机；新建/打开/崩溃恢复后重建+复位）；`RuntimeEditorPanelCoordinator` 注入 lambda；`RuntimeSceneAssetPreparation` 的 `--use-world-scene-builder` 路径同步文档相机；`--verify-scene-document-reload`（`RuntimeVerificationConfig.scene.enableSceneDocumentReload` + 模式表/apply/分发）；`text2.vcxproj`/`.filters` 登记新文件。
 - 验证：`Scene document reload stats: save=yes, open=yes, documentEqual=yes, worldMeshes=2, worldLights=1, worldCameras=1, sceneObjects=3, sceneRoots=1, cameraApplied=yes, cameraFields=yes, reopened=yes, transforms=yes, rebuilt=yes, defaultCamera=yes, path=out/scene_document_reload.scene, passed=yes`；scene 10 验证全 `passed=yes`；34 模式 `Result: passed`，8 条 solar 基线未重采；GUI 8s 存活。
 - 限制：`--scene=` 实跑 `buildContext.assets` 未接 `AssetRegistry`，`loaded` 几何仍降级（P2-4 遗留）；GUI 相机/菜单视觉仅存活冒烟。
+
+### 2026-12-13 P3-5 文档层收尾回归（保存系统）
+
+- scene 11 个验证模式逐条实跑（exit=0，全部 `passed=yes`）：geometry source、path layer、asset roundtrip、asset build、world scene builder、scene document、editor document、editor file menu、editor autosave、project root、scene document reload。
+- 34 模式回归：`tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式全 exit=0；8 条 solar 基线未重采，PBR/legacy 基线未变）。
+- 06 新增「3. P3 文档层收尾回归」（汇总 11 条实际输出行 + 34 模式结论），并将交互手测清单移到「4. 附录：手工验收清单（P3，未能自动化，需人工过一遍）」。
+- 限制：GUI 菜单/弹窗/相机视觉仅 8s 存活冒烟；`--scene=` 实跑 loaded 几何仍降级（P2-4 遗留）。
