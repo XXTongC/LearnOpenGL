@@ -33,6 +33,10 @@ namespace GL_RUNTIME
 		// P0.5: project root discovery, "game:/" virtual paths, atomic writes and
 		// content hashed asset references.
 		bool enablePathLayer{ false };
+		// P2-4: build a SceneAsset into a World and map that World to a render
+		// Scene through WorldSceneBuilder; the mesh/light/camera counts must match
+		// the document declaration.
+		bool enableWorldSceneBuilder{ false };
 	};
 
 	struct RuntimeSolarSystemVerificationConfig

@@ -8569,3 +8569,5 @@
 第 604 轮（2026-12-13）：保存系统 P2-2 —— 材质贴图槽以 `texture.<slot>=asset:<handle>` 落盘并由 `SceneAssetWorldBuilder` 经 `AssetRegistry` + `Texture` 路径缓存解析；PBR 6 槽/Phong 2 槽进 `MaterialFieldRegistry`，缺失文件计 `missingTextures` 不崩；`--verify-scene-asset-build` 出 `textureSlots=8, textureRefs=2, missingTextures=1, textureRoundTrip=yes`；34 模式 `Result: passed`、8 条 solar 基线不变。
 
 第 605 轮（2026-12-13）：保存系统 P2-3 —— `GeometrySource kind=loaded` 接 `AssimpLoader::loadGeometry`（合并 aiMesh、缺法线/uv 兜底），builder 按解析路径缓存并计 `loadedMeshes`，缺失文件降级普通 Actor 且 `skippedMeshes++`；`--verify-scene-asset-build` 用 `fbx/grass.fbx` 真导入 + 缺失负例，出 `loadedMeshes=1, geometryRoundTrip=yes`；34 模式 `Result: passed`、8 条 solar 基线不变。
+
+第 606 轮（2026-12-13）：保存系统 P2-4 —— 新增 `WorldSceneBuilder`（World→渲染 Scene：Mesh/Light/LegacyObject 组件递归映射、保留变换与父子、相机只计数），`useWorldSceneBuilder` 开关默认关（`--use-world-scene-builder`）在 `--scene=` 建 World 后替换 `sceneOffScreen`；新增 `--verify-world-scene-builder` 出 `worldMeshes=2, worldLights=1, worldCameras=1, passed=yes`；34 模式 `Result: passed`、8 条 solar 基线不变。

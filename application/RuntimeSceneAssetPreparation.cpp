@@ -1,11 +1,14 @@
 #include "RuntimeSceneAssetPreparation.h"
 
+#include <memory>
 #include <string>
 
 #include "../engine/Level.h"
 #include "../engine/World.h"
 #include "../engine/serialization/SceneAssetWorldBuilder.h"
+#include "../framework/scene.h"
 #include "../tools/Logger/LogManager.h"
+#include "../tools/sceneSetup/WorldSceneBuilder.h"
 #include "AppRuntimeContext.h"
 #include "RuntimeScenePrepareConfig.h"
 
@@ -63,5 +66,28 @@ namespace GL_RUNTIME
 			+ ", lights=" + std::to_string(result.lightCount)
 			+ ", cameras=" + std::to_string(result.cameraCount)
 			+ ", " + formatBuildStats(result.stats));
+
+		// P2-4: the opt-in switchable path. Instead of keeping the scene the
+		// setup pipeline assembled by hand, map the freshly built engine world to
+		// a render Scene. Only the off-screen world scene is replaced; the camera
+		// and light rigs stay renderer parameters.
+		if (!config.useWorldSceneBuilder)
+		{
+			return;
+		}
+
+		const std::shared_ptr<GLframework::Scene> worldScene =
+			std::make_shared<GLframework::Scene>();
+		worldScene->setName("World Scene (WorldSceneBuilder)");
+		const GL_SCENE::WorldSceneBuildStats sceneStats =
+			GL_SCENE::WorldSceneBuilder::build(*world, worldScene);
+		context.renderResources.sceneOffScreen() = worldScene;
+		LogInfo(
+			"World scene built: meshes=" + std::to_string(sceneStats.meshObjects)
+			+ ", lights=" + std::to_string(sceneStats.lightObjects)
+			+ ", cameras=" + std::to_string(sceneStats.cameraObjects)
+			+ ", objects=" + std::to_string(sceneStats.sceneObjects)
+			+ ", roots=" + std::to_string(sceneStats.rootObjects)
+			+ ", attached=" + std::to_string(sceneStats.attachedObjects));
 	}
 }

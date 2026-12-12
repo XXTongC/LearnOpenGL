@@ -17,5 +17,9 @@ namespace GL_RUNTIME
 		// Empty unless --scene=<path> was passed; loaded after the setup
 		// pipeline so it owns the final engine world content.
 		std::string sceneAssetPath{};
+		// P2-4: --use-world-scene-builder maps the built engine world to the
+		// render Scene through WorldSceneBuilder. Default off (legacy hand-built
+		// scene stays untouched).
+		bool useWorldSceneBuilder{ false };
 	};
 }

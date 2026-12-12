@@ -1,5 +1,6 @@
 #include "RuntimeSceneGeometrySourceVerification.h"
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <memory>
@@ -18,6 +19,7 @@
 #include "../engine/serialization/SceneAsset.h"
 #include "../engine/serialization/SceneAssetWorldBuilder.h"
 #include "../framework/geometry.h"
+#include "../framework/scene.h"
 #include "../framework/texture.h"
 #include "../light/pointLight.h"
 #include "../materials/MaterialTypes.h"
@@ -26,6 +28,7 @@
 #include "../mesh/mesh.h"
 #include "../renderer/Renderer.h"
 #include "../tools/Logger/LogManager.h"
+#include "../tools/sceneSetup/WorldSceneBuilder.h"
 #include "AppRuntimeContext.h"
 #include "RuntimeVerificationOutcome.h"
 
@@ -1126,6 +1129,158 @@ namespace
 			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
 		}
 	}
+
+	// P2-4: a document-built engine World must map back to a render Scene with
+	// the same mesh/light/camera counts the document declares and the build
+	// stats report, so WorldSceneBuilder can replace the hand-assembled setup
+	// scene. Cameras are counted only: the render camera stays a renderer
+	// parameter and is not attached to the rendered Scene.
+	void reportWorldSceneBuilder(GLframework::AppRuntimeContext& context)
+	{
+		using GLengine::Serialization::SceneAsset;
+		using GLengine::Serialization::SceneAssetBuildContext;
+		using GLengine::Serialization::SceneAssetBuildStats;
+		using GLengine::Serialization::SceneAssetCamera;
+		using GLengine::Serialization::SceneAssetGeometry;
+		using GLengine::Serialization::SceneAssetLight;
+		using GLengine::Serialization::SceneAssetMaterial;
+		using GLengine::Serialization::SceneAssetObject;
+		using GLengine::Serialization::SceneAssetWorldBuilder;
+		using GLengine::Serialization::SceneSettings;
+
+		const std::string path = "out/world_scene_builder.scene";
+
+		SceneAsset asset;
+		asset.id = "4e2b8d10";
+		asset.name = "World Scene Builder Check";
+		asset.generator = "verification";
+		asset.generatorVersion = "1";
+		SceneSettings settings;
+		settings.writeTo(asset.settings);
+
+		SceneAssetGeometry sphere;
+		sphere.id = 1;
+		sphere.source = GLengine::Serialization::GeometrySource::sphere(0.5f, 12, 18);
+		asset.geometries.push_back(sphere);
+
+		SceneAssetMaterial material;
+		material.id = 1;
+		material.className = "PBR";
+		material.name = "World Mesh";
+		material.parameters.setFloat("metallic", 0.25f);
+		asset.materials.push_back(material);
+
+		SceneAssetObject root;
+		root.id = 1;
+		root.className = "Mesh";
+		root.name = "Root";
+		root.geometry = 1;
+		root.material = 1;
+		asset.objects.push_back(root);
+
+		SceneAssetObject peer;
+		peer.id = 2;
+		peer.className = "Mesh";
+		peer.name = "Peer";
+		peer.geometry = 1;
+		peer.material = 1;
+		peer.position = GLengine::Vector3(1.5f, 0.0f, -1.0f);
+		asset.objects.push_back(peer);
+
+		SceneAssetLight light;
+		light.id = 1;
+		light.className = "PointLight";
+		light.name = "World Light";
+		light.parent = 1;
+		light.position = GLengine::Vector3(0.0f, 1.0f, 0.0f);
+		light.color = GLengine::Vector3(1.0f, 0.9f, 0.8f);
+		light.intensity = 2.0f;
+		light.k0 = 1.0f;
+		light.k1 = 0.2f;
+		light.k2 = 0.05f;
+		light.castShadow = false;
+		asset.lights.push_back(light);
+
+		SceneAssetCamera camera;
+		camera.id = 1;
+		camera.className = "PerspectiveCamera";
+		camera.name = "World Camera";
+		camera.position = GLengine::Vector3(0.0f, 1.0f, 5.0f);
+		camera.up = GLengine::Vector3(0.0f, 1.0f, 0.0f);
+		camera.right = GLengine::Vector3(1.0f, 0.0f, 0.0f);
+		camera.fov = 60.0f;
+		camera.aspect = 16.0f / 9.0f;
+		camera.nearClip = 0.1f;
+		camera.farClip = 500.0f;
+		asset.cameras.push_back(camera);
+
+		std::string error;
+		const bool writeOk = asset.write(path, &error);
+		SceneAsset reloaded;
+		const bool readOk = writeOk && SceneAsset::read(path, reloaded, &error);
+
+		GLengine::World world("World Scene Builder Verification");
+		SceneAssetBuildStats buildStats{};
+		bool buildOk = false;
+		if (readOk)
+		{
+			SceneAssetBuildContext buildContext;
+			buildContext.renderer = context.renderResources.renderer().get();
+			buildOk = SceneAssetWorldBuilder::build(reloaded, world, buildContext, &buildStats, &error);
+		}
+
+		const std::shared_ptr<GLframework::Scene> scene =
+			std::make_shared<GLframework::Scene>();
+		scene->setName("World Scene Builder");
+		GL_SCENE::WorldSceneBuildStats sceneStats{};
+		if (buildOk)
+		{
+			sceneStats = GL_SCENE::WorldSceneBuilder::build(world, scene);
+		}
+
+		const int declaredMeshes = static_cast<int>(std::count_if(
+			reloaded.objects.begin(),
+			reloaded.objects.end(),
+			[](const SceneAssetObject& object) { return object.className == "Mesh"; }));
+		const int declaredLights = static_cast<int>(reloaded.lights.size());
+		const int declaredCameras = static_cast<int>(reloaded.cameras.size());
+
+		const bool declarationOk = buildOk
+			&& sceneStats.meshObjects == declaredMeshes
+			&& sceneStats.lightObjects == declaredLights
+			&& sceneStats.cameraObjects == declaredCameras;
+		const bool buildMatchOk = buildOk
+			&& sceneStats.meshObjects == buildStats.meshesCreated
+			&& sceneStats.lightObjects == buildStats.lightsCreated
+			&& sceneStats.cameraObjects == buildStats.camerasCreated;
+		const bool graphOk = buildOk
+			&& scene != nullptr
+			&& scene->getChildren().size() == 2u
+			&& sceneStats.sceneObjects == 3
+			&& sceneStats.rootObjects == 2
+			&& sceneStats.attachedObjects == 1;
+		const bool passed = writeOk && readOk && buildOk && declarationOk && buildMatchOk && graphOk;
+
+		std::string report = "World scene builder stats: worldMeshes=" + std::to_string(sceneStats.meshObjects)
+			+ ", worldLights=" + std::to_string(sceneStats.lightObjects)
+			+ ", worldCameras=" + std::to_string(sceneStats.cameraObjects)
+			+ ", declaredMeshes=" + std::to_string(declaredMeshes)
+			+ ", declaredLights=" + std::to_string(declaredLights)
+			+ ", declaredCameras=" + std::to_string(declaredCameras)
+			+ ", sceneObjects=" + std::to_string(sceneStats.sceneObjects)
+			+ ", roots=" + std::to_string(sceneStats.rootObjects)
+			+ ", attached=" + std::to_string(sceneStats.attachedObjects)
+			+ ", passed=" + (passed ? "yes" : "no");
+		if (!passed && !error.empty())
+		{
+			report += ", error=" + error;
+		}
+		reportLine(report);
+		if (!passed)
+		{
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+		}
+	}
 }
 
 namespace GL_RUNTIME
@@ -1143,6 +1298,11 @@ namespace GL_RUNTIME
 		if (config.scene.enableAssetBuild)
 		{
 			reportSceneAssetBuild(context);
+		}
+
+		if (config.scene.enableWorldSceneBuilder)
+		{
+			reportWorldSceneBuilder(context);
 		}
 
 		if (!config.scene.enableGeometrySource)

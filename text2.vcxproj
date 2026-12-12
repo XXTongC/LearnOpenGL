@@ -424,6 +424,7 @@
     <ClCompile Include="tools\sceneSetup\SceneSetup.cpp" />
     <ClCompile Include="tools\sceneSetup\SceneSetupPipeline.cpp" />
     <ClCompile Include="tools\sceneSetup\WorldDrivenSceneSetup.cpp" />
+    <ClCompile Include="tools\sceneSetup\WorldSceneBuilder.cpp" />
     <ClCompile Include="tools\tools.cpp" />
     <ClCompile Include="camera\trackBallCameraControl.cpp" />
     <ClCompile Include="materials\whiteMaterial.cpp" />
@@ -1121,6 +1122,7 @@
     <ClInclude Include="tools\sceneSetup\SceneSetupPipelineConfig.h" />
     <ClInclude Include="tools\sceneSetup\WorldDrivenSceneStats.h" />
     <ClInclude Include="tools\sceneSetup\WorldDrivenSceneSetup.h" />
+    <ClInclude Include="tools\sceneSetup\WorldSceneBuilder.h" />
     <ClInclude Include="tools\ObjectPool\ObjectPool.h" />
     <ClInclude Include="tools\ScreenShot.h" />
     <ClInclude Include="tools\tools.h" />

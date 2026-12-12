@@ -1053,6 +1053,9 @@
     <ClCompile Include="tools\sceneSetup\WorldDrivenSceneSetup.cpp">
       <Filter>cppfile\GLframework\tools</Filter>
     </ClCompile>
+    <ClCompile Include="tools\sceneSetup\WorldSceneBuilder.cpp">
+      <Filter>cppfile\GLframework\tools</Filter>
+    </ClCompile>
     <ClCompile Include="tools\config\ProfileConfigParser.cpp">
       <Filter>cppfile\GLframework\tools</Filter>
     </ClCompile>
@@ -3111,6 +3114,9 @@
       <Filter>include\GLframework\tools</Filter>
     </ClInclude>
     <ClInclude Include="tools\sceneSetup\WorldDrivenSceneSetup.h">
+      <Filter>include\GLframework\tools</Filter>
+    </ClInclude>
+    <ClInclude Include="tools\sceneSetup\WorldSceneBuilder.h">
       <Filter>include\GLframework\tools</Filter>
     </ClInclude>
     <ClInclude Include="tools\editor\DebugControllerContext.h">

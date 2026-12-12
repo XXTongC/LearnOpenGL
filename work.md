@@ -11636,3 +11636,12 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - `--verify-scene-asset-build` 扩为 7 对象/3 几何/3 材质：`fbx/grass.fbx`（句柄 `asset:mesh:verify:grass`）真导入 + `fbx/missing_model.fbx` 负例；断言 MeshActor/顶点/索引/bounds/sourceRecipe、二次导入一致、缺失降级、文档 loaded kind+path 回读；输出 `loadedMeshes=1, geometryRoundTrip=yes`，失败打印 `geometryDetail` 并 `passed=no`。
 - 验证：`--verify-scene-asset-build` `passed=yes`（objects=7, actors=9, components=9, roots=3, parentLinks=6, meshes=3, skippedMeshes=1, loadedMeshes=1）；`--verify-scene-asset-roundtrip` `passed=yes`；`tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式，8 条 solar 基线未动）。
 - 未做（后续）：P2-4 WorldSceneBuilder、P2-5 两阶段引用解析、P2-6 资产清单对齐；骨骼/动画、多材质子网格、大模型自动验证留后续。
+
+### 2026-12-13 P2-4 WorldSceneBuilder（保存系统）
+
+- 新增 `tools/sceneSetup/WorldSceneBuilder.{h,cpp}`：persistent level → actor/root `SceneComponent` 递归；`MeshComponent`/`LightComponent`/`LegacyObjectComponent` 映射为渲染 `Scene` 的 Mesh/Light/Object，`WorldLegacySceneExporter::applyTransform` 写相对变换，`addChild` 保留父子；`CameraComponent` 只计数（`Camera` 不是 `Object`，渲染相机仍是渲染器参数）。`WorldSceneBuildStats` 记录 visitedActors/visitedSceneComponents/sceneObjects/meshObjects/lightObjects/cameraObjects/legacyObjects/attachedObjects/rootObjects。
+- 最小可切换路径：`RuntimeApplicationConfig`/`RuntimeVerificationConfig`/`RuntimeScenePrepareConfig` 增 `useWorldSceneBuilder`（默认 `false`）、`--use-world-scene-builder` 置位并经 `RuntimeContentConfigPolicy` 传入；`RuntimeSceneAssetPreparation::prepareSceneAsset` 成功建 World 后按开关新建 Scene（"World Scene (WorldSceneBuilder)"）交给 `WorldSceneBuilder::build` 并替换 `context.renderResources.sceneOffScreen()`；默认关闭路径与今天完全一致。
+- 新增 `--verify-world-scene-builder`：现场文档（2 Mesh + 1 PointLight + 1 PerspectiveCamera）→ 写/读 → build World → WorldSceneBuilder → 断言 worldMeshes=2/worldLights=1/worldCameras=1 与文档声明及 build stats 一致、roots=2/attached=1/sceneObjects=3；输出 `World scene builder stats: worldMeshes=2, worldLights=1, worldCameras=1, declaredMeshes=2, declaredLights=1, declaredCameras=1, sceneObjects=3, roots=2, attached=1, passed=yes`。
+- 验证：`--verify-world-scene-builder` `passed=yes`；`--verify-scene-asset-build` `passed=yes`（objects=7, meshes=3, loadedMeshes=1）；`--verify-scene-asset-roundtrip` `passed=yes`；`tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式，8 条 solar 基线未动）；`--scene=... --use-world-scene-builder` 正常启动冒烟不崩，日志显示文档 9 actor 世界载入。
+- 未做（后续）：P2-5 两阶段引用解析与 `unresolved` 计数、P2-6 资产清单对齐；WorldSceneBuilder 只替换 `sceneOffScreen` 渲染内容，编辑器/相机/灯光 rig 未从 World 同步；`InstancedMesh` 暂按普通 Mesh 处理。
+
