@@ -199,7 +199,6 @@ namespace
 		root.geometry = 1;
 		root.material = 1;
 		asset.objects.push_back(root);
-
 		SceneAssetObject child;
 		child.id = 1002;
 		child.className = "Object";
@@ -210,6 +209,31 @@ namespace
 		child.scale = GLengine::Vector3(0.5f, 0.5f, 0.5f);
 		child.castShadow = false;
 		asset.objects.push_back(child);
+
+		using GLengine::Serialization::SceneAssetGeometry;
+		using GLengine::Serialization::SceneAssetMaterial;
+
+		SceneAssetGeometry sphere;
+		sphere.id = 1;
+		sphere.source = GLengine::Serialization::GeometrySource::sphere(1.25f, 32, 64);
+		asset.geometries.push_back(sphere);
+
+		SceneAssetGeometry torus;
+		torus.id = 2;
+		torus.source = GLengine::Serialization::GeometrySource::torus(2.0f, 0.25f, 48, 16);
+		asset.geometries.push_back(torus);
+
+		SceneAssetMaterial pbrMaterial;
+		pbrMaterial.id = 1;
+		pbrMaterial.className = "PBR";
+		pbrMaterial.name = "Rock";
+		asset.materials.push_back(pbrMaterial);
+
+		SceneAssetMaterial phongMaterial;
+		phongMaterial.id = 2;
+		phongMaterial.className = "Phong";
+		phongMaterial.name = "Hull";
+		asset.materials.push_back(phongMaterial);
 
 		asset.unknownSections.push_back("[scene.camera]\nmode=orbit\nfocus=3\n");
 
@@ -235,6 +259,8 @@ namespace
 		const bool passed = parseOk && textEqual && fileEqual && unknownPreserved;
 		std::string report = "Scene asset round trip stats: objects="
 			+ std::to_string(asset.objects.size())
+			+ ", geometries=" + std::to_string(asset.geometries.size())
+			+ ", materials=" + std::to_string(asset.materials.size())
 			+ ", settings=" + std::to_string(asset.settings.size())
 			+ ", unknownSections=" + std::to_string(asset.unknownSections.size())
 			+ ", textEqual=" + (textEqual ? "yes" : "no")

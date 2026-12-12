@@ -11568,3 +11568,11 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - `--verify-scene-asset-roundtrip`：2 对象 + 4 条设置 + 1 个未知段，文本→解析→写盘→读回逐字段相等，输出 `Scene asset round trip stats: … textEqual=yes, fileEqual=yes, unknownPreserved=yes, passed=yes`。
 - 回归：`tools/verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式，7 条 solar 基线未变）；存档验证 `verify_scene.ps1` 仍通过。
 - 未做（P1-2 起）：组件参数段、`Material::name`/`Object::serialId` 的实际赋值、`--scene=` 入口。
+
+### 2026-12-12 P1-2a 几何段与引用（保存系统）
+
+- `SceneAsset` 新增 `SceneAssetGeometry{ id, GeometrySource }`、`SceneAssetMaterial{ id, className, name }` 与对应段 `[scene.geometry.N]` / `[scene.material.N]`，按 id 升序写出。
+- 几何段覆盖 8 种 kind：`kind=` 行 + 类型字段（box: length/width/height；sphere: radius/latitude/longitude；irregularSphere 追加 seed/lumpiness；torus: ringRadius/tubeRadius/ringSegments/tubeSegments；ring: innerRadius/outerRadius/segments；plane: width/height；loaded: path；screenPlane 无字段）。
+- 对象的 `geometry`/`material` 改写为 `geo:N` / `mat:N` 引用；解析兼容裸整数。
+- `--verify-scene-asset-roundtrip` 扩为 2 对象 + 2 几何 + 2 材质 + 4 设置 + 1 未知段，全部逐字段相等（`passed=yes`）。
+- 待续（P1-2b）：材质参数表（按类型）、灯光段、相机段。

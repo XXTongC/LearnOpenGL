@@ -229,6 +229,143 @@ namespace
 		return true;
 	}
 
+	void writeGeometryFields(
+		std::ostringstream& stream,
+		const GLengine::Serialization::GeometrySource& source)
+	{
+		using GLengine::Serialization::GeometryKind;
+		switch (source.kind)
+		{
+		case GeometryKind::Box:
+			stream << "length=" << numberText(source.a) << '\n';
+			stream << "width=" << numberText(source.b) << '\n';
+			stream << "height=" << numberText(source.c) << '\n';
+			break;
+		case GeometryKind::Sphere:
+			stream << "radius=" << numberText(source.a) << '\n';
+			stream << "latitude=" << source.intA << '\n';
+			stream << "longitude=" << source.intB << '\n';
+			break;
+		case GeometryKind::IrregularSphere:
+			stream << "radius=" << numberText(source.a) << '\n';
+			stream << "latitude=" << source.intA << '\n';
+			stream << "longitude=" << source.intB << '\n';
+			stream << "seed=" << source.seed << '\n';
+			stream << "lumpiness=" << numberText(source.lumpiness) << '\n';
+			break;
+		case GeometryKind::Torus:
+			stream << "ringRadius=" << numberText(source.a) << '\n';
+			stream << "tubeRadius=" << numberText(source.b) << '\n';
+			stream << "ringSegments=" << source.intA << '\n';
+			stream << "tubeSegments=" << source.intB << '\n';
+			break;
+		case GeometryKind::Ring:
+			stream << "innerRadius=" << numberText(source.a) << '\n';
+			stream << "outerRadius=" << numberText(source.b) << '\n';
+			stream << "segments=" << source.intA << '\n';
+			break;
+		case GeometryKind::Plane:
+			stream << "width=" << numberText(source.a) << '\n';
+			stream << "height=" << numberText(source.b) << '\n';
+			break;
+		case GeometryKind::Loaded:
+			stream << "path=" << stringText(source.path) << '\n';
+			break;
+		case GeometryKind::ScreenPlane:
+		case GeometryKind::Unknown:
+		default:
+			break;
+		}
+	}
+
+	bool readGeometryField(
+		const std::string& key,
+		const std::string& value,
+		GLengine::Serialization::GeometrySource& source)
+	{
+		using GLengine::Serialization::GeometryKind;
+		const auto readFloat = [&value](float* out)
+		{
+			double number = 0.0;
+			if (!parseNumber(value, &number))
+			{
+				return false;
+			}
+			*out = static_cast<float>(number);
+			return true;
+		};
+		switch (source.kind)
+		{
+		case GeometryKind::Box:
+			if (key == "length") { return readFloat(&source.a); }
+			if (key == "width") { return readFloat(&source.b); }
+			if (key == "height") { return readFloat(&source.c); }
+			break;
+		case GeometryKind::Sphere:
+			if (key == "radius") { return readFloat(&source.a); }
+			if (key == "latitude") { return parseInteger(value, &source.intA); }
+			if (key == "longitude") { return parseInteger(value, &source.intB); }
+			break;
+		case GeometryKind::IrregularSphere:
+			if (key == "radius") { return readFloat(&source.a); }
+			if (key == "latitude") { return parseInteger(value, &source.intA); }
+			if (key == "longitude") { return parseInteger(value, &source.intB); }
+			if (key == "seed")
+			{
+				int seed = 0;
+				if (!parseInteger(value, &seed) || seed < 0)
+				{
+					return false;
+				}
+				source.seed = static_cast<unsigned int>(seed);
+				return true;
+			}
+			if (key == "lumpiness") { return readFloat(&source.lumpiness); }
+			break;
+		case GeometryKind::Torus:
+			if (key == "ringRadius") { return readFloat(&source.a); }
+			if (key == "tubeRadius") { return readFloat(&source.b); }
+			if (key == "ringSegments") { return parseInteger(value, &source.intA); }
+			if (key == "tubeSegments") { return parseInteger(value, &source.intB); }
+			break;
+		case GeometryKind::Ring:
+			if (key == "innerRadius") { return readFloat(&source.a); }
+			if (key == "outerRadius") { return readFloat(&source.b); }
+			if (key == "segments") { return parseInteger(value, &source.intA); }
+			break;
+		case GeometryKind::Plane:
+			if (key == "width") { return readFloat(&source.a); }
+			if (key == "height") { return readFloat(&source.b); }
+			break;
+		case GeometryKind::Loaded:
+			if (key == "path")
+			{
+				source.path = valueText(value);
+				return true;
+			}
+			break;
+		default:
+			break;
+		}
+		return true; // unknown keys are ignored, not fatal
+	}
+
+	// "geo:3" / "mat:2" / plain "3" are all accepted on read.
+	int parseReference(const std::string& text, const std::string& prefix)
+	{
+		std::string value = text;
+		if (!prefix.empty() && startsWith(value, prefix))
+		{
+			value = value.substr(prefix.size());
+		}
+		int id = 0;
+		if (!parseInteger(value, &id))
+		{
+			return -1;
+		}
+		return id;
+	}
+
 	void writeSetting(std::ostringstream& stream, const GLengine::Serialization::PropertyValue& value)
 	{
 		using GLengine::Serialization::PropertyKind;
@@ -320,6 +457,27 @@ namespace GLengine
 {
 	namespace Serialization
 	{
+		bool SceneAssetGeometry::operator==(const SceneAssetGeometry& other) const
+		{
+			return id == other.id
+				&& source.kind == other.source.kind
+				&& source.a == other.source.a
+				&& source.b == other.source.b
+				&& source.c == other.source.c
+				&& source.intA == other.source.intA
+				&& source.intB == other.source.intB
+				&& source.seed == other.source.seed
+				&& source.lumpiness == other.source.lumpiness
+				&& source.path == other.source.path;
+		}
+
+		bool SceneAssetMaterial::operator==(const SceneAssetMaterial& other) const
+		{
+			return id == other.id
+				&& className == other.className
+				&& name == other.name;
+		}
+
 		bool SceneAssetObject::operator==(const SceneAssetObject& other) const
 		{
 			return id == other.id
@@ -362,6 +520,38 @@ namespace GLengine
 			}
 			stream << '\n';
 
+			std::vector<SceneAssetGeometry> orderedGeometries = geometries;
+			std::sort(
+				orderedGeometries.begin(),
+				orderedGeometries.end(),
+				[](const SceneAssetGeometry& left, const SceneAssetGeometry& right)
+				{
+					return left.id < right.id;
+				});
+			for (const SceneAssetGeometry& geometry : orderedGeometries)
+			{
+				stream << "[scene.geometry." << geometry.id << "]\n";
+				stream << "kind=" << geometry.source.kindName() << '\n';
+				writeGeometryFields(stream, geometry.source);
+				stream << '\n';
+			}
+
+			std::vector<SceneAssetMaterial> orderedMaterials = materials;
+			std::sort(
+				orderedMaterials.begin(),
+				orderedMaterials.end(),
+				[](const SceneAssetMaterial& left, const SceneAssetMaterial& right)
+				{
+					return left.id < right.id;
+				});
+			for (const SceneAssetMaterial& material : orderedMaterials)
+			{
+				stream << "[scene.material." << material.id << "]\n";
+				stream << "class=" << material.className << '\n';
+				stream << "name=" << stringText(material.name) << '\n';
+				stream << '\n';
+			}
+
 			std::vector<SceneAssetObject> ordered = objects;
 			std::sort(ordered.begin(), ordered.end(), [](const SceneAssetObject& left, const SceneAssetObject& right)
 			{
@@ -379,11 +569,11 @@ namespace GLengine
 				stream << "castShadow=" << (object.castShadow ? 1 : 0) << '\n';
 				if (object.geometry != 0)
 				{
-					stream << "geometry=" << object.geometry << '\n';
+					stream << "geometry=geo:" << object.geometry << '\n';
 				}
 				if (object.material != 0)
 				{
-					stream << "material=" << object.material << '\n';
+					stream << "material=mat:" << object.material << '\n';
 				}
 				stream << '\n';
 			}
@@ -401,11 +591,13 @@ namespace GLengine
 
 		bool SceneAsset::fromText(const std::string& text, SceneAsset& out, std::string* error)
 		{
-			enum class Target { None, Scene, Settings, Object, Unknown };
+			enum class Target { None, Scene, Settings, Geometry, Material, Object, Unknown };
 
 			SceneAsset asset;
 			Target target = Target::None;
 			SceneAssetObject* currentObject = nullptr;
+			SceneAssetGeometry* currentGeometry = nullptr;
+			SceneAssetMaterial* currentMaterial = nullptr;
 			int lineNumber = 0;
 
 			std::istringstream lines(text);
@@ -448,6 +640,44 @@ namespace GLengine
 					{
 						target = Target::Settings;
 						currentObject = nullptr;
+					}
+					else if (startsWith(header, "scene.geometry."))
+					{
+						int id = 0;
+						if (!parseInteger(header.substr(std::string("scene.geometry.").size()), &id))
+						{
+							if (error != nullptr)
+							{
+								*error = "line " + std::to_string(lineNumber) + ": bad geometry id in section header";
+							}
+							return false;
+						}
+						SceneAssetGeometry geometry;
+						geometry.id = id;
+						asset.geometries.push_back(geometry);
+						currentGeometry = &asset.geometries.back();
+						currentMaterial = nullptr;
+						currentObject = nullptr;
+						target = Target::Geometry;
+					}
+					else if (startsWith(header, "scene.material."))
+					{
+						int id = 0;
+						if (!parseInteger(header.substr(std::string("scene.material.").size()), &id))
+						{
+							if (error != nullptr)
+							{
+								*error = "line " + std::to_string(lineNumber) + ": bad material id in section header";
+							}
+							return false;
+						}
+						SceneAssetMaterial material;
+						material.id = id;
+						asset.materials.push_back(material);
+						currentMaterial = &asset.materials.back();
+						currentGeometry = nullptr;
+						currentObject = nullptr;
+						target = Target::Material;
 					}
 					else if (startsWith(header, "scene.object."))
 					{
@@ -511,6 +741,30 @@ namespace GLengine
 					continue;
 				}
 
+				if (target == Target::Geometry && currentGeometry != nullptr)
+				{
+					if (key == "kind")
+					{
+						currentGeometry->source.kind = GeometrySource::kindFromName(value);
+					}
+					else if (!readGeometryField(key, value, currentGeometry->source))
+					{
+						if (error != nullptr)
+						{
+							*error = "line " + std::to_string(lineNumber) + ": bad geometry field " + key;
+						}
+						return false;
+					}
+					continue;
+				}
+
+				if (target == Target::Material && currentMaterial != nullptr)
+				{
+					if (key == "class") { currentMaterial->className = value; }
+					else if (key == "name") { currentMaterial->name = valueText(value); }
+					continue;
+				}
+
 				if (target == Target::Object && currentObject != nullptr)
 				{
 					if (key == "class") { currentObject->className = value; }
@@ -520,8 +774,18 @@ namespace GLengine
 					else if (key == "rotation") { if (!parseVec3(value, currentObject->rotation)) { return false; } }
 					else if (key == "scale") { if (!parseVec3(value, currentObject->scale)) { return false; } }
 					else if (key == "castShadow") { if (!parseBool(value, &currentObject->castShadow)) { return false; } }
-					else if (key == "geometry") { if (!parseInteger(value, &currentObject->geometry)) { return false; } }
-					else if (key == "material") { if (!parseInteger(value, &currentObject->material)) { return false; } }
+					else if (key == "geometry")
+					{
+						const int id = parseReference(value, "geo:");
+						if (id < 0) { return false; }
+						currentObject->geometry = id;
+					}
+					else if (key == "material")
+					{
+						const int id = parseReference(value, "mat:");
+						if (id < 0) { return false; }
+						currentObject->material = id;
+					}
 					continue;
 				}
 			}
@@ -588,6 +852,8 @@ namespace GLengine
 				&& generator == other.generator
 				&& generatorVersion == other.generatorVersion
 				&& sameProperties(settings, other.settings)
+				&& geometries == other.geometries
+				&& materials == other.materials
 				&& objects == other.objects
 				&& unknownSections == other.unknownSections;
 		}

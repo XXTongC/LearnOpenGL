@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 
+#include "engine/serialization/GeometrySource.h"
 #include "engine/serialization/PropertyBag.h"
 
 namespace GLengine
@@ -29,6 +30,29 @@ namespace GLengine
 			bool operator!=(const SceneAssetObject& other) const { return !(*this == other); }
 		};
 
+		// One [scene.geometry.N] entry: the factory call that can rebuild the GL
+		// buffers after a load (P1-2a).
+		struct SceneAssetGeometry
+		{
+			int id{ 0 };
+			GeometrySource source;
+
+			bool operator==(const SceneAssetGeometry& other) const;
+			bool operator!=(const SceneAssetGeometry& other) const { return !(*this == other); }
+		};
+
+		// One [scene.material.N] entry. P1-2a keeps identity (class + name); the
+		// per-type parameter tables land in P1-2b.
+		struct SceneAssetMaterial
+		{
+			int id{ 0 };
+			std::string className;
+			std::string name;
+
+			bool operator==(const SceneAssetMaterial& other) const;
+			bool operator!=(const SceneAssetMaterial& other) const { return !(*this == other); }
+		};
+
 		// SceneAsset v2 (save-system design 6.4): one text format for authored and
 		// saved scenes. Sections this build does not model yet (camera, generator,
 		// material, geometry, ...) are preserved verbatim so a build never drops
@@ -45,6 +69,8 @@ namespace GLengine
 			std::string generator;
 			std::string generatorVersion;
 			PropertyBag settings;
+			std::vector<SceneAssetGeometry> geometries;
+			std::vector<SceneAssetMaterial> materials;
 			std::vector<SceneAssetObject> objects;
 			std::vector<std::string> unknownSections;
 
