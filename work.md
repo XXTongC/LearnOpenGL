@@ -11492,3 +11492,58 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - 修正：`setAngleY(-glm::degrees(moonAngle))`，局部 −X 恒指向地球。
 - 验证：数值表修正前 0/90/180/90/0°，修正后恒 0°；earth/overview/focus/orbit/belt/real_scale 6 条基线重采，jupiter/saturn 不变。
 - 文档：`02-design.md` §14.16、`03-plan` 3.10。
+
+### 2026-12-12 提交路径后续：PBR 化导入默认值 + Material 类型初值
+
+- 提交：`d4b563a perf(renderer): PBR 提交路径优化 + 实例化/剔除/阴影开关，太阳系场景与文档`（49 文件，+1568/−333）。
+- `AssimpMaterialImportOptions::mode` 默认改为 `PBRMetallicRoughness`，新导入资产默认走 PBR 提交路径（`application/AssimpMaterialImporter.h:24`）。
+- `Material::mType` 增加默认初值 `MaterialType::PhongMaterial`，消除 `RenderQueue::isPbrMesh()` 读取未初始化类型的 UB（`materials/material.h:78`）。
+- 复核“阴影 pass 批处理”：静态阴影缓存已生效——稳态帧 `pbrShadowAtlasDirectionalDrawCalls=0`、`pbrShadowAtlasPointFacesRendered=0`、`pbrDepthPrepassDrawCalls=25` 其余为 0，无需再做批处理。
+- 复核“multi-draw”：共享几何的场景已由实例化覆盖（1 draw）；不同几何无法 multi-draw（无 per-draw 变换），静态合并几何是另一条路，暂缓。
+- 发现：小行星带基线**非确定**（同一二进制多次运行哈希不同：`D83395D7…`/`8F5D1962…`/`E6BB8513…`），根因疑似动画帧数/时间累积计数与捕获帧不一致，待修。
+
+### 2026-12-12 验证基线确定性（A）：帧号时钟 + 实例缓冲零填充 + 带基线容差
+
+- 现象：`--verify-solar-system-belt` 同一 Debug exe 多次运行得到不同哈希（`D83395D7…`/`A6FEABB6…`/`85C17C77…` 等），其余 7 条 solar 基线稳定。
+- 排查：CPU 侧数据逐位一致（实例矩阵加权和、可见实例数 948/1200、仿真时间 1/60）；`glReadPixels` 在 swap 之前、内容有定义；GL renderer 字符串两次一致（AMD Radeon(TM) Graphics）。最终定位为两处代码缺陷 + 一处驱动级残差：
+  1. 动画/相机时间用“累计 tick”，启动阶段多/少 tick 一帧即让星空与小行星亚像素漂移 → 改为帧号函数：`advanceFrame(context, verification, delta, frameNumber)`，验证模式下 `timeSeconds = frameNumber / 60`（`scene/solar/SolarSystemScene.cpp` 新增 `deterministicTime` / `deterministicTimeSeconds`，行星自转相位由时间推导而非累加）。
+  2. `InstancedMesh` 的实例矩阵缓冲只写入前缀、尾部保留未初始化数据（构造时 `glm::mat4` 默认构造不初始化），改为按容量整块写入、尾部清零。
+  3. 修掉 `build.beltVisibleInstances` 跨帧累加（统计值每帧 +948 的假象）。
+- 残差：实例化 PBR 路径仍有两态抖动，差异集中在远侧小行星暗部，约 80 px、单通道最大 15；属驱动级浮点/光栅差异，代码无法消除。
+- 处理：新增 `audit/compare_ppm.py` 容差比较；`out/solar_system_belt_reference.ppm` 作为参考图，`06-verification.md` 记录该模式不用哈希；其余 7 条基线重采（focus `643D60E3…`、orbit `860F4C2D…`，其余不变）。
+- 验证：34 模式 `Result: passed`。
+
+### 2026-12-12 保存系统 P0：反射骨架 + 几何配方 + 归档容器
+
+- 新增 `engine/serialization/PropertyBag.{h,cpp}`：有序属性容器，10 种 kind（Bool/Int/Float/Vec3/Color3/String/Enum/AssetRef/ObjectRef/StringList）+ `Vector3`，不依赖 glm。
+- 新增 `engine/serialization/SceneClassRegistry.{h,cpp}`：`ObjectFamily`、`ObjectContext`、`ClassSchema`、`PropertyBinding`、`TypeRegistry` 单例；内建注册 4 Actor（Actor/MeshActor/LightActor/CameraActor/LegacyObjectActor 中的 4 个派生 + 基类 = 5 条，实为 5 Actor）+ 5 Component；提供 `spawnActor`/`createComponent`/`typeNameOf`/`isA`/`collectProperties`。
+- `engine/ScenePackage.cpp`：`actorTypeName`/`isTypedActorType`/`isKnownActorType`/`isKnownSceneComponentType`/`createActorFromType`/`createSceneComponentFromType`/`sceneComponentMatchesType` 全部改走注册表；未知类型保持 v1 退化为 `Actor`/`SceneComponent`；`saveScenePackage` 与 `loadScenePackage` 入口调用幂等的 `registerBuiltinSceneClasses()`。行为不变：`--verify-engine-world-scene-package` 仍 typedActors=6 / unknownTypes=0，负例计数保持。
+- 新增 `engine/serialization/GeometrySource.{h,cpp}`：记录 7 种程序化几何（box/sphere/irregularSphere/torus/ring/plane/screenPlane）的 kind 与参数，`rebuild(shader)` 重建、`kindName/kindFromName/describe` 往返。
+- 新增 `engine/serialization/SceneArchive.{h,cpp}`：v2 文本文档（`text2.scene` / `version 2` / `scene "..."` / `tags` / `[settings]` / `[objects]` + 嵌套 `[components]`），`toText/fromText/write/read`，窄解析并校验版本；`PropertyBag` 增 `StringList` 与 `set/getStringList`。
+- 新增验证模式 `--verify-scene-geometry-source`：几何配方重建 + 归档往返。实测 `kinds=7 rebuilt=7 indicesMatched=7 boundsMatched=7 passed=yes`；`objects=2 components=1 settings=10 tags=3 textEqual=yes fileEqual=yes stableText=yes passed=yes`。
+- 回归：34 模式 `Result: passed`；8 条 solar 基线 7 条逐位一致（overview `F9DBC615…`、earth `CF63BB21…`、jupiter `3B41EF5A…`、focus `643D60E3…`、orbit `860F4C2D…`、saturn `EE9B48B5…`、realScale `E8F0E843…`），belt 走容差。
+- 文档：`Render/save-system/docs/02-design.md` §6.1–§6.3 按实现重写、`03-plan-and-progress.md` P0-1…P0-6 标 ☑ 并记日志、`06-verification.md` 增模式行与 P0 结论。
+### 2026-12-12 保存系统 P0.5：工程根、虚拟路径、原子写与资产哈希
+
+- 新增 `engine/serialization/ProjectPaths.{h,cpp}`：
+  - 根发现：从 exe 目录向上 16 层找 `project.ini`（marker 优先），否则回退 exe 目录；`initializeFromDirectory()` 供测试。
+  - 目录约定：`Content/`、`Saved/`、`Config/` 在 adopt 时创建；启动清理 `Saved/**/*.tmp`。
+  - 虚拟路径：仅 `game:/...`；`normalize()` 统一 `/`、拒绝 `.`/`..`、段内 `:`、非 game 前缀；`resolve()` 逐段比对磁盘真实拼写，大小写不一致即报错（不依赖 Windows 不敏感）。
+  - 原子写：`<target>.tmp` → `fflush` + `_commit` → `MoveFileExW(REPLACE_EXISTING|WRITE_THROUGH)`；覆盖前把旧文件轮转到 `Backup/<name>.<n>`，保留 5 份。
+- 新增 `engine/serialization/ContentHash.{h,cpp}`：SHA-1 前 16 hex；`makeAssetReference/parseAssetReference/verifyAssetReference`（差异设置 `mismatch`，供 P1 计 `asset-hash-mismatch`）。
+- 新增验证模式 `--verify-scene-path-layer`（`application/RuntimeScenePathLayerVerification.{h,cpp}`）：
+  `Scene path layer stats: root=matched, source=marker, contentDir=yes, savedDir=yes, configDir=yes, staleTmpRemoved=yes, pathAccepted=2, pathRejected=4, escapeRejected=yes, absoluteRejected=yes, caseRejected=yes, resolvedBelowRoot=yes, atomicWrite=yes, backupCount=5, staleTempFile=no, assetHash=8f5121f438057a87, hashVerified=yes, hashMismatchDetected=yes, passed=yes`
+- ADR-013 落地：`engine/ScenePackage.h` 顶部加注释，声明 v2 `SceneArchive` 为唯一场景真源、v1 包降级为 World 镜像导出。
+- 编译期问题：`fopen` C4996 → 文件顶部 `_CRT_SECURE_NO_WARNINGS`；`windows.h` 的 `max` 宏污染 `std::max` → `NOMINMAX` + `(std::max)(...)`；`std::size(buffer)` 需 `<iterator>`。
+- 回归：`tools/verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式）。
+- 文档：`02-design.md` 新增 §6.11、`03-plan-and-progress.md` P0.5-1…P0.5-5 标 ☑ + 日志、`06-verification.md` 增模式行。
+- P0 收尾（保存系统）：修 4 个归档健壮性缺陷并补负例——
+  - `SceneArchive::readQuoted` 现在识别反斜杠转义，`\"` 不再提前截断字符串；
+  - `version` 行改 `std::from_chars` + 尾字符校验，坏输入返回 false 而非抛异常；
+  - `SceneArchive::write` 改走 `ProjectPaths::writeTextAtomically`（tmp → commit → replace），失败不再毁旧档；
+  - `PropertyKind::Struct` 在文本格式里明确拒绝（`toText()` 返回空、`write()` 报 `unsupported property kind`），不再静默丢字段；
+  - `scene "` 行改走 `readQuoted`，未闭合引号现在报错；
+  - `--verify-scene-geometry-source` 增 5 个负例：版本非数字、缺头、未知 kind、截断字符串、Struct 值，输出 `Scene archive negative stats: ... passed=yes`。
+- 新增 `tools/verify_scene.ps1`：跑 `--verify-scene-geometry-source` 与 `--verify-scene-path-layer`，逐条断言 `passed=yes`，任一缺失退出码 1（渲染 34 模式仍由 `verify_pbr.ps1` 负责）。
+- 文档对齐：`01/02/03/04` 的“6 条基线”改 8 条（7 严格 + belt 容差）、“材质 20 类”改 21 类、`02 §6.4` 升为 v2 唯一场景格式、示例路径改 `game:/`、`§3.2/§6.3` 标明各自边界；补 ADR-014（Scene-only v1）、ADR-015（双注册表）、ADR-016（唯一格式 v2）、ADR-017（三层验收与确定性边界）；`05` 登记 ISS-S20/S21。
+- 验证：`tools/verify_scene.ps1 -SkipBuild` → `Scene verification: passed`；`tools/verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式）。

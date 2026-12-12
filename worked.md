@@ -8540,3 +8540,12 @@
 第 589 轮（2026-12-12）：3.9 大气光晕背景层 —— 光晕不再叠在月球/行星上；5 基线重采、34 模式通过。
 
 第 590 轮（2026-12-12）：3.10 月球潮汐锁定 —— 自转方向取反，月球恒定一面朝地球；6 基线重采。
+
+第 591 轮（2026-12-12）：导入默认 PBR + Material 类型初值；复核阴影缓存与 multi-draw 结论。
+
+第 592 轮（2026-12-12）：A 验证确定性 —— 帧号时钟（time = frameNumber/60）、实例矩阵缓冲区整块写入+尾部清零、beltVisibleInstances 每帧重置；带基线改容差比较（compare_ppm.py + 参考图），focus/orbit 重采，34 模式通过。
+
+第 593 轮（2026-12-12）：保存系统 P0 —— PropertyBag/SceneClassRegistry/GeometrySource/SceneArchive + ScenePackage 去硬编码 + `--verify-scene-geometry-source`；34 模式通过、7 条 solar 基线逐位一致。
+第 594 轮（2026-12-12）：保存系统 P0.5 —— ProjectPaths（根发现/虚拟路径/原子写/备份轮转）+ ContentHash（sha1-16）+ `--verify-scene-path-layer`；34 模式通过。
+
+第 595 轮（2026-12-12）：保存系统 P0 收尾 —— 归档 4 缺陷修复 + 5 个负例 + `verify_scene.ps1`；文档对齐 8 基线/21 材质/v2 格式，补 ADR-014…017；34 模式与存档验证均通过。
