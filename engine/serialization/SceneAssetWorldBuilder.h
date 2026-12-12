@@ -81,6 +81,15 @@ namespace GLengine
 			int unresolvedMissingFiles{ 0 };
 			int unresolvedMissingHandles{ 0 };
 			std::vector<std::string> unresolvedDetails;
+			// P2-6: [scene.asset.N] manifest rows registered back into the build
+			// AssetRegistry, plus the drift checks a load performs on them:
+			// assetHashMismatches counts rows whose content hash no longer matches
+			// the file on disk, assetMissingFiles counts rows whose file is gone.
+			// Both are diagnostics (the row is still registered), never fatal.
+			int assetsRegistered{ 0 };
+			int assetHashMismatches{ 0 };
+			int assetMissingFiles{ 0 };
+			std::vector<std::string> assetDiagnostics;
 			std::vector<std::string> unsupportedClasses;
 
 			bool operator==(const SceneAssetBuildStats& other) const;

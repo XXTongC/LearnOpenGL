@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <set>
@@ -440,6 +442,7 @@ namespace
 		using GLengine::Serialization::SceneAssetLight;
 		using GLengine::Serialization::SceneAssetMaterial;
 		using GLengine::Serialization::SceneAssetObject;
+		using GLengine::Serialization::SceneAssetAssetManifest;
 		using GLengine::Serialization::SceneAssetWorldBuilder;
 		using GLengine::Serialization::SceneSettings;
 		using GLengine::Serialization::applyFields;
@@ -541,6 +544,33 @@ namespace
 		unboundMaterialAsset.name = "Anisotropic Unbound";
 		unboundMaterialAsset.parameters.setFloat("anisotropy", 0.5f);
 		asset.materials.push_back(unboundMaterialAsset);
+
+		// P2-6: [scene.asset.N] manifest rows for every external file this
+		// document references. The real files carry an FNV-1a content hash; the
+		// intentionally missing texture keeps an empty hash (it was already gone
+		// when the document was written).
+		SceneAssetAssetManifest windowAsset;
+		windowAsset.id = 1;
+		windowAsset.kind = "texture";
+		windowAsset.path = "Texture/window.png";
+		windowAsset.handle = windowTexture.value;
+		windowAsset.hash = SceneAsset::fileHash("Texture/window.png");
+		asset.assets.push_back(windowAsset);
+
+		SceneAssetAssetManifest missingAsset;
+		missingAsset.id = 2;
+		missingAsset.kind = "texture";
+		missingAsset.path = "Texture/missing_texture.png";
+		missingAsset.handle = missingTexture.value;
+		asset.assets.push_back(missingAsset);
+
+		SceneAssetAssetManifest grassAsset;
+		grassAsset.id = 3;
+		grassAsset.kind = "mesh";
+		grassAsset.path = "fbx/grass.fbx";
+		grassAsset.handle = grassMesh.value;
+		grassAsset.hash = SceneAsset::fileHash("fbx/grass.fbx");
+		asset.assets.push_back(grassAsset);
 
 		SceneAssetObject root;
 		root.id = 1;
@@ -689,6 +719,13 @@ namespace
 			"missing file: material id=1 texture.normal=Texture/missing_texture.png");
 		expected.unresolvedDetails.push_back(
 			"missing file: geometry id=3 path=fbx/missing_model.fbx");
+		// P2-6: all three manifest rows register back into the build registry; the
+		// missing texture is the only drift (its row has no hash to compare).
+		expected.assetsRegistered = 3;
+		expected.assetHashMismatches = 0;
+		expected.assetMissingFiles = 1;
+		expected.assetDiagnostics.push_back(
+			"missing file: manifest asset id=2 path=Texture/missing_texture.png");
 		expected.skippedMeshes = 1;
 		expected.lightsCreated = 1;
 		expected.camerasCreated = 1;
@@ -1109,6 +1146,89 @@ namespace
 			&& danglingStats.unresolvedDetails.size() == 6u
 			&& danglingStats.skippedMeshes == 1;
 
+		// P2-6: manifest drift. A scratch copy of a real texture is written into a
+		// fresh document with the hash of the ORIGINAL file, so the build must
+		// report one hash mismatch; a second row points at a file that never
+		// exists, adding one missing-file diagnostic. Neither is fatal.
+		std::error_code copyError;
+		const std::string tamperedCopyPath = "out/p2_6_tampered_window.png";
+		bool tamperedCopyOk = std::filesystem::copy_file(
+			"Texture/window.png",
+			tamperedCopyPath,
+			std::filesystem::copy_options::overwrite_existing,
+			copyError);
+		if (tamperedCopyOk)
+		{
+			// Append one byte: a plain copy keeps the same bytes and would pass the
+			// hash check, which is exactly what the negative case must not do.
+			std::ofstream tamperStream(tamperedCopyPath, std::ios::binary | std::ios::app);
+			if (tamperStream)
+			{
+				tamperStream.put('P');
+				tamperedCopyOk = tamperStream.good();
+			}
+			else
+			{
+				tamperedCopyOk = false;
+			}
+		}
+
+		SceneAsset tamperAsset;
+		tamperAsset.name = "Asset Manifest Tamper";
+		SceneAssetAssetManifest tamperedRow;
+		tamperedRow.id = 1;
+		tamperedRow.kind = "texture";
+		tamperedRow.path = tamperedCopyPath;
+		tamperedRow.handle = makeAssetHandle(
+			AssetKind::Texture, "verify", { "tampered" }).value;
+		tamperedRow.hash = SceneAsset::fileHash("Texture/window.png");
+		tamperAsset.assets.push_back(tamperedRow);
+		SceneAssetAssetManifest tamperedMissingRow;
+		tamperedMissingRow.id = 2;
+		tamperedMissingRow.kind = "texture";
+		tamperedMissingRow.path = "Texture/p2_6_never_exists.png";
+		tamperedMissingRow.handle = makeAssetHandle(
+			AssetKind::Texture, "verify", { "never" }).value;
+		tamperAsset.assets.push_back(tamperedMissingRow);
+
+		AssetRegistry tamperRegistry;
+		SceneAssetBuildContext tamperContext;
+		tamperContext.renderer = context.renderResources.renderer().get();
+		tamperContext.assets = &tamperRegistry;
+		GLengine::World tamperWorld("Asset Manifest Tamper Verification");
+		SceneAssetBuildStats tamperStats;
+		std::string tamperError;
+		const bool tamperBuildOk = tamperedCopyOk
+			&& SceneAssetWorldBuilder::build(
+				tamperAsset, tamperWorld, tamperContext, &tamperStats, &tamperError);
+		std::filesystem::remove(tamperedCopyPath, copyError);
+
+		const bool assetManifestOk = buildOk
+			&& statsOk
+			&& stats.assetsRegistered == 3
+			&& stats.assetHashMismatches == 0
+			&& stats.assetMissingFiles == 1
+			&& stats.assetDiagnostics.size() == 1u
+			&& tamperBuildOk
+			&& tamperStats.assetsRegistered == 2
+			&& tamperStats.assetHashMismatches == 1
+			&& tamperStats.assetMissingFiles == 1
+			&& tamperStats.assetDiagnostics.size() == 2u
+			&& tamperRegistry.countByKind(AssetKind::Texture) == 2;
+		std::string assetManifestDetail;
+		if (!assetManifestOk)
+		{
+			assetManifestDetail = "main=" + std::to_string(stats.assetsRegistered)
+				+ "/" + std::to_string(stats.assetHashMismatches)
+				+ "/" + std::to_string(stats.assetMissingFiles)
+				+ ", tamper=" + std::to_string(tamperStats.assetsRegistered)
+				+ "/" + std::to_string(tamperStats.assetHashMismatches)
+				+ "/" + std::to_string(tamperStats.assetMissingFiles)
+				+ ", tamperBuild=" + (tamperBuildOk ? "ok" : "bad")
+				+ (tamperStats.assetDiagnostics.empty() ? std::string{}
+					: ", tamperDiag=" + tamperStats.assetDiagnostics.front());
+		}
+
 		const bool unresolvedOk = buildOk
 			&& statsOk
 			&& stats.unresolvedRefs == 2
@@ -1179,6 +1299,7 @@ namespace
 			&& textureRoundTripOk
 			&& geometryRoundTripOk
 			&& unresolvedOk
+			&& assetManifestOk
 			&& materialRoundTripOk;
 
 		std::string report = "Scene asset build stats: objects="
@@ -1217,6 +1338,11 @@ namespace
 			+ ", unresolvedMissingHandles=" + std::to_string(stats.unresolvedMissingHandles)
 			+ ", unresolvedForward=" + std::to_string(forwardStats.unresolvedRefs)
 			+ ", unresolvedNegative=" + std::to_string(danglingStats.unresolvedRefs)
+			+ ", assets=" + std::to_string(stats.assetsRegistered)
+			+ ", assetHashMismatches=" + std::to_string(stats.assetHashMismatches)
+			+ ", assetMissingFiles=" + std::to_string(stats.assetMissingFiles)
+			+ ", assetTamperMismatches=" + std::to_string(tamperStats.assetHashMismatches)
+			+ ", assetTamperMissing=" + std::to_string(tamperStats.assetMissingFiles)
 			+ ", materials=" + std::to_string(stats.materialsCreated)
 			+ ", unsupportedMaterials=" + std::to_string(stats.unsupportedMaterials)
 			+ ", path=" + path
@@ -1241,6 +1367,10 @@ namespace
 		{
 			report += ", unresolvedDetail=" + unresolvedDetail;
 		}
+		if (!passed && !assetManifestOk && !assetManifestDetail.empty())
+		{
+			report += ", assetManifestDetail=" + assetManifestDetail;
+		}
 		reportLine(report);
 		if (!passed)
 		{
@@ -1263,6 +1393,7 @@ namespace
 		using GLengine::Serialization::SceneAssetLight;
 		using GLengine::Serialization::SceneAssetMaterial;
 		using GLengine::Serialization::SceneAssetObject;
+		using GLengine::Serialization::SceneAssetAssetManifest;
 		using GLengine::Serialization::SceneAssetWorldBuilder;
 		using GLengine::Serialization::SceneSettings;
 

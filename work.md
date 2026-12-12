@@ -11652,3 +11652,12 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - `--verify-scene-asset-build`：主场景保持两处预期缺失文件 → `unresolvedRefs=2, unresolvedMissingFiles=2`、明细 2 条；前向引用子构建 → `unresolvedRefs=0`；悬空负例子构建 → `unresolvedRefs=6`（声明/句柄/文件各 2）、节点保留不崩。报告追加 `unresolvedRefs=..., unresolvedMissingDeclarations=..., unresolvedMissingFiles=..., unresolvedMissingHandles=..., unresolvedForward=..., unresolvedNegative=...`。
 - 验证：`--verify-scene-asset-build` `passed=yes`（objects=7, meshes=3, unresolvedRefs=2）；`--verify-scene-asset-roundtrip` `passed=yes`；`--verify-world-scene-builder` `passed=yes`；`tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式，8 条 solar 基线未动）。
 - 未做（后续）：P2-6 资产清单与 `AssetRegistry` 对齐；`unresolvedDetails` 尚未写回文档/编辑器；`missingTextures` 与 `unresolvedMissingFiles` 同时保留（贴图应用计数 vs 引用扫描计数）。
+
+### 2026-12-13 P2-6 资产清单与 AssetRegistry 对齐（保存系统）
+
+- `SceneAsset` 增 `[scene.asset.N]` 资产清单段（`SceneAssetAssetManifest{id,kind,path,handle,hash}`）与静态 `SceneAsset::fileHash`（FNV-1a 64-bit、16 位小写十六进制、流式读文件）；`toText` 按 id 排序写段、`fromText` 增 `Target::AssetManifest` 读回、`operator==` 纳入 `assets`；版本仍为 2，旧文档无该段仍可读。
+- `SceneAssetWorldBuilder::build` 在建 World 前调 `registerManifestAssets`：kind→`AssetKind`、`AssetRegistry::registerAsset` 注册（`assetsRegistered`）、文件缺失 `assetMissingFiles++` 仍注册、hash 不符 `assetHashMismatches++` 并记 expected/actual 诊断；统计字段全部纳入 `SceneAssetBuildStats`/`operator==`。
+- `--verify-scene-asset-build`：主文档 3 条清单断言 `assets=3, assetHashMismatches=0, assetMissingFiles=1`；篡改负例（临时副本追加一字节 + 不存在路径）断言 `assetTamperMismatches=1, assetTamperMissing=1` 且 `passed=yes`；报告追加 5 个 token，失败打印 `assetManifestDetail=`。
+- 验证：`--verify-scene-asset-build`/`--verify-scene-asset-roundtrip`/`--verify-world-scene-builder` 均 `passed=yes`；`tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式，8 条 solar 基线未动）。
+- 未做：尚无自动从文档/World 采集引用生成清单的导出入口（清单由验证/调用方构造）；FNV-1a 仅漂移检测；缺失文件仍注册以保留引用可诊断。
+

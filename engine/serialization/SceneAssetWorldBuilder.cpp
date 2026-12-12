@@ -389,6 +389,79 @@ namespace
 		}
 	}
 
+	// P2-6: [scene.asset.N] rows are registered into the same registry the
+	// reference resolution uses, so "asset:..." refs in the document resolve by
+	// handle without the caller pre-registering anything. The content hash is
+	// verified here too: a missing file or changed bytes become diagnostics, and
+	// the row is still registered so rendering keeps working on the best effort.
+	void registerManifestAssets(
+		const SceneAsset& asset,
+		const SceneAssetBuildContext& context,
+		SceneAssetBuildStats& stats)
+	{
+		for (const GLengine::Serialization::SceneAssetAssetManifest& entry : asset.assets)
+		{
+			const std::string point = "manifest asset id=" + std::to_string(entry.id);
+			if (entry.handle.empty() || entry.path.empty())
+			{
+				stats.assetDiagnostics.push_back(point + " has an empty handle/path");
+				continue;
+			}
+			GLengine::AssetKind kind = GLengine::AssetKind::Unknown;
+			if (entry.kind == "texture") { kind = GLengine::AssetKind::Texture; }
+			else if (entry.kind == "mesh") { kind = GLengine::AssetKind::Mesh; }
+			else if (entry.kind == "object") { kind = GLengine::AssetKind::Object; }
+			else if (entry.kind == "legacy-object") { kind = GLengine::AssetKind::LegacyObject; }
+			else if (entry.kind == "material") { kind = GLengine::AssetKind::Material; }
+			else
+			{
+				stats.assetDiagnostics.push_back(point + " has unknown kind=" + entry.kind);
+				continue;
+			}
+
+			std::error_code existsError;
+			const bool fileExists = std::filesystem::exists(entry.path, existsError);
+			if (!fileExists)
+			{
+				++stats.assetMissingFiles;
+				stats.assetDiagnostics.push_back("missing file: " + point + " path=" + entry.path);
+			}
+			if (context.assets != nullptr)
+			{
+				GLengine::AssetDescriptor descriptor;
+				descriptor.handle.value = entry.handle;
+				descriptor.kind = kind;
+				descriptor.source = "scene-manifest";
+				descriptor.name = entry.path;
+				descriptor.path = entry.path;
+				if (context.assets->registerAsset(descriptor))
+				{
+					++stats.assetsRegistered;
+				}
+				else
+				{
+					stats.assetDiagnostics.push_back("register rejected: " + point + " handle=" + entry.handle);
+				}
+			}
+			if (!fileExists || entry.hash.empty())
+			{
+				continue;
+			}
+			std::string hashError;
+			const std::string actual = SceneAsset::fileHash(entry.path, &hashError);
+			if (actual.empty())
+			{
+				stats.assetDiagnostics.push_back("hash unreadable: " + point + " path=" + entry.path);
+			}
+			else if (actual != entry.hash)
+			{
+				++stats.assetHashMismatches;
+				stats.assetDiagnostics.push_back("hash mismatch: " + point + " path=" + entry.path
+					+ " expected=" + entry.hash + " actual=" + actual);
+			}
+		}
+	}
+
 	// Material binding is schema driven: the document's param.* bag is applied
 	// through MaterialFieldRegistry::applyFields, so every class with a bound
 	// schema needs no bespoke code here. An unbound class never fails the build:
@@ -640,6 +713,10 @@ namespace GLengine
 				&& unresolvedMissingFiles == other.unresolvedMissingFiles
 				&& unresolvedMissingHandles == other.unresolvedMissingHandles
 				&& unresolvedDetails == other.unresolvedDetails
+				&& assetsRegistered == other.assetsRegistered
+				&& assetHashMismatches == other.assetHashMismatches
+				&& assetMissingFiles == other.assetMissingFiles
+				&& assetDiagnostics == other.assetDiagnostics
 				&& unsupportedClasses == other.unsupportedClasses;
 		}
 
@@ -664,6 +741,11 @@ namespace GLengine
 			// today (Level has no removeActor); it drops the previous scene with
 			// all of its actors before the new one is spawned.
 			Level& level = world.createPersistentLevel("Scene Asset");
+
+			// P2-6: register the document manifest before reference resolution so
+			// "asset:" refs in this same document resolve by handle (and drift in
+			// the referenced files is reported instead of silently accepted).
+			registerManifestAssets(asset, context, local);
 
 			// P2-5 phase one: collect and validate every cross reference before any
 			// actor/component is spawned. Forward references therefore resolve like

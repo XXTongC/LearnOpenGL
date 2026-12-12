@@ -106,6 +106,29 @@ namespace GLengine
 			bool operator!=(const SceneAssetCamera& other) const { return !(*this == other); }
 		};
 
+		// One [scene.asset.N] manifest row (P2-6): every external file the document
+		// references, written with the content hash that lets a load detect drift.
+		// The hash is FNV-1a 64-bit over the raw file bytes as 16 lowercase hex
+		// digits; it is empty when the file was already missing at save time.
+		struct SceneAssetAssetManifest
+		{
+			int id{ 0 };
+			std::string kind;   // asset handle kind token: texture | mesh | object | legacy-object | material
+			std::string path;   // repository relative path used to load the file
+			std::string handle; // "asset:..." handle other sections refer to
+			std::string hash;   // FNV-1a 64 content hash, empty if unreadable
+
+			bool operator==(const SceneAssetAssetManifest& other) const
+			{
+				return id == other.id
+					&& kind == other.kind
+					&& path == other.path
+					&& handle == other.handle
+					&& hash == other.hash;
+			}
+			bool operator!=(const SceneAssetAssetManifest& other) const { return !(*this == other); }
+		};
+
 		// Typed view of [scene.settings] (save-system design 6.8). The document
 		// keeps a PropertyBag so unknown keys survive; this struct is the typed
 		// contract the renderer reads.
@@ -143,6 +166,9 @@ namespace GLengine
 			std::vector<SceneAssetMaterial> materials;
 			std::vector<SceneAssetLight> lights;
 			std::vector<SceneAssetCamera> cameras;
+			// P2-6: manifest of the external files the document references; it is
+			// re-registered into the build AssetRegistry so refs resolve by handle.
+			std::vector<SceneAssetAssetManifest> assets;
 			std::vector<SceneAssetObject> objects;
 			std::vector<std::string> unknownSections;
 
@@ -150,6 +176,10 @@ namespace GLengine
 			static bool fromText(const std::string& text, SceneAsset& out, std::string* error);
 			bool write(const std::string& path, std::string* error = nullptr) const;
 			static bool read(const std::string& path, SceneAsset& out, std::string* error = nullptr);
+			// P2-6: FNV-1a 64-bit content hash of a file ("%016llx" style, lowercase
+			// hex). Returns an empty string and fills error when the file is missing
+			// or unreadable; the caller decides whether that is fatal.
+			static std::string fileHash(const std::string& path, std::string* error = nullptr);
 
 			bool operator==(const SceneAsset& other) const;
 			bool operator!=(const SceneAsset& other) const { return !(*this == other); }

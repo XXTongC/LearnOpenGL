@@ -604,6 +604,51 @@ namespace GLengine
 				&& farClip == other.farClip;
 		}
 
+		std::string SceneAsset::fileHash(const std::string& path, std::string* error)
+		{
+			std::ifstream file(path, std::ios::binary);
+			if (!file)
+			{
+				if (error != nullptr)
+				{
+					*error = "cannot open " + path;
+				}
+				return std::string{};
+			}
+
+			// FNV-1a 64-bit: cheap, dependency free and stable across runs, which is
+			// all a drift check needs (the document stores it as 16 hex digits).
+			unsigned long long hash = 1469598103934665603ULL;
+			char buffer[4096];
+			while (file)
+			{
+				file.read(buffer, static_cast<std::streamsize>(sizeof(buffer)));
+				const std::streamsize count = file.gcount();
+				for (std::streamsize index = 0; index < count; ++index)
+				{
+					hash ^= static_cast<unsigned char>(buffer[index]);
+					hash *= 1099511628211ULL;
+				}
+			}
+			if (file.bad())
+			{
+				if (error != nullptr)
+				{
+					*error = "read error " + path;
+				}
+				return std::string{};
+			}
+
+			static const char* const digits = "0123456789abcdef";
+			std::string text(16, '0');
+			for (int index = 15; index >= 0; --index)
+			{
+				text[static_cast<std::size_t>(index)] = digits[hash & 0x0FULL];
+				hash >>= 4;
+			}
+			return text;
+		}
+
 		std::string SceneAsset::toText() const
 		{
 			std::ostringstream stream;
@@ -677,6 +722,24 @@ namespace GLengine
 					writeSetting(stream, entry.second);
 					stream << '\n';
 				}
+				stream << '\n';
+			}
+
+			std::vector<SceneAssetAssetManifest> orderedAssets = assets;
+			std::sort(
+				orderedAssets.begin(),
+				orderedAssets.end(),
+				[](const SceneAssetAssetManifest& left, const SceneAssetAssetManifest& right)
+				{
+					return left.id < right.id;
+				});
+			for (const SceneAssetAssetManifest& entry : orderedAssets)
+			{
+				stream << "[scene.asset." << entry.id << "]\n";
+				stream << "kind=" << stringText(entry.kind) << '\n';
+				stream << "path=" << stringText(entry.path) << '\n';
+				stream << "handle=" << stringText(entry.handle) << '\n';
+				stream << "hash=" << stringText(entry.hash) << '\n';
 				stream << '\n';
 			}
 
@@ -772,13 +835,14 @@ namespace GLengine
 
 		bool SceneAsset::fromText(const std::string& text, SceneAsset& out, std::string* error)
 		{
-			enum class Target { None, Scene, Settings, Geometry, Material, Light, Camera, Object, Unknown };
+			enum class Target { None, Scene, Settings, Geometry, Material, AssetManifest, Light, Camera, Object, Unknown };
 
 			SceneAsset asset;
 			Target target = Target::None;
 			SceneAssetObject* currentObject = nullptr;
 			SceneAssetGeometry* currentGeometry = nullptr;
 			SceneAssetMaterial* currentMaterial = nullptr;
+			SceneAssetAssetManifest* currentAssetManifest = nullptr;
 			SceneAssetLight* currentLight = nullptr;
 			SceneAssetCamera* currentCamera = nullptr;
 			int lineNumber = 0;
@@ -861,6 +925,26 @@ namespace GLengine
 						currentGeometry = nullptr;
 						currentObject = nullptr;
 						target = Target::Material;
+					}
+					else if (startsWith(header, "scene.asset."))
+					{
+						int id = 0;
+						if (!parseInteger(header.substr(std::string("scene.asset.").size()), &id))
+						{
+							if (error != nullptr)
+							{
+								*error = "line " + std::to_string(lineNumber) + ": bad asset id in section header";
+							}
+							return false;
+						}
+						SceneAssetAssetManifest entry;
+						entry.id = id;
+						asset.assets.push_back(entry);
+						currentAssetManifest = &asset.assets.back();
+						currentMaterial = nullptr;
+						currentGeometry = nullptr;
+						currentObject = nullptr;
+						target = Target::AssetManifest;
 					}
 					else if (startsWith(header, "scene.light."))
 					{
@@ -996,6 +1080,15 @@ namespace GLengine
 					continue;
 				}
 
+				if (target == Target::AssetManifest && currentAssetManifest != nullptr)
+				{
+					if (key == "kind") { currentAssetManifest->kind = valueText(value); }
+					else if (key == "path") { currentAssetManifest->path = valueText(value); }
+					else if (key == "handle") { currentAssetManifest->handle = valueText(value); }
+					else if (key == "hash") { currentAssetManifest->hash = valueText(value); }
+					continue;
+				}
+
 				if (target == Target::Light && currentLight != nullptr)
 				{
 					if (key == "class") { currentLight->className = value; }
@@ -1119,6 +1212,7 @@ namespace GLengine
 				&& materials == other.materials
 				&& lights == other.lights
 				&& cameras == other.cameras
+				&& assets == other.assets
 				&& objects == other.objects
 				&& unknownSections == other.unknownSections;
 		}
