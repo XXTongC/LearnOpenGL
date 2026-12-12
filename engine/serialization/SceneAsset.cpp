@@ -663,7 +663,17 @@ namespace GLengine
 				stream << "name=" << stringText(material.name) << '\n';
 				for (const std::pair<std::string, PropertyValue>& entry : material.parameters.entries())
 				{
-					stream << "param." << entry.first << '=';
+					// P2-2: "texture.<slot>" references keep their own key space so
+					// they can never collide with a param.* value field of the same
+					// material type.
+					if (startsWith(entry.first, "texture."))
+					{
+						stream << entry.first << '=';
+					}
+					else
+					{
+						stream << "param." << entry.first << '=';
+					}
 					writeSetting(stream, entry.second);
 					stream << '\n';
 				}
@@ -973,6 +983,12 @@ namespace GLengine
 				{
 					if (key == "class") { currentMaterial->className = value; }
 					else if (key == "name") { currentMaterial->name = valueText(value); }
+					else if (startsWith(key, "texture."))
+					{
+						// P2-2: keep the "texture." prefix in the bag key so the
+						// builder and the serializer agree on the category.
+						readSetting(key, value, currentMaterial->parameters);
+					}
 					else if (startsWith(key, "param."))
 					{
 						readSetting(key.substr(std::string("param.").size()), value, currentMaterial->parameters);

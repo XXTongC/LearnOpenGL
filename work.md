@@ -11617,3 +11617,12 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - `--verify-scene-asset-build` 场景扩为 5 对象 / 3 材质：PBR（Root）+ Phong（Hull，shininess=42、opacity=0.75，挂在 Sibling 下）+ 未绑定 class `Anisotropic`（id=3 仅声明不引用，`param.anisotropy=0.5` 验证保留）；断言两实例类型、逐 schema capture 回读等于文档值/默认值、未绑定参数仍在文档里；输出新增 `materialClasses=2, materialDispatchRoundTrip=yes, materials=2, unsupportedMaterials=1`，失败打印 `materialDetail=<字段>`。
 - 验证：`--verify-scene-asset-build` `passed=yes`（objects=5, actors=7, components=7, roots=3, parentLinks=4, meshes=2, materials=2, unsupportedMaterials=1）；`--verify-scene-asset-roundtrip` `passed=yes`；`tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式，8 条 solar 基线未动）。
 - 未做（后续）：P2-2 贴图槽、P2-3 生产几何 resolver、P2-4 WorldSceneBuilder、P2-5 两阶段引用解析、P2-6 资产清单对齐。
+
+### 2026-12-13 P2-2 贴图槽 asset 引用（保存系统）
+
+- `MaterialFieldRegistry` 新增贴图字段类别（`MaterialFieldKind::AssetRef` + `MaterialTextureField{slot, defaultPath, read, write}`）：PBR 6 槽（albedo/metallic/roughness/ao/normal/emissive）、Phong 2 槽（diffuse/specularMask；Phong 构造默认装 `Texture/defaultMaskSpecular.png`，capture 按 `defaultPath` 跳过）；新增 `applyTextureFields`/`captureTextureFields` 与 `MaterialTextureStats{appliedRefs,missingTextures}`，`applyFields` 跳过 `texture.` 键。
+- `SceneAsset` 材质段把贴图引用写成 `texture.<slot>=asset:<handle>`（不拼 `param.`），读取保留前缀进 `PropertyBag`；`asset:` 文本按 String 对称往返，`textEqual`/`fileEqual` 不变。
+- `SceneAssetWorldBuilder`：`createMaterial` 在 `applyFields` 后解析贴图——`asset:` 句柄经 `AssetRegistry`（仅 `AssetKind::Texture`）取 path，否则当仓库相对路径；先 `std::filesystem::exists` 再 `Texture::createTexture(path, 0)`（按 path 缓存复用），缺失计 `missingTextures` 不崩、槽保持默认。`SceneAssetBuildStats` 增 `textureSlots/textureRefs/missingTextures` 并在 `operator==` 比较；`SceneAssetBuildContext` 增可选 `AssetRegistry* assets`。
+- `--verify-scene-asset-build` 加 3 条贴图引用（PBR albedo→`Texture/window.png`、PBR normal→缺失文件、Phong specularMask→同一 window 句柄），断言 albedo/specularMask 指针非空且路径一致、normal 槽空、两材质共享同一 `Texture`（缓存复用）、`missingTextures=1`；输出 `textureSlots=8, textureRefs=2, missingTextures=1, textureRoundTrip=yes`，失败打印 `textureDetail` 并 `passed=no`。
+- 验证：`--verify-scene-asset-build` `passed=yes`（objects=5, materials=2）；`--verify-scene-asset-roundtrip` `passed=yes`；`tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式，8 条 solar 基线未动）。
+- 未做（后续）：P2-3 生产几何 resolver、P2-4 WorldSceneBuilder、P2-5 两阶段引用解析、P2-6 资产清单对齐；`Texture` unit 仍取首次创建、renderer 路径未改。

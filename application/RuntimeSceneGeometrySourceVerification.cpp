@@ -9,6 +9,7 @@
 
 #include "../camera/perspectivecamera.h"
 #include "../engine/ActorAdapters.h"
+#include "../engine/AssetRegistry.h"
 #include "../engine/Level.h"
 #include "../engine/World.h"
 #include "../engine/serialization/GeometrySource.h"
@@ -17,6 +18,7 @@
 #include "../engine/serialization/SceneAsset.h"
 #include "../engine/serialization/SceneAssetWorldBuilder.h"
 #include "../framework/geometry.h"
+#include "../framework/texture.h"
 #include "../light/pointLight.h"
 #include "../materials/MaterialTypes.h"
 #include "../materials/pbrMaterial/PBRMaterial.h"
@@ -422,6 +424,11 @@ namespace
 	// camera, all restored with their transforms and light/camera parameters.
 	void reportSceneAssetBuild(GLframework::AppRuntimeContext& context)
 	{
+		using GLengine::AssetDescriptor;
+		using GLengine::AssetHandle;
+		using GLengine::AssetKind;
+		using GLengine::AssetRegistry;
+		using GLengine::makeAssetHandle;
 		using GLengine::Serialization::SceneAsset;
 		using GLengine::Serialization::SceneAssetBuildContext;
 		using GLengine::Serialization::SceneAssetBuildStats;
@@ -447,6 +454,29 @@ namespace
 		SceneSettings settings;
 		settings.writeTo(asset.settings);
 
+		// P2-2: texture references. One handle resolves to a real repository
+		// texture, one to a file that does not exist (must downgrade, not crash).
+		AssetRegistry assetRegistry;
+		const AssetHandle windowTexture = makeAssetHandle(
+			AssetKind::Texture, "verify", { "window" });
+		const AssetHandle missingTexture = makeAssetHandle(
+			AssetKind::Texture, "verify", { "missing" });
+		AssetDescriptor windowDescriptor;
+		windowDescriptor.handle = windowTexture;
+		windowDescriptor.kind = AssetKind::Texture;
+		windowDescriptor.source = "verify";
+		windowDescriptor.name = "window";
+		windowDescriptor.path = "Texture/window.png";
+		AssetDescriptor missingDescriptor;
+		missingDescriptor.handle = missingTexture;
+		missingDescriptor.kind = AssetKind::Texture;
+		missingDescriptor.source = "verify";
+		missingDescriptor.name = "missing";
+		missingDescriptor.path = "Texture/missing_texture.png";
+		const bool textureRegistryOk = assetRegistry.registerAsset(windowDescriptor)
+			&& assetRegistry.registerAsset(missingDescriptor)
+			&& assetRegistry.countByKind(AssetKind::Texture) == 2;
+
 		SceneAssetGeometry sphere;
 		sphere.id = 1;
 		sphere.source = GLengine::Serialization::GeometrySource::sphere(0.75f, 16, 24);
@@ -460,6 +490,8 @@ namespace
 		material.parameters.setFloat("metallic", 0.1f);
 		material.parameters.setFloat("roughness", 0.35f);
 		material.parameters.setBool("useIbl", false);
+		material.parameters.setString("texture.albedo", windowTexture.value);
+		material.parameters.setString("texture.normal", missingTexture.value);
 		asset.materials.push_back(material);
 
 		// P2-1 dispatch target: a Phong material with two non-default bound fields
@@ -470,6 +502,7 @@ namespace
 		phongMaterialAsset.name = "Hull";
 		phongMaterialAsset.parameters.setFloat("shininess", 42.0f);
 		phongMaterialAsset.parameters.setFloat("opacity", 0.75f);
+		phongMaterialAsset.parameters.setString("texture.specularMask", windowTexture.value);
 		asset.materials.push_back(phongMaterialAsset);
 
 		// P2-1 downgrade target: no bound schema; the class must be counted and its
@@ -577,6 +610,7 @@ namespace
 			{
 				SceneAssetBuildContext buildContext;
 				buildContext.renderer = context.renderResources.renderer().get();
+				buildContext.assets = &assetRegistry;
 				buildOk = SceneAssetWorldBuilder::build(reloaded, *world, buildContext, &stats, &error);
 			}
 		}
@@ -591,6 +625,9 @@ namespace
 		expected.materialsCreated = 2;
 		expected.unsupportedMaterials = 1;
 		expected.materialErrors = 0;
+		expected.textureSlots = 8;
+		expected.textureRefs = 2;
+		expected.missingTextures = 1;
 		expected.lightsCreated = 1;
 		expected.camerasCreated = 1;
 		const bool statsOk = buildOk && stats == expected;
@@ -769,6 +806,72 @@ namespace
 			&& builtMaterialTypes.size() == 2u
 			&& unboundParamsPreserved;
 
+		// P2-2: the two bound classes expose eight texture slots (six PBR, two
+		// Phong). The document fills three of them: PBR albedo (real asset handle),
+		// PBR normal (handle to a missing file, downgraded) and Phong specularMask
+		// (real handle). Texture::createTexture caches by path, so the shared window
+		// texture must be the very same object in both materials.
+		std::string textureDetail;
+		bool textureRoundTripOk = false;
+		if (rootMaterial != nullptr && hullMaterial != nullptr)
+		{
+			const std::shared_ptr<GLframework::PBRMaterial> rootPbr =
+				dynamic_pointer_cast<GLframework::PBRMaterial>(rootMaterial);
+			std::shared_ptr<GLframework::Texture> albedoTexture;
+			std::shared_ptr<GLframework::Texture> normalTexture;
+			if (rootPbr != nullptr)
+			{
+				const auto slots = rootPbr->getTextureSlots();
+				if (slots[0].texture != nullptr)
+				{
+					albedoTexture = *slots[0].texture;
+				}
+				if (slots[4].texture != nullptr)
+				{
+					normalTexture = *slots[4].texture;
+				}
+			}
+			const GLframework::PhongMaterial* hullPhong =
+				dynamic_cast<const GLframework::PhongMaterial*>(hullMaterial.get());
+			std::shared_ptr<GLframework::Texture> specularMask;
+			if (hullPhong != nullptr)
+			{
+				const GLframework::PhongSurfaceRuntimeState surface = hullPhong->surfaceState();
+				if (surface.specularMaskTexture != nullptr)
+				{
+					specularMask = *surface.specularMaskTexture;
+				}
+			}
+			const bool albedoOk = albedoTexture != nullptr
+				&& albedoTexture->getSourcePath() == "Texture/window.png";
+			const bool missingSlotEmpty = normalTexture == nullptr;
+			const bool specularMaskOk = specularMask != nullptr
+				&& specularMask->getSourcePath() == "Texture/window.png";
+			const bool cacheReused = albedoOk && specularMaskOk && albedoTexture == specularMask;
+			textureRoundTripOk = buildOk
+				&& statsOk
+				&& textureRegistryOk
+				&& albedoOk
+				&& missingSlotEmpty
+				&& specularMaskOk
+				&& cacheReused;
+			if (!textureRoundTripOk)
+			{
+				textureDetail = "texture registry="
+					+ std::string(textureRegistryOk ? "ok" : "bad")
+					+ ", albedo=" + (albedoOk ? "ok" : "bad")
+					+ ", missingSlotEmpty=" + std::string(missingSlotEmpty ? "yes" : "no")
+					+ ", specularMask=" + (specularMaskOk ? "ok" : "bad")
+					+ ", cacheReused=" + std::string(cacheReused ? "yes" : "no")
+					+ ", refs=" + std::to_string(stats.textureRefs)
+					+ ", missing=" + std::to_string(stats.missingTextures);
+			}
+		}
+		else
+		{
+			textureDetail = "bound materials missing";
+		}
+
 		// P2-0: material type field registry round trip. Capture five non-default
 		// fields of a PBRMaterial, apply them to a fresh instance and compare the
 		// values field by field; no rendering behavior is involved.
@@ -816,6 +919,7 @@ namespace
 		const bool passed = parseOk && textEqual && fileEqual && writeOk
 			&& statsOk && hierarchyOk && transformsOk && lightFieldsOk && cameraFieldsOk
 			&& materialDispatchOk
+			&& textureRoundTripOk
 			&& materialRoundTripOk;
 
 		std::string report = "Scene asset build stats: objects="
@@ -842,6 +946,10 @@ namespace
 			+ ", materialRoundTrip=" + (materialRoundTripOk ? "yes" : "no")
 			+ ", materialClasses=" + std::to_string(builtMaterialTypes.size())
 			+ ", materialDispatchRoundTrip=" + (materialDispatchOk ? "yes" : "no")
+			+ ", textureSlots=" + std::to_string(stats.textureSlots)
+			+ ", textureRefs=" + std::to_string(stats.textureRefs)
+			+ ", missingTextures=" + std::to_string(stats.missingTextures)
+			+ ", textureRoundTrip=" + (textureRoundTripOk ? "yes" : "no")
 			+ ", materials=" + std::to_string(stats.materialsCreated)
 			+ ", unsupportedMaterials=" + std::to_string(stats.unsupportedMaterials)
 			+ ", path=" + path
@@ -853,6 +961,10 @@ namespace
 		if (!passed && !materialDispatchOk && !materialDispatchDetail.empty())
 		{
 			report += ", materialDetail=" + materialDispatchDetail;
+		}
+		if (!passed && !textureRoundTripOk && !textureDetail.empty())
+		{
+			report += ", textureDetail=" + textureDetail;
 		}
 		reportLine(report);
 		if (!passed)

@@ -1,6 +1,7 @@
 #include "engine/serialization/SceneAssetWorldBuilder.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <map>
 #include <set>
 #include <string>
@@ -8,12 +9,14 @@
 
 #include "../../camera/camera.h"
 #include "../../camera/perspectivecamera.h"
+#include "../../framework/texture.h"
 #include "../../light/directionalLight.h"
 #include "../../light/pointLight.h"
 #include "../../materials/pbrMaterial/PBRMaterial.h"
 #include "../../materials/phongMaterial.h"
 #include "../../mesh/mesh.h"
 #include "../../renderer/renderer.h"
+#include "engine/AssetRegistry.h"
 #include "engine/Actor.h"
 #include "engine/ActorAdapters.h"
 #include "engine/Level.h"
@@ -35,6 +38,9 @@ namespace
 	using GLengine::Serialization::SceneAssetLight;
 	using GLengine::Serialization::SceneAssetMaterial;
 	using GLengine::Serialization::SceneAssetObject;
+	using GLengine::Serialization::applyTextureFields;
+	using GLengine::Serialization::MaterialFieldRegistry;
+	using GLengine::Serialization::MaterialTextureStats;
 
 	bool fail(std::string* error, const std::string& message)
 	{
@@ -120,6 +126,54 @@ namespace
 		return std::make_shared<GLframework::PBRMaterial>();
 	}
 
+	// P2-2: one "texture.<slot>" reference becomes a live texture. "asset:..."
+	// handles are looked up in the optional AssetRegistry (Texture assets only);
+	// anything else is treated as a repository relative path. Texture's upload
+	// constructor does not check stbi_load, so existence is verified first and a
+	// missing file is reported instead of uploading a 0x0 image.
+	bool resolveTextureReference(
+		GLengine::AssetRegistry* assets,
+		const std::string& reference,
+		std::shared_ptr<GLframework::Texture>* texture)
+	{
+		if (texture == nullptr)
+		{
+			return false;
+		}
+		std::string path = reference;
+		if (GLengine::isAssetHandle(reference))
+		{
+			if (assets == nullptr)
+			{
+				return false;
+			}
+			const GLengine::AssetDescriptor* descriptor = assets->find(GLengine::AssetHandle{ reference });
+			if (descriptor == nullptr
+				|| descriptor->kind != GLengine::AssetKind::Texture
+				|| descriptor->path.empty())
+			{
+				return false;
+			}
+			path = descriptor->path;
+		}
+		if (path.empty())
+		{
+			return false;
+		}
+		std::error_code existsError;
+		if (!std::filesystem::exists(path, existsError))
+		{
+			return false;
+		}
+		const std::shared_ptr<GLframework::Texture> created = GLframework::Texture::createTexture(path, 0);
+		if (created == nullptr)
+		{
+			return false;
+		}
+		*texture = created;
+		return true;
+	}
+
 	// Material binding is schema driven: the document's param.* bag is applied
 	// through MaterialFieldRegistry::applyFields, so every class with a bound
 	// schema needs no bespoke code here. An unbound class never fails the build:
@@ -127,6 +181,7 @@ namespace
 	// and the object keeps a default PBR material so the reference does not dangle.
 	std::shared_ptr<GLframework::Material> createMaterial(
 		const SceneAssetMaterial* source,
+		const SceneAssetBuildContext& context,
 		SceneAssetBuildStats& stats)
 	{
 		GLframework::MaterialType type = GLframework::MaterialType::PBRMaterial;
@@ -157,6 +212,25 @@ namespace
 			// document's param.* bag is left untouched.
 			++stats.materialErrors;
 		}
+
+		// P2-2: texture refs are applied after the value fields so a slot that is
+		// part of the same document bag never affects param.* validation.
+		MaterialTextureStats textureStats;
+		const bool texturesApplied = applyTextureFields(
+			*material,
+			source->parameters,
+			[&context](const std::string& reference, std::shared_ptr<GLframework::Texture>* texture)
+			{
+				return resolveTextureReference(context.assets, reference, texture);
+			},
+			&textureStats,
+			&applyError);
+		if (!texturesApplied)
+		{
+			++stats.materialErrors;
+		}
+		stats.textureRefs += textureStats.appliedRefs;
+		stats.missingTextures += textureStats.missingTextures;
 		return material;
 	}
 
@@ -180,7 +254,7 @@ namespace
 			return nullptr;
 		}
 		const std::shared_ptr<GLframework::Material> material =
-			createMaterial(findMaterial(asset, source.material), stats);
+			createMaterial(findMaterial(asset, source.material), context, stats);
 		// Rebuild with the shader of the bound material type so a Phong mesh gets
 		// the Phong attribute layout instead of always using PBR.
 		const std::shared_ptr<GLframework::Shader> shader =
@@ -299,6 +373,9 @@ namespace GLengine
 				&& materialsCreated == other.materialsCreated
 				&& unsupportedMaterials == other.unsupportedMaterials
 				&& materialErrors == other.materialErrors
+				&& textureSlots == other.textureSlots
+				&& textureRefs == other.textureRefs
+				&& missingTextures == other.missingTextures
 				&& unsupportedClasses == other.unsupportedClasses;
 		}
 
@@ -332,13 +409,18 @@ namespace GLengine
 			// P2-1: material sections are document-wide, so unbound classes are
 			// counted here even when no object references them; the document keeps
 			// their param.* untouched and referenced meshes fall back to default PBR.
+			// P2-2: the same pass sums the texture slots the bound classes expose so
+			// the report states how many slots the build could have filled.
 			for (const SceneAssetMaterial& source : asset.materials)
 			{
 				GLframework::MaterialType type{};
 				if (!materialTypeFromClassName(source.className, &type))
 				{
 					++local.unsupportedMaterials;
+					continue;
 				}
+				local.textureSlots += static_cast<int>(
+					MaterialFieldRegistry::instance().textureFieldCount(type));
 			}
 
 			// Pass 1: every object section becomes an actor with a scene root.

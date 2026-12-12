@@ -8565,3 +8565,5 @@
 第 602 轮（2026-12-13）：保存系统 P2 拆分 + P2-0 —— 新增 `engine/serialization/MaterialFieldRegistry.{h,cpp}`（PBR 37 / Phong 24 字段，其余 19 类 unsupported，capture/apply + 严格诊断）；`--verify-scene-asset-build` 增材质字段往返（materialTypes=2/21, materialFields=5, materialRoundTrip=yes）；P2 拆成 P2-0…P2-6 写入 03；34 模式 `Result: passed`、8 条 solar 基线不变。
 
 第 603 轮（2026-12-13）：保存系统 P2-1 —— `SceneAssetWorldBuilder` 按 class 分派 PBR/Phong，param.* 统一走 `MaterialFieldRegistry::applyFields`，未绑定 class 计 `unsupportedMaterials` 且参数原样保留、非法参数计 `materialErrors`；`--verify-scene-asset-build` 扩为 5 对象/3 材质并断言 class 分派 + 字段 capture 回读（materialClasses=2, materialDispatchRoundTrip=yes）；34 模式 `Result: passed`、8 条 solar 基线不变。
+
+第 604 轮（2026-12-13）：保存系统 P2-2 —— 材质贴图槽以 `texture.<slot>=asset:<handle>` 落盘并由 `SceneAssetWorldBuilder` 经 `AssetRegistry` + `Texture` 路径缓存解析；PBR 6 槽/Phong 2 槽进 `MaterialFieldRegistry`，缺失文件计 `missingTextures` 不崩；`--verify-scene-asset-build` 出 `textureSlots=8, textureRefs=2, missingTextures=1, textureRoundTrip=yes`；34 模式 `Result: passed`、8 条 solar 基线不变。

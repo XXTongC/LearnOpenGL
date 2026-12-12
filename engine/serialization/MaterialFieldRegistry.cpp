@@ -1,9 +1,12 @@
 #include "engine/serialization/MaterialFieldRegistry.h"
 
+#include <array>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "framework/texture.h"
 #include "materials/material.h"
 #include "materials/pbrMaterial/PBRMaterial.h"
 #include "materials/phongMaterial.h"
@@ -18,6 +21,7 @@ namespace GLengine
 			using GLframework::MaterialType;
 			using GLframework::PBRMaterial;
 			using GLframework::PhongMaterial;
+			using GLframework::Texture;
 
 			// ------------------------------------------------------------------
 			// PropertyValue construction helpers
@@ -661,6 +665,108 @@ namespace GLengine
 			}
 
 			// ------------------------------------------------------------------
+			// P2-2: texture slots. Each slot is read through the material's grouped
+			// runtime state (PBR getTextureSlots / Phong surfaceState) and written
+			// through the class setter, exactly like the value fields above.
+			// ------------------------------------------------------------------
+			MaterialTextureField makePbrTextureField(
+				const char* slot,
+				std::size_t index,
+				const char* defaultPath,
+				void (PBRMaterial::*setter)(std::shared_ptr<Texture>))
+			{
+				MaterialTextureField field;
+				field.slot = slot;
+				field.defaultPath = defaultPath;
+				field.read = [index](const Material& material) -> const std::shared_ptr<Texture>&
+				{
+					static const std::shared_ptr<Texture> empty;
+					const PBRMaterial* pbr = dynamic_cast<const PBRMaterial*>(&material);
+					if (pbr == nullptr)
+					{
+						return empty;
+					}
+					const std::array<GLframework::PBRConstTextureSlot, 6> slots = pbr->getTextureSlots();
+					return *slots[index].texture;
+				};
+				field.write = [setter](Material& material, std::shared_ptr<Texture> texture)
+				{
+					PBRMaterial* pbr = dynamic_cast<PBRMaterial*>(&material);
+					if (pbr != nullptr)
+					{
+						(pbr->*setter)(std::move(texture));
+					}
+				};
+				return field;
+			}
+
+			MaterialTextureField makePhongTextureField(
+				const char* slot,
+				const char* defaultPath,
+				std::function<const std::shared_ptr<Texture>&(const PhongMaterial&)> read,
+				void (PhongMaterial::*setter)(std::shared_ptr<Texture>))
+			{
+				MaterialTextureField field;
+				field.slot = slot;
+				field.defaultPath = defaultPath;
+				field.read = [read](const Material& material) -> const std::shared_ptr<Texture>&
+				{
+					static const std::shared_ptr<Texture> empty;
+					const PhongMaterial* phong = dynamic_cast<const PhongMaterial*>(&material);
+					if (phong == nullptr)
+					{
+						return empty;
+					}
+					return read(*phong);
+				};
+				field.write = [setter](Material& material, std::shared_ptr<Texture> texture)
+				{
+					PhongMaterial* phong = dynamic_cast<PhongMaterial*>(&material);
+					if (phong != nullptr)
+					{
+						(phong->*setter)(std::move(texture));
+					}
+				};
+				return field;
+			}
+
+			std::vector<MaterialTextureField> pbrTextureFields()
+			{
+				std::vector<MaterialTextureField> fields;
+				fields.reserve(6);
+				fields.push_back(makePbrTextureField("albedo", 0, "", &PBRMaterial::setAlbedoMap));
+				fields.push_back(makePbrTextureField("metallic", 1, "", &PBRMaterial::setMetallicMap));
+				fields.push_back(makePbrTextureField("roughness", 2, "", &PBRMaterial::setRoughnessMap));
+				fields.push_back(makePbrTextureField("ao", 3, "", &PBRMaterial::setAoMap));
+				fields.push_back(makePbrTextureField("normal", 4, "", &PBRMaterial::setNormalMap));
+				fields.push_back(makePbrTextureField("emissive", 5, "", &PBRMaterial::setEmissiveMap));
+				return fields;
+			}
+
+			std::vector<MaterialTextureField> phongTextureFields()
+			{
+				std::vector<MaterialTextureField> fields;
+				fields.reserve(2);
+				fields.push_back(makePhongTextureField(
+					"diffuse",
+					"",
+					[](const PhongMaterial& phong) -> const std::shared_ptr<Texture>&
+					{
+						return *phong.surfaceState().diffuseTexture;
+					},
+					&PhongMaterial::setDiffuseTexture));
+				fields.push_back(makePhongTextureField(
+					"specularMask",
+					"Texture/defaultMaskSpecular.png",
+					[](const PhongMaterial& phong) -> const std::shared_ptr<Texture>&
+					{
+						return *phong.surfaceState().specularMaskTexture;
+					},
+					&PhongMaterial::setSpecularMaskTexture));
+				return fields;
+			}
+
+			// ------------------------------------------------------------------
 			// PhongMaterial value fields
 			// ------------------------------------------------------------------
 			std::vector<MaterialField> phongMaterialFields()
@@ -727,7 +833,10 @@ namespace GLengine
 		{
 			const std::vector<MaterialField> baseFields = baseMaterialFields();
 
-			const auto addSupported = [this, &baseFields](MaterialType type, std::vector<MaterialField> typeFields)
+			const auto addSupported = [this, &baseFields](
+				MaterialType type,
+				std::vector<MaterialField> typeFields,
+				std::vector<MaterialTextureField> typeTextureFields)
 			{
 				MaterialTypeSchema schema;
 				schema.type = type;
@@ -735,6 +844,7 @@ namespace GLengine
 				schema.supported = true;
 				schema.fields = baseFields;
 				schema.fields.insert(schema.fields.end(), typeFields.begin(), typeFields.end());
+				schema.textureFields = std::move(typeTextureFields);
 				mSchemas.push_back(std::move(schema));
 			};
 
@@ -748,8 +858,8 @@ namespace GLengine
 			};
 
 			mSchemas.reserve(21);
-			addSupported(MaterialType::PhongMaterial, phongMaterialFields());
-			addSupported(MaterialType::PBRMaterial, pbrMaterialFields());
+			addSupported(MaterialType::PhongMaterial, phongMaterialFields(), phongTextureFields());
+			addSupported(MaterialType::PBRMaterial, pbrMaterialFields(), pbrTextureFields());
 			addUnsupported(MaterialType::WhiteMaterial);
 			addUnsupported(MaterialType::DepthMaterial);
 			addUnsupported(MaterialType::OpacityMaskMaterial);
@@ -825,6 +935,12 @@ namespace GLengine
 			return schema != nullptr ? schema->fields.size() : 0;
 		}
 
+		std::size_t MaterialFieldRegistry::textureFieldCount(MaterialType type) const
+		{
+			const MaterialTypeSchema* schema = find(type);
+			return schema != nullptr ? schema->textureFields.size() : 0;
+		}
+
 		const char* MaterialFieldRegistry::typeName(MaterialType type)
 		{
 			return materialTypeName(type);
@@ -851,6 +967,13 @@ namespace GLengine
 
 			for (const auto& entry : fields.entries())
 			{
+				// "texture.<slot>" entries belong to the texture category and are
+				// applied by applyTextureFields(), not by the value-kind strictness.
+				if (entry.first.compare(0, std::string("texture.").size(), "texture.") == 0)
+				{
+					continue;
+				}
+
 				const MaterialField* field = nullptr;
 				for (const MaterialField& candidate : schema->fields)
 				{
@@ -920,7 +1043,150 @@ namespace GLengine
 				case MaterialFieldKind::String:
 					fields.setString(field.name, value.s);
 					break;
+				case MaterialFieldKind::AssetRef:
+					fields.setString(field.name, value.s);
+					break;
 				}
+			}
+
+			return true;
+		}
+
+		// ------------------------------------------------------------------
+		// P2-2: texture slot references ("texture.<slot>")
+		// ------------------------------------------------------------------
+		namespace
+		{
+			const MaterialTextureField* findTextureField(
+				const MaterialTypeSchema* schema,
+				const std::string& slot)
+			{
+				if (schema == nullptr)
+				{
+					return nullptr;
+				}
+				for (const MaterialTextureField& field : schema->textureFields)
+				{
+					if (field.slot == slot)
+					{
+						return &field;
+					}
+				}
+				return nullptr;
+			}
+		}
+
+		bool applyTextureFields(
+			Material& material,
+			const PropertyBag& fields,
+			const MaterialTextureResolver& resolver,
+			MaterialTextureStats* stats,
+			std::string* error)
+		{
+			if (error != nullptr)
+			{
+				error->clear();
+			}
+
+			const MaterialFieldRegistry& registry = MaterialFieldRegistry::instance();
+			const MaterialTypeSchema* schema = registry.find(material.getMaterialType());
+			if (schema == nullptr || !schema->supported)
+			{
+				if (error != nullptr)
+				{
+					*error = std::string("material type '") + MaterialFieldRegistry::typeName(material.getMaterialType())
+						+ "' has no registered texture slots";
+				}
+				return false;
+			}
+
+			static const std::string texturePrefix = "texture.";
+			for (const auto& entry : fields.entries())
+			{
+				if (entry.first.compare(0, texturePrefix.size(), texturePrefix) != 0)
+				{
+					continue;
+				}
+				const std::string slot = entry.first.substr(texturePrefix.size());
+				const MaterialTextureField* field = findTextureField(schema, slot);
+				if (field == nullptr)
+				{
+					if (error != nullptr)
+					{
+						*error = "unknown texture slot '" + slot + "' for material type '" + schema->className + "'";
+					}
+					return false;
+				}
+				if (entry.second.kind != PropertyKind::String && entry.second.kind != PropertyKind::AssetRef)
+				{
+					if (error != nullptr)
+					{
+						*error = "texture slot '" + slot + "' expects an asset reference string";
+					}
+					return false;
+				}
+				if (!resolver)
+				{
+					if (error != nullptr)
+					{
+						*error = "no texture resolver registered for slot '" + slot + "'";
+					}
+					return false;
+				}
+
+				std::shared_ptr<Texture> texture;
+				if (!resolver(entry.second.s, &texture) || texture == nullptr)
+				{
+					// Missing file / unknown handle: downgrade instead of failing the
+					// whole material; the slot keeps its class default.
+					if (stats != nullptr)
+					{
+						++stats->missingTextures;
+					}
+					continue;
+				}
+
+				field->write(material, std::move(texture));
+				if (stats != nullptr)
+				{
+					++stats->appliedRefs;
+				}
+			}
+
+			return true;
+		}
+
+		bool captureTextureFields(
+			const Material& material,
+			PropertyBag& fields,
+			const std::function<std::string(const std::shared_ptr<Texture>&)>& toReference)
+		{
+			const MaterialFieldRegistry& registry = MaterialFieldRegistry::instance();
+			const MaterialTypeSchema* schema = registry.find(material.getMaterialType());
+			if (schema == nullptr || !schema->supported)
+			{
+				return false;
+			}
+
+			static const std::string texturePrefix = "texture.";
+			for (const MaterialTextureField& field : schema->textureFields)
+			{
+				const std::shared_ptr<Texture>& texture = field.read(material);
+				if (texture == nullptr)
+				{
+					continue;
+				}
+				const std::string& sourcePath = texture->getSourcePath();
+				if (sourcePath.empty() || sourcePath == field.defaultPath)
+				{
+					continue;
+				}
+				const std::string reference = toReference != nullptr ? toReference(texture) : std::string();
+				if (reference.empty())
+				{
+					continue;
+				}
+				fields.setString(texturePrefix + field.slot, reference);
 			}
 
 			return true;

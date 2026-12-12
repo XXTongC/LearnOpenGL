@@ -16,6 +16,7 @@ namespace GLframework
 
 namespace GLengine
 {
+	class AssetRegistry;
 	class World;
 
 	namespace Serialization
@@ -23,10 +24,12 @@ namespace GLengine
 		// Everything the builder cannot derive from the document itself. The
 		// renderer is needed for the GL resources a mesh owns (shader/geometry);
 		// lights and cameras are owned by their actors, so nothing else has to be
-		// tracked here.
+		// tracked here. `assets` (P2-2) resolves "asset:..." texture references; a
+		// null registry downgrades those refs to plain paths.
 		struct SceneAssetBuildContext
 		{
 			GLframework::Renderer* renderer{ nullptr };
+			GLengine::AssetRegistry* assets{ nullptr };
 		};
 
 		// Per-run counters. Every "skipped" number is an explicit downgrade: the
@@ -53,6 +56,13 @@ namespace GLengine
 			int materialsCreated{ 0 };
 			int unsupportedMaterials{ 0 };
 			int materialErrors{ 0 };
+			// P2-2: texture slots of the bound document material classes, resolved
+			// "texture.<slot>" references (Texture::createTexture caches by path, so
+			// a file shared by several materials is uploaded once) and references
+			// whose asset handle/file is missing (downgraded, never fatal).
+			int textureSlots{ 0 };
+			int textureRefs{ 0 };
+			int missingTextures{ 0 };
 			std::vector<std::string> unsupportedClasses;
 
 			bool operator==(const SceneAssetBuildStats& other) const;
