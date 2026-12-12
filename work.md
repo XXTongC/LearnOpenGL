@@ -11682,3 +11682,11 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - 修复：`renderer/MaterialBinder.cpp` 的 `bindTexture` 空贴图直接跳过绑定；清理调查期临时 fprintf 标记；未加 try/catch、未改基线。
 - 验证：崩溃组合 exit=0；`--scene=... --use-world-scene-builder` 启动 8s 存活；`--verify-world-scene-builder` exit=0 passed=yes；`--verify-scene-asset-build`/`--verify-scene-asset-roundtrip`/`--verify-scene-document` passed=yes；34 模式 `Result: passed`、8 条 solar 基线未动。
 - 登记：`05-issues.md` ISS-S22、`06-verification.md` §2.14。
+
+### 2026-12-13 P3-1 EditorDocument（保存系统）
+
+- 新增 `tools/editor/EditorDocument.{h,cpp}`：包装 `SceneDocument`，管理 path/recent/autosave；dirty 由撤销日志深度与保存点深度比较得出。
+- `EditTransactionLog` 增 `getDepth/canUndo/canRedo/undoLatest/redoLatest` 与 redo 栈；旧 `popLatestRecord` 语义保留（转调 undoLatest）。
+- `--verify-editor-document` 覆盖新建/改脏/保存清/撤销回保存点/撤销越界/重做回保存点/重做越界/autosave 标记清除/重开内容相等/最近列表去重，输出 `passed=yes`。
+- 接线：`RuntimeVerificationConfig.scene.enableEditorDocument`、模式表与 apply、`RuntimeSceneGeometrySourceVerification::reportPreparedScene` 分发；`text2.vcxproj`/`.filters` 登记新文件。
+- 回归：scene 五验证全 `passed=yes`，34 模式 `Result: passed`，基线未动。

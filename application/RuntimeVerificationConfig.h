@@ -39,6 +39,9 @@ namespace GL_RUNTIME
 		// P3-0: SceneDocument owns one SceneAsset plus its dirty flag and path;
 		// it must stay decoupled from the engine World (no actor building).
 		bool enableSceneDocument{ false };
+		// P3-1: EditorDocument wraps SceneDocument with the recent path list,
+		// autosave marker and undo-log driven dirty tracking.
+		bool enableEditorDocument{ false };
 		// P2-4: build a SceneAsset into a World and map that World to a render
 		// Scene through WorldSceneBuilder; the mesh/light/camera counts must match
 		// the document declaration.

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -70,6 +71,7 @@ namespace GL_EDITOR
 			record.field = std::move(field);
 			record.beforeValue = beforeValue;
 			record.afterValue = afterValue;
+			mRedoRecords.clear();
 			mRecords.push_back(std::move(record));
 			mDirty = true;
 		}
@@ -90,6 +92,7 @@ namespace GL_EDITOR
 			record.targetObjectId = targetObjectId;
 			record.targetAddress = targetAddress;
 			record.field = std::move(field);
+			mRedoRecords.clear();
 			mRecords.push_back(std::move(record));
 			mDirty = true;
 		}
@@ -104,16 +107,62 @@ namespace GL_EDITOR
 			return mRecords.empty() ? nullptr : &mRecords.back();
 		}
 
-		EditTransactionRecord popLatestRecord()
+		std::size_t getDepth() const
+		{
+			return mRecords.size();
+		}
+
+		std::size_t getRedoDepth() const
+		{
+			return mRedoRecords.size();
+		}
+
+		bool canUndo() const
+		{
+			return !mRecords.empty();
+		}
+
+		bool canRedo() const
+		{
+			return !mRedoRecords.empty();
+		}
+
+		// P3-1: undo/redo stacks let the editor document compare the current
+		// depth with the depth captured at its last save point. Undoing back to
+		// that depth restores the clean state without discarding the redo stack.
+		EditTransactionRecord undoLatest()
 		{
 			EditTransactionRecord record{};
-			if (!mRecords.empty())
+			if (mRecords.empty())
 			{
-				record = mRecords.back();
-				mRecords.pop_back();
+				return record;
 			}
+
+			record = mRecords.back();
+			mRecords.pop_back();
+			mRedoRecords.push_back(record);
 			mDirty = !mRecords.empty();
 			return record;
+		}
+
+		EditTransactionRecord redoLatest()
+		{
+			EditTransactionRecord record{};
+			if (mRedoRecords.empty())
+			{
+				return record;
+			}
+
+			record = mRedoRecords.back();
+			mRedoRecords.pop_back();
+			mRecords.push_back(record);
+			mDirty = true;
+			return record;
+		}
+
+		EditTransactionRecord popLatestRecord()
+		{
+			return undoLatest();
 		}
 
 		void markDirty()
@@ -129,6 +178,7 @@ namespace GL_EDITOR
 		void clear()
 		{
 			mRecords.clear();
+			mRedoRecords.clear();
 			mDirty = false;
 		}
 
@@ -139,6 +189,7 @@ namespace GL_EDITOR
 
 	private:
 		std::vector<EditTransactionRecord> mRecords{};
+		std::vector<EditTransactionRecord> mRedoRecords{};
 		std::uint64_t mNextSequence{ 1 };
 		bool mDirty{ false };
 	};

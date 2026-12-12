@@ -30,6 +30,7 @@
 #include "../materials/phongMaterial.h"
 #include "../mesh/mesh.h"
 #include "../renderer/Renderer.h"
+#include "../tools/editor/EditorDocument.h"
 #include "../tools/Logger/LogManager.h"
 #include "../tools/sceneSetup/WorldSceneBuilder.h"
 #include "AppRuntimeContext.h"
@@ -1606,6 +1607,133 @@ namespace
 			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
 		}
 	}
+
+	// P3-1 acceptance: EditorDocument wraps SceneDocument, keeps the recent path
+	// list and the autosave marker, and derives its dirty flag from the undo log
+	// depth around the last save point. Undoing back to that point is clean
+	// again, redo past it is dirty, and a save moves the clean point forward.
+	void reportEditorDocument()
+	{
+		using GL_EDITOR::EditTransactionLog;
+		using GL_EDITOR::EditorDocument;
+
+		const std::string probePath = "out/editor_document_probe.scene";
+		std::string error;
+		EditTransactionLog transactions{};
+		EditorDocument document(&transactions);
+
+		const bool newOk = document.newDocument("Editor Document Probe", &error)
+			&& !document.isDirty()
+			&& !document.hasPath()
+			&& transactions.getDepth() == 0u
+			&& document.sceneAsset().name == "Editor Document Probe";
+
+		bool dirtyAfterEditOk = false;
+		if (newOk)
+		{
+			document.sceneAsset().name = "Editor Document Probe Edited";
+			document.markDirty();
+			transactions.recordVec3(
+				"Probe Actor", "Actor", 1u, 0u, nullptr, "position",
+				glm::vec3{ 0.0f }, glm::vec3{ 1.0f, 0.0f, 0.0f });
+			transactions.recordVec3(
+				"Probe Actor", "Actor", 1u, 0u, nullptr, "rotation",
+				glm::vec3{ 0.0f }, glm::vec3{ 0.0f, 45.0f, 0.0f });
+			dirtyAfterEditOk = document.isDirty() && transactions.getDepth() == 2u;
+		}
+
+		const bool savedOk = dirtyAfterEditOk
+			&& document.save(probePath, &error)
+			&& !document.isDirty()
+			&& document.path() == probePath
+			&& document.savedDepth() == 2u
+			&& document.recentPaths().size() == 1u
+			&& document.recentPaths().front() == probePath
+			&& std::filesystem::is_regular_file(probePath);
+
+		bool undoBackOk = false;
+		bool undoPastOk = false;
+		bool redoBackOk = false;
+		bool dirtyAfterRedoEditOk = false;
+		if (savedOk)
+		{
+			transactions.recordVec3(
+				"Probe Actor", "Actor", 1u, 0u, nullptr, "scale",
+				glm::vec3{ 1.0f }, glm::vec3{ 2.0f, 2.0f, 2.0f });
+			undoBackOk = document.isDirty()
+				&& document.undo()
+				&& !document.isDirty()
+				&& transactions.getDepth() == 2u;
+
+			undoPastOk = undoBackOk
+				&& document.undo()
+				&& document.isDirty()
+				&& transactions.getDepth() == 1u;
+
+			redoBackOk = undoPastOk
+				&& document.redo()
+				&& !document.isDirty()
+				&& transactions.getDepth() == 2u;
+
+			dirtyAfterRedoEditOk = redoBackOk
+				&& document.redo()
+				&& document.isDirty()
+				&& transactions.getDepth() == 3u;
+		}
+
+		bool autosavePendingOk = false;
+		bool autosaveClearedOk = false;
+		bool recentDedupOk = false;
+		if (dirtyAfterRedoEditOk)
+		{
+			document.markAutosavePending();
+			autosavePendingOk = document.isAutosavePending();
+			autosaveClearedOk = document.save(&error)
+				&& !document.isAutosavePending()
+				&& !document.isDirty()
+				&& document.savedDepth() == 3u
+				&& document.save(&error)
+				&& document.recentPaths().size() == 1u;
+			recentDedupOk = document.recentPaths().size() == 1u
+				&& document.recentPaths().front() == probePath;
+		}
+
+		EditTransactionLog reopenedTransactions{};
+		EditorDocument reopened(&reopenedTransactions);
+		const bool reopenedOk = autosaveClearedOk
+			&& reopened.open(probePath, &error)
+			&& !reopened.isDirty()
+			&& reopened.sceneAsset() == document.sceneAsset()
+			&& reopened.recentPaths().size() == 1u;
+
+		const bool passed = newOk && dirtyAfterEditOk && savedOk
+			&& undoBackOk && undoPastOk && redoBackOk && dirtyAfterRedoEditOk
+			&& autosavePendingOk && autosaveClearedOk && recentDedupOk && reopenedOk;
+
+		std::string report = "Editor document stats: newClean=" + std::string(newOk ? "yes" : "no")
+			+ ", dirtyAfterEdit=" + (dirtyAfterEditOk ? "yes" : "no")
+			+ ", savedClean=" + (savedOk ? "yes" : "no")
+			+ ", undoBackToSaved=" + (undoBackOk ? "yes" : "no")
+			+ ", undoPastSaved=" + (undoPastOk ? "yes" : "no")
+			+ ", redoBackToSaved=" + (redoBackOk ? "yes" : "no")
+			+ ", dirtyAfterRedoEdit=" + (dirtyAfterRedoEditOk ? "yes" : "no")
+			+ ", autosavePending=" + (autosavePendingOk ? "yes" : "no")
+			+ ", autosaveClearedBySave=" + (autosaveClearedOk ? "yes" : "no")
+			+ ", recentOk=" + (recentDedupOk ? "yes" : "no")
+			+ ", reopened=" + (reopenedOk ? "yes" : "no")
+			+ ", savedDepth=" + std::to_string(document.savedDepth())
+			+ ", path=" + probePath
+			+ ", passed=" + (passed ? "yes" : "no");
+		if (!passed && !error.empty())
+		{
+			report += ", error=" + error;
+		}
+		reportLine(report);
+		if (!passed)
+		{
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+		}
+	}
 }
 
 namespace GL_RUNTIME
@@ -1633,6 +1761,11 @@ namespace GL_RUNTIME
 		if (config.scene.enableSceneDocument)
 		{
 			reportSceneDocument();
+		}
+
+		if (config.scene.enableEditorDocument)
+		{
+			reportEditorDocument();
 		}
 
 		if (!config.scene.enableGeometrySource)

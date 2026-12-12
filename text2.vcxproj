@@ -412,6 +412,7 @@
     <ClCompile Include="tools\editor\RendererFrameStatsPanel.cpp" />
     <ClCompile Include="tools\editor\SampleEditorUiModule.cpp" />
     <ClCompile Include="tools\editor\SceneTransformSnapshot.cpp" />
+    <ClCompile Include="tools\editor\EditorDocument.cpp" />
     <ClCompile Include="tools\editor\EditorWorldActions.cpp" />
     <ClCompile Include="tools\Logger\Logger.cpp" />
     <ClCompile Include="tools\Logger\LogManager.cpp" />
@@ -1097,6 +1098,7 @@
     <ClInclude Include="tools\editor\SampleEditorUiModule.h" />
     <ClInclude Include="tools\editor\SceneTransformSnapshot.h" />
     <ClInclude Include="tools\editor\EditorWorldActions.h" />
+    <ClInclude Include="tools\editor\EditorDocument.h" />
     <ClInclude Include="tools\inspector\ActorPropertyProviderRegistry.h" />
     <ClInclude Include="tools\inspector\ActorPropertyProviders.h" />
     <ClInclude Include="tools\inspector\ActorComponentPropertyProviderRegistry.h" />
@@ -1439,5 +1441,4 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets"></ImportGroup>
 </Project>
-
 

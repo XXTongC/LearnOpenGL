@@ -8580,3 +8580,5 @@
 
 
 第 610 轮（2026-12-13）：保存系统 P2 集成崩溃修复 —— `--scene=` + `--use-world-scene-builder` 渲染 `PhongMaterial` 空 diffuse 时 `Texture::getUnit` 空指针（0xCA2DC7 符号化确认）；`renderer/MaterialBinder.cpp::bindTexture` 增空贴图保护，组合/单独/启动三入口 exit=0，scene 四验证 passed，34 模式 `Result: passed`、8 条 solar 基线未动；ISS-S22 与 06 §2.14 登记。
+
+第 611 轮（2026-12-13）：保存系统 P3-1 —— `EditorDocument`（path/dirty/recent/autosave）包 `SceneDocument` 并联动 `EditTransactionLog`：dirty = 撤销栈深度 != 保存点深度，撤销回保存点 clean、重做越界 dirty；`EditTransactionLog` 增 depth/undo/redo 栈；新增 `--verify-editor-document` 全链路断言 `passed=yes`；scene 五验证 passed、34 模式 `Result: passed`、基线未变。
