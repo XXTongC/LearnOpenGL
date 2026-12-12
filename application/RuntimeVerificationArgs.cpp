@@ -67,6 +67,7 @@ namespace
 		bool sceneEditorDocument{ false };
 		bool sceneEditorFileMenu{ false };
 		bool sceneEditorAutosave{ false };
+		bool sceneDocumentReload{ false };
 	};
 
 	constexpr unsigned int kDeferredPbrOptions =
@@ -118,6 +119,7 @@ namespace
 		{ "--verify-editor-document", "out/editor_document_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, false, true },
 { "--verify-editor-file-menu", "out/editor_file_menu_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, false, false, true },
 		{ "--verify-editor-autosave", "out/editor_autosave_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, false, false, false, true },
+		{ "--verify-scene-document-reload", "out/scene_document_reload_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, false, false, false, false, true },
 		{ "--verify-solar-system", "out/solar_system_verification.ppm", OptionSolarSystemScene },
 		{ "--verify-solar-system-earth", "out/solar_system_earth_verification.ppm", OptionSolarSystemScene | OptionSolarSystemEarthFocus },
 		{ "--verify-solar-system-jupiter", "out/solar_system_jupiter_verification.ppm", OptionSolarSystemScene | OptionSolarSystemJupiterFocus },
@@ -262,6 +264,7 @@ namespace
 		scene.enableEditorDocument |= mode.sceneEditorDocument;
 scene.enableEditorFileMenu |= mode.sceneEditorFileMenu;
 scene.enableEditorAutosave |= mode.sceneEditorAutosave;
+		scene.enableSceneDocumentReload |= mode.sceneDocumentReload;
 	}
 
 	bool applyRequestedRuntimeVerificationModes(

@@ -12,6 +12,7 @@
 #include "AppRuntimeContext.h"
 #include "RuntimeScenePrepareConfig.h"
 #include "RuntimeProjectPathsSetup.h"
+#include "RuntimeSceneDocumentReload.h"
 
 namespace
 {
@@ -102,5 +103,22 @@ namespace GL_RUNTIME
 			+ ", objects=" + std::to_string(sceneStats.sceneObjects)
 			+ ", roots=" + std::to_string(sceneStats.rootObjects)
 			+ ", attached=" + std::to_string(sceneStats.attachedObjects));
+
+		// P3-4: the rebuilt scene is placed with the document's recorded camera
+		// pose, or the default overview pose when the document has no camera
+		// section. Only this opt-in path touches the camera rig, so the default
+		// setup pipeline and the 34 verification modes keep their camera.
+		GLengine::Serialization::SceneAsset document{};
+		std::string documentError;
+		if (GLengine::Serialization::SceneAsset::read(resolvedScenePath, document, &documentError))
+		{
+			GL_RUNTIME::applyDocumentCamera(document, context);
+		}
+		else
+		{
+			LogError(
+				"Scene asset camera sync failed, path=" + resolvedScenePath
+				+ ", error=" + (documentError.empty() ? std::string("unknown") : documentError));
+		}
 	}
 }

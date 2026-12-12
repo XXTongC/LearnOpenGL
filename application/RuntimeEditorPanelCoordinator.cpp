@@ -3,12 +3,14 @@
 #include "AppRuntimeContext.h"
 #include "RuntimeEditorLifecycleState.h"
 #include "RuntimeEditorRenderResourceAdapter.h"
+#include "RuntimeSceneDocumentReload.h"
 #include "../engine/AssetSubsystem.h"
 #include "../tools/editor/DebugControllerContext.h"
 #include "../tools/editor/DebugControllerPanel.h"
 #include "../tools/editor/EditorPanelContext.h"
 #include "../tools/editor/EditorPanelFacades.h"
 #include "../tools/editor/EditorFileMenu.h"
+#include "../tools/Logger/LogManager.h"
 
 namespace GL_RUNTIME
 {
@@ -82,7 +84,20 @@ namespace GL_RUNTIME
 		GL_EDITOR::drawEditorFileMenu(
 			editorState.editorDocument(),
 			editorState.editorRecentFiles(),
-			&editorState.editorAutosave()
+			&editorState.editorAutosave(),
+			[&context](GL_EDITOR::EditorDocument& document)
+			{
+				GL_RUNTIME::captureCameraIntoDocument(context, document.sceneAsset());
+			},
+			[&context](GL_EDITOR::EditorDocument& document)
+			{
+				const GL_RUNTIME::SceneDocumentReloadStats reload =
+					GL_RUNTIME::reloadSceneFromDocument(context, document.sceneAsset(), true);
+				if (!reload.ok)
+				{
+					LogError("Editor scene reload failed: " + reload.error);
+				}
+			}
 		);
 		GL_EDITOR::drawDebugControllerPanel(makeDebugControllerContext(context, editorState, orbitAngle));
 		const auto editorContext = makeEditorPanelContext(

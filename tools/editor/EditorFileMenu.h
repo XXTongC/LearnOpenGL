@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -80,9 +81,15 @@ namespace GL_EDITOR
 	// Draws the main menu bar File menu; must be called inside an ImGui frame.
 	// The optional autosave keeps crash protection alive while the menu is
 	// active: it ticks each frame and offers recovery of a leftover autosave.
+	// beforeSave runs right before a document is written (P3-4: sync the runtime
+	// camera into the document so the saved camera section matches the running
+	// view); afterOpen runs after New/Open/recovery replaced the document (P3-4:
+	// rebuild the render scene and apply the document camera).
 	void drawEditorFileMenu(
 		EditorDocument& document,
 		EditorRecentFiles& recents,
-		EditorAutosave* autosave = nullptr
+		EditorAutosave* autosave = nullptr,
+		const std::function<void(EditorDocument&)>& beforeSave = {},
+		const std::function<void(EditorDocument&)>& afterOpen = {}
 	);
 }

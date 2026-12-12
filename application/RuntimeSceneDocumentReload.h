@@ -1,0 +1,51 @@
+#pragma once
+
+#include <string>
+
+#include "../engine/serialization/SceneAsset.h"
+
+namespace GLframework
+{
+	struct AppRuntimeContext;
+}
+
+namespace GL_RUNTIME
+{
+	// 保存/加载后场景重建与相机复位的统计结果（P3-4 / AC-3）。
+	struct SceneDocumentReloadStats
+	{
+		bool ok{ false };
+		bool renderSceneRebuilt{ false };
+		bool cameraApplied{ false };
+		std::string error{};
+		int documentObjects{ 0 };
+		int documentLights{ 0 };
+		int documentCameras{ 0 };
+		int documentMeshes{ 0 };
+		int actors{ 0 };
+		int worldMeshes{ 0 };
+		int worldLights{ 0 };
+		int worldCameras{ 0 };
+		int sceneObjects{ 0 };
+		int sceneRoots{ 0 };
+	};
+
+	// 把运行时相机同步进文档的 camera 段；无相机时补一条默认相机记录。
+	bool captureCameraIntoDocument(
+		GLframework::AppRuntimeContext& context,
+		GLengine::Serialization::SceneAsset& asset
+	);
+
+	// 把文档里的相机姿态应用到运行时相机；文档没有相机时复位到默认 overview 姿态。
+	bool applyDocumentCamera(
+		const GLengine::Serialization::SceneAsset& asset,
+		GLframework::AppRuntimeContext& context
+	);
+
+	// 用文档重建引擎 World；replaceRenderScene 为真时再用 WorldSceneBuilder 重建渲染 Scene。
+	SceneDocumentReloadStats reloadSceneFromDocument(
+		GLframework::AppRuntimeContext& context,
+		const GLengine::Serialization::SceneAsset& asset,
+		bool replaceRenderScene
+	);
+}

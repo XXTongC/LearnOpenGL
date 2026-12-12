@@ -1,4 +1,4 @@
-#include "RuntimeSceneGeometrySourceVerification.h"
+﻿#include "RuntimeSceneGeometrySourceVerification.h"
 
 #include <algorithm>
 #include <cmath>
@@ -36,6 +36,7 @@
 #include "../tools/Logger/LogManager.h"
 #include "../tools/sceneSetup/WorldSceneBuilder.h"
 #include "AppRuntimeContext.h"
+#include "RuntimeSceneDocumentReload.h"
 #include "RuntimeVerificationOutcome.h"
 
 namespace
@@ -2086,6 +2087,249 @@ namespace
 			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
 		}
 	}
+
+	// P3-4 / AC-3: save -> reopen -> rebuild World + render Scene -> compare the
+	// document (objects/transforms/lights/camera) with the saved state, then
+	// apply the saved camera pose and fall back to the default overview pose for
+	// documents that carry no camera section.
+	void reportSceneDocumentReload(GLframework::AppRuntimeContext& context)
+	{
+		using GLengine::Serialization::GeometrySource;
+		using GLengine::Serialization::SceneAsset;
+		using GLengine::Serialization::SceneAssetCamera;
+		using GLengine::Serialization::SceneAssetGeometry;
+		using GLengine::Serialization::SceneAssetLight;
+		using GLengine::Serialization::SceneAssetMaterial;
+		using GLengine::Serialization::SceneAssetObject;
+		using GLengine::Serialization::SceneDocument;
+		using GL_RUNTIME::SceneDocumentReloadStats;
+
+		const std::string path = "out/scene_document_reload.scene";
+		std::string error{};
+
+		SceneAsset documentA{};
+		documentA.id = "scene-document-reload";
+		documentA.name = "Scene Document Reload";
+		documentA.generator = "scene-document-reload-verification";
+		documentA.generatorVersion = "1";
+
+		SceneAssetGeometry geometryA{};
+		geometryA.id = 1;
+		geometryA.source = GeometrySource::sphere(0.75f, 16, 24);
+		documentA.geometries.push_back(geometryA);
+
+		SceneAssetMaterial materialA{};
+		materialA.id = 1;
+		materialA.className = "PBR";
+		materialA.name = "Reload Rock";
+		materialA.parameters.setFloat("roughness", 0.3f);
+		documentA.materials.push_back(materialA);
+
+		SceneAssetObject rootObject{};
+		rootObject.id = 1;
+		rootObject.className = "Mesh";
+		rootObject.name = "Reload Root";
+		rootObject.geometry = 1;
+		rootObject.material = 1;
+		documentA.objects.push_back(rootObject);
+
+		SceneAssetObject childObject{};
+		childObject.id = 2;
+		childObject.className = "Mesh";
+		childObject.name = "Reload Child";
+		childObject.parent = 1;
+		childObject.position = { 1.5f, 0.5f, -1.0f };
+		childObject.rotation = { 0.0f, 30.0f, 0.0f };
+		childObject.scale = { 0.5f, 0.5f, 0.5f };
+		childObject.geometry = 1;
+		childObject.material = 1;
+		documentA.objects.push_back(childObject);
+
+		SceneAssetLight lightA{};
+		lightA.id = 1;
+		lightA.className = "PointLight";
+		lightA.name = "Reload Light";
+		lightA.parent = 1;
+		lightA.position = { 0.0f, 1.5f, 0.0f };
+		lightA.color = { 1.0f, 0.9f, 0.8f };
+		lightA.intensity = 2.5f;
+		lightA.k0 = 1.0f;
+		lightA.k1 = 0.2f;
+		lightA.k2 = 0.05f;
+		lightA.castShadow = false;
+		documentA.lights.push_back(lightA);
+
+		SceneAssetCamera cameraA{};
+		cameraA.id = 1;
+		cameraA.name = "Reload Camera";
+		cameraA.position = { 4.0f, 3.0f, 8.0f };
+		cameraA.up = { 0.0f, 1.0f, 0.0f };
+		cameraA.right = { 1.0f, 0.0f, 0.0f };
+		cameraA.fov = 55.0f;
+		cameraA.aspect = 1.777778f;
+		cameraA.nearClip = 0.1f;
+		cameraA.farClip = 900.0f;
+		documentA.cameras.push_back(cameraA);
+
+		const bool saveAOk = documentA.write(path, &error);
+		SceneDocument openedA{};
+		const bool openAOk = saveAOk && openedA.open(path, &error);
+		const bool documentEqualOk = openAOk && openedA.asset() == documentA;
+
+		const SceneDocumentReloadStats reloadA = openAOk
+			? GL_RUNTIME::reloadSceneFromDocument(context, openedA.asset(), true)
+			: SceneDocumentReloadStats{};
+		const bool buildAOk = reloadA.ok
+			&& reloadA.worldMeshes == 2
+			&& reloadA.worldLights == 1
+			&& reloadA.worldCameras == 1;
+		const bool sceneAOk = reloadA.renderSceneRebuilt
+			&& reloadA.sceneObjects == 3
+			&& reloadA.sceneRoots == 1;
+
+		Camera* camera = context.cameraLights.camera;
+		PerspectiveCamera* perspective = dynamic_cast<PerspectiveCamera*>(camera);
+		const bool cameraFieldsOk = camera != nullptr && perspective != nullptr
+			&& nearlyEqual(camera->mPosition.x, 4.0f)
+			&& nearlyEqual(camera->mPosition.y, 3.0f)
+			&& nearlyEqual(camera->mPosition.z, 8.0f)
+			&& nearlyEqual(camera->mUp.y, 1.0f)
+			&& nearlyEqual(camera->mRight.x, 1.0f)
+			&& nearlyEqual(perspective->getFovy(), 55.0f)
+			&& nearlyEqual(perspective->mAspect, 1.777778f)
+			&& nearlyEqual(perspective->mNear, 0.1f)
+			&& nearlyEqual(perspective->mFar, 900.0f);
+
+		bool saveBOk = false;
+		bool openBOk = false;
+		bool contentEqualOk = false;
+		bool cameraRecordOk = false;
+		bool transformsOk = false;
+		bool reloadBOk = false;
+		bool defaultCameraOk = false;
+		if (cameraFieldsOk)
+		{
+			// Simulate editor edits (camera + child transform), sync the camera
+			// into the document and save, then reopen like the File menu would.
+			camera->mPosition = glm::vec3(9.0f, 4.0f, 12.0f);
+			perspective->setFovy(65.0f);
+			perspective->mAspect = 1.6f;
+			perspective->mNear = 0.05f;
+			perspective->mFar = 1500.0f;
+
+			SceneAsset edited = openedA.asset();
+			edited.name = "Scene Document Reload Edited";
+			edited.objects[1].position = { 2.5f, 1.0f, -2.0f };
+			edited.objects[1].rotation = { 0.0f, 45.0f, 0.0f };
+			edited.objects[1].scale = { 2.0f, 2.0f, 2.0f };
+			const bool captureOk = GL_RUNTIME::captureCameraIntoDocument(context, edited);
+			saveBOk = captureOk && edited.write(path, &error);
+
+			SceneDocument openedB{};
+			openBOk = saveBOk && openedB.open(path, &error);
+			const SceneAsset& reopened = openedB.asset();
+			contentEqualOk = openBOk && reopened == edited;
+			cameraRecordOk = openBOk && !reopened.cameras.empty()
+				&& nearlyEqual(reopened.cameras[0].position.x, 9.0f)
+				&& nearlyEqual(reopened.cameras[0].position.y, 4.0f)
+				&& nearlyEqual(reopened.cameras[0].position.z, 12.0f)
+				&& nearlyEqual(reopened.cameras[0].fov, 65.0f)
+				&& nearlyEqual(reopened.cameras[0].nearClip, 0.05f)
+				&& nearlyEqual(reopened.cameras[0].farClip, 1500.0f);
+
+			const SceneDocumentReloadStats reloadB = openBOk
+				? GL_RUNTIME::reloadSceneFromDocument(context, reopened, true)
+				: SceneDocumentReloadStats{};
+			reloadBOk = reloadB.ok
+				&& reloadB.worldMeshes == 2
+				&& reloadB.worldLights == 1
+				&& reloadB.worldCameras == 1
+				&& reloadB.renderSceneRebuilt
+				&& reloadB.sceneObjects == 3
+				&& reloadB.sceneRoots == 1
+				&& reloadB.cameraApplied
+				&& nearlyEqual(camera->mPosition.x, 9.0f)
+				&& nearlyEqual(perspective->getFovy(), 65.0f);
+
+			// Hierarchy/transform read-back from the rebuilt engine world.
+			GLengine::World* world = context.engineAttachments.engineWorld;
+			GLengine::Level* level = world != nullptr ? world->getPersistentLevel() : nullptr;
+			if (level != nullptr)
+			{
+				transformsOk = true;
+				bool foundChild = false;
+				for (const std::unique_ptr<GLengine::Actor>& actor : level->getActors())
+				{
+					if (actor == nullptr || actor->getRootComponent() == nullptr)
+					{
+						continue;
+					}
+					const GLengine::Transform& transform =
+						actor->getRootComponent()->getRelativeTransform();
+					if (actor->getName() == "Reload Child")
+					{
+						foundChild = true;
+						if (!nearlyEqual(transform.location.x, 2.5f)
+							|| !nearlyEqual(transform.location.y, 1.0f)
+							|| !nearlyEqual(transform.location.z, -2.0f)
+							|| !nearlyEqual(transform.rotation.y, 45.0f)
+							|| !nearlyEqual(transform.scale.x, 2.0f)
+							|| !nearlyEqual(transform.scale.y, 2.0f)
+							|| !nearlyEqual(transform.scale.z, 2.0f))
+						{
+							transformsOk = false;
+						}
+					}
+				}
+				transformsOk = transformsOk && foundChild;
+			}
+
+			// Document without a camera section: the reload falls back to the
+			// default overview pose instead of keeping the previous camera.
+			SceneAsset noCamera = reopened;
+			noCamera.cameras.clear();
+			camera->mPosition = glm::vec3(1.0f, 2.0f, 3.0f);
+			perspective->setFovy(30.0f);
+			const bool applied = GL_RUNTIME::applyDocumentCamera(noCamera, context);
+			defaultCameraOk = !applied
+				&& nearlyEqual(camera->mPosition.x, 0.0f)
+				&& nearlyEqual(camera->mPosition.y, 0.0f)
+				&& nearlyEqual(camera->mPosition.z, 5.0f)
+				&& nearlyEqual(perspective->getFovy(), 60.0f)
+				&& nearlyEqual(perspective->mNear, 0.1f)
+				&& nearlyEqual(perspective->mFar, 1000.0f);
+		}
+
+		const bool passed = saveAOk && openAOk && documentEqualOk && buildAOk && sceneAOk
+			&& cameraFieldsOk && saveBOk && openBOk && contentEqualOk && cameraRecordOk
+			&& reloadBOk && transformsOk && defaultCameraOk;
+
+		std::string report = "Scene document reload stats: save=" + std::string(saveAOk ? "yes" : "no")
+			+ ", open=" + (openAOk ? "yes" : "no")
+			+ ", documentEqual=" + (documentEqualOk ? "yes" : "no")
+			+ ", worldMeshes=" + std::to_string(reloadA.worldMeshes)
+			+ ", worldLights=" + std::to_string(reloadA.worldLights)
+			+ ", worldCameras=" + std::to_string(reloadA.worldCameras)
+			+ ", sceneObjects=" + std::to_string(reloadA.sceneObjects)
+			+ ", sceneRoots=" + std::to_string(reloadA.sceneRoots)
+			+ ", cameraApplied=" + (reloadA.cameraApplied ? "yes" : "no")
+			+ ", cameraFields=" + (cameraFieldsOk ? "yes" : "no")
+			+ ", reopened=" + (openBOk ? "yes" : "no")
+			+ ", transforms=" + (transformsOk ? "yes" : "no")
+			+ ", rebuilt=" + (reloadBOk ? "yes" : "no")
+			+ ", defaultCamera=" + (defaultCameraOk ? "yes" : "no")
+			+ ", path=" + path
+			+ ", passed=" + (passed ? "yes" : "no");
+		if (!passed)
+		{
+			report += error.empty() ? std::string(", error=assertion-failed") : ", error=" + error;
+		}
+		reportLine(report);
+		if (!passed)
+		{
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+		}
+	}
 }
 
 namespace GL_RUNTIME
@@ -2128,6 +2372,11 @@ namespace GL_RUNTIME
 		if (config.scene.enableEditorAutosave)
 		{
 			reportEditorAutosave();
+		}
+
+		if (config.scene.enableSceneDocumentReload)
+		{
+			reportSceneDocumentReload(context);
 		}
 
 		if (!config.scene.enableGeometrySource)

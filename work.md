@@ -11704,3 +11704,10 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - 接线：`RuntimeEditorLifecycleState` 持 `EditorAutosave` 并在 GUI 初始/退出时开会话/写正常关闭；`drawEditorFileMenu` 帧内 tick + 恢复询问弹窗；`--verify-editor-autosave`（`RuntimeVerificationConfig.scene.enableEditorAutosave`）+ 模式表/apply/分发；`text2.vcxproj`/`.filters` 登记新文件。
 - 验证：`Editor autosave stats: … passed=yes`（exit=0）；scene 七验证全部 passed=yes；34 模式 `Result: passed`、8 条 solar 基线未重采；GUI 交互启动 8s 存活。
 - 限制：GUI 恢复弹窗仅存活冒烟；真实交互编辑下的自动保存节奏未手测。
+
+### 2026-12-13 P3-4 保存/加载后场景重建与相机复位（保存系统）
+
+- 新增 `application/RuntimeSceneDocumentReload.{h,cpp}`：`captureCameraIntoDocument`（运行时 `PerspectiveCamera` → `SceneAsset::cameras`，无相机段补 `Main Camera`）、`applyDocumentCamera`（读回相机；无相机段时复位 overview pos(0,0,5)/fov60/near0.1/far1000）、`reloadSceneFromDocument`（`SceneAsset` → `SceneAssetWorldBuilder` 重建 World → `WorldSceneBuilder` 重建渲染 Scene 并替换 `sceneOffScreen` → 应用相机）。
+- 接线：`EditorFileMenu` 增 `beforeSave`/`afterOpen` 钩子（保存前同步相机；新建/打开/崩溃恢复后重建+复位）；`RuntimeEditorPanelCoordinator` 注入 lambda；`RuntimeSceneAssetPreparation` 的 `--use-world-scene-builder` 路径同步文档相机；`--verify-scene-document-reload`（`RuntimeVerificationConfig.scene.enableSceneDocumentReload` + 模式表/apply/分发）；`text2.vcxproj`/`.filters` 登记新文件。
+- 验证：`Scene document reload stats: save=yes, open=yes, documentEqual=yes, worldMeshes=2, worldLights=1, worldCameras=1, sceneObjects=3, sceneRoots=1, cameraApplied=yes, cameraFields=yes, reopened=yes, transforms=yes, rebuilt=yes, defaultCamera=yes, path=out/scene_document_reload.scene, passed=yes`；scene 10 验证全 `passed=yes`；34 模式 `Result: passed`，8 条 solar 基线未重采；GUI 8s 存活。
+- 限制：`--scene=` 实跑 `buildContext.assets` 未接 `AssetRegistry`，`loaded` 几何仍降级（P2-4 遗留）；GUI 相机/菜单视觉仅存活冒烟。

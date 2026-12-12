@@ -326,10 +326,16 @@ namespace
 		GL_EDITOR::EditorDocument& document,
 		GL_EDITOR::EditorRecentFiles& recents,
 		FileMenuUiState& state,
-		GL_EDITOR::UnsavedDecision decision
+		GL_EDITOR::UnsavedDecision decision,
+		const std::function<void(GL_EDITOR::EditorDocument&)>& beforeSave,
+		const std::function<void(GL_EDITOR::EditorDocument&)>& afterOpen
 	)
 	{
 		GL_EDITOR::EditorFileActionResult result{};
+		if (decision == GL_EDITOR::UnsavedDecision::SaveAndContinue && beforeSave)
+		{
+			beforeSave(document);
+		}
 		if (state.pendingKind == 1)
 		{
 			result = GL_EDITOR::performNewDocument(
@@ -356,6 +362,10 @@ namespace
 		else
 		{
 			state.status = result.ok ? "Done" : result.error;
+			if (result.ok && afterOpen)
+			{
+				afterOpen(document);
+			}
 		}
 	}
 
@@ -363,7 +373,9 @@ namespace
 		GL_EDITOR::EditorDocument& document,
 		GL_EDITOR::EditorRecentFiles& recents,
 		FileMenuUiState& state,
-		const std::string& name
+		const std::string& name,
+		const std::function<void(GL_EDITOR::EditorDocument&)>& beforeSave,
+		const std::function<void(GL_EDITOR::EditorDocument&)>& afterOpen
 	)
 	{
 		state.pendingKind = 1;
@@ -374,14 +386,23 @@ namespace
 			ImGui::OpenPopup("Unsaved Changes##editor_file_menu");
 			return;
 		}
-		applyPendingAction(document, recents, state, GL_EDITOR::UnsavedDecision::Discard);
+		applyPendingAction(
+			document,
+			recents,
+			state,
+			GL_EDITOR::UnsavedDecision::Discard,
+			beforeSave,
+			afterOpen
+		);
 	}
 
 	void requestOpenDocument(
 		GL_EDITOR::EditorDocument& document,
 		GL_EDITOR::EditorRecentFiles& recents,
 		FileMenuUiState& state,
-		const std::string& path
+		const std::string& path,
+		const std::function<void(GL_EDITOR::EditorDocument&)>& beforeSave,
+		const std::function<void(GL_EDITOR::EditorDocument&)>& afterOpen
 	)
 	{
 		state.pendingKind = 2;
@@ -392,14 +413,23 @@ namespace
 			ImGui::OpenPopup("Unsaved Changes##editor_file_menu");
 			return;
 		}
-		applyPendingAction(document, recents, state, GL_EDITOR::UnsavedDecision::Discard);
+		applyPendingAction(
+			document,
+			recents,
+			state,
+			GL_EDITOR::UnsavedDecision::Discard,
+			beforeSave,
+			afterOpen
+		);
 	}
 }
 
 void GL_EDITOR::drawEditorFileMenu(
 	EditorDocument& document,
 	EditorRecentFiles& recents,
-	EditorAutosave* autosave
+	EditorAutosave* autosave,
+	const std::function<void(EditorDocument&)>& beforeSave,
+	const std::function<void(EditorDocument&)>& afterOpen
 )
 {
 	FileMenuUiState& state = fileMenuUiState();
@@ -415,7 +445,7 @@ void GL_EDITOR::drawEditorFileMenu(
 		{
 			if (ImGui::MenuItem("New"))
 			{
-				requestNewDocument(document, recents, state, "Untitled");
+				requestNewDocument(document, recents, state, "Untitled", beforeSave, afterOpen);
 			}
 			if (ImGui::MenuItem("Open..."))
 			{
@@ -429,6 +459,10 @@ void GL_EDITOR::drawEditorFileMenu(
 			}
 			if (ImGui::MenuItem("Save", nullptr, false, document.hasPath()))
 			{
+				if (beforeSave)
+				{
+					beforeSave(document);
+				}
 				const GL_EDITOR::EditorFileActionResult result = performSave(document, &recents);
 				state.status = result.ok ? "Saved" : result.error;
 			}
@@ -452,7 +486,7 @@ void GL_EDITOR::drawEditorFileMenu(
 				{
 					if (ImGui::MenuItem(entry.c_str()))
 					{
-						requestOpenDocument(document, recents, state, entry);
+						requestOpenDocument(document, recents, state, entry, beforeSave, afterOpen);
 					}
 				}
 				ImGui::EndMenu();
@@ -480,7 +514,7 @@ void GL_EDITOR::drawEditorFileMenu(
 		{
 			const std::string path = state.openPath;
 			ImGui::CloseCurrentPopup();
-			requestOpenDocument(document, recents, state, path);
+			requestOpenDocument(document, recents, state, path, beforeSave, afterOpen);
 		}
 		ImGui::SameLine();
 		if (ImGui::Button("Cancel"))
@@ -499,6 +533,10 @@ void GL_EDITOR::drawEditorFileMenu(
 		ImGui::InputText("Path", state.saveAsPath, sizeof(state.saveAsPath));
 		if (ImGui::Button("Save"))
 		{
+			if (beforeSave)
+			{
+				beforeSave(document);
+			}
 			const GL_EDITOR::EditorFileActionResult result = performSaveAs(
 				document,
 				state.saveAsPath,
@@ -524,19 +562,26 @@ void GL_EDITOR::drawEditorFileMenu(
 		ImGui::TextUnformatted("The current scene has unsaved changes.");
 		if (ImGui::Button("Save and Continue"))
 		{
-			applyPendingAction(document, recents, state, UnsavedDecision::SaveAndContinue);
+			applyPendingAction(
+				document,
+				recents,
+				state,
+				UnsavedDecision::SaveAndContinue,
+				beforeSave,
+				afterOpen
+			);
 			ImGui::CloseCurrentPopup();
 		}
 		ImGui::SameLine();
 		if (ImGui::Button("Discard"))
 		{
-			applyPendingAction(document, recents, state, UnsavedDecision::Discard);
+			applyPendingAction(document, recents, state, UnsavedDecision::Discard, beforeSave, afterOpen);
 			ImGui::CloseCurrentPopup();
 		}
 		ImGui::SameLine();
 		if (ImGui::Button("Cancel"))
 		{
-			applyPendingAction(document, recents, state, UnsavedDecision::Cancel);
+			applyPendingAction(document, recents, state, UnsavedDecision::Cancel, beforeSave, afterOpen);
 			ImGui::CloseCurrentPopup();
 		}
 		ImGui::EndPopup();
@@ -560,6 +605,10 @@ void GL_EDITOR::drawEditorFileMenu(
 			if (autosave != nullptr)
 			{
 				autosave->recover(document);
+			}
+			if (afterOpen)
+			{
+				afterOpen(document);
 			}
 			state.status = "Autosave recovered";
 			ImGui::CloseCurrentPopup();

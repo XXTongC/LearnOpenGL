@@ -48,6 +48,9 @@ namespace GL_RUNTIME
 		// P3-3: autosave (edit/time trigger) and crash recovery via the session
 		// marker, verified without a GUI.
 		bool enableEditorAutosave{ false };
+		// P3-4: save -> reopen -> rebuild World/render Scene -> camera restore
+		// (AC-3); also covers the default overview pose for camera-less documents.
+		bool enableSceneDocumentReload{ false };
 		// P2-4: build a SceneAsset into a World and map that World to a render
 		// Scene through WorldSceneBuilder; the mesh/light/camera counts must match
 		// the document declaration.

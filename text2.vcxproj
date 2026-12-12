@@ -158,6 +158,7 @@
     <ClCompile Include="engine\serialization\SceneDocument.cpp" />
 <ClCompile Include="engine\serialization\SceneAssetWorldBuilder.cpp" />
     <ClCompile Include="application\RuntimeSceneAssetPreparation.cpp" />
+    <ClCompile Include="application\RuntimeSceneDocumentReload.cpp" />
     <ClCompile Include="application\RuntimeProjectPathsSetup.cpp" />
     <ClCompile Include="engine\serialization\ProjectPaths.cpp" />
     <ClCompile Include="engine\serialization\ContentHash.cpp" />
@@ -471,6 +472,7 @@
     <ClInclude Include="engine\serialization\SceneDocument.h" />
 <ClInclude Include="engine\serialization\SceneAssetWorldBuilder.h" />
     <ClInclude Include="application\RuntimeSceneAssetPreparation.h" />
+    <ClInclude Include="application\RuntimeSceneDocumentReload.h" />
     <ClInclude Include="application\RuntimeProjectPathsSetup.h" />
     <ClInclude Include="application\RuntimeVerificationOutcome.h" />
     <ClInclude Include="engine\serialization\ProjectPaths.h" />
