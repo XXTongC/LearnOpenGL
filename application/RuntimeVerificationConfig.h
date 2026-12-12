@@ -45,6 +45,9 @@ namespace GL_RUNTIME
 		// P3-2: File menu actions (new/open/save/save as/recent) and the three
 		// unsaved-changes decisions; the GUI is only smoke-tested manually.
 		bool enableEditorFileMenu{ false };
+		// P3-3: autosave (edit/time trigger) and crash recovery via the session
+		// marker, verified without a GUI.
+		bool enableEditorAutosave{ false };
 		// P2-4: build a SceneAsset into a World and map that World to a render
 		// Scene through WorldSceneBuilder; the mesh/light/camera counts must match
 		// the document declaration.

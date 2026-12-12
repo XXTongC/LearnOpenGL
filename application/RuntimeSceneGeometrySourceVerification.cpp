@@ -31,6 +31,7 @@
 #include "../mesh/mesh.h"
 #include "../renderer/Renderer.h"
 #include "../tools/editor/EditorDocument.h"
+#include "../tools/editor/EditorAutosave.h"
 #include "../tools/editor/EditorFileMenu.h"
 #include "../tools/Logger/LogManager.h"
 #include "../tools/sceneSetup/WorldSceneBuilder.h"
@@ -1951,6 +1952,140 @@ namespace
 			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
 		}
 	}
+
+	void reportEditorAutosave()
+	{
+		using GL_EDITOR::EditTransactionLog;
+		using GL_EDITOR::EditorAutosave;
+		using GL_EDITOR::EditorAutosaveConfig;
+		using GL_EDITOR::EditorDocument;
+
+		const std::string probeRoot = "out/editor_autosave_probe";
+		const std::string probePath = probeRoot + "/scene_file.scene";
+		std::error_code code{};
+		std::filesystem::remove_all(probeRoot);
+		std::filesystem::create_directories(probeRoot);
+
+		EditorAutosaveConfig config{};
+		config.autosaveDirectory = probeRoot + "/autosave";
+		config.sessionMarkerPath = probeRoot + "/session.local.ini";
+		config.editsBeforeAutosave = 2;
+		config.secondsBetweenAutosaves = 1.0;
+
+		std::string error{};
+		EditTransactionLog transactions{};
+		EditorDocument document(&transactions);
+		EditorAutosave autosave(config);
+		autosave.beginSession(1000.0, &error);
+		const bool sessionOk = autosave.previousSessionWasUnclean() && !autosave.offersRecovery();
+
+		bool prepared = document.newDocument("Autosave Probe", &error)
+			&& document.save(probePath, &error)
+			&& !document.isDirty();
+
+		bool editTriggerOk = false;
+		bool timeTriggerOk = false;
+		bool readBackOk = false;
+		std::string firstWriteName{};
+		if (prepared)
+		{
+			document.sceneAsset().name = "Autosave Probe Edited";
+			document.markDirty();
+			transactions.recordVec3(
+				"Autosave Actor", "Actor", 1u, 0u, nullptr, "position",
+				glm::vec3{ 0.0f }, glm::vec3{ 1.0f, 0.0f, 0.0f });
+			transactions.recordVec3(
+				"Autosave Actor", "Actor", 1u, 0u, nullptr, "scale",
+				glm::vec3{ 1.0f }, glm::vec3{ 2.0f, 2.0f, 2.0f });
+			autosave.tick(document, transactions, 1005.0, &error);
+
+			GLengine::Serialization::SceneAsset readBack{};
+			const std::string autosavePath = autosave.autosavePathFor(document);
+			readBackOk = autosave.hasAutosave(document)
+				&& GLengine::Serialization::SceneAsset::read(autosavePath, readBack, &error);
+			firstWriteName = readBack.name;
+			editTriggerOk = readBackOk && firstWriteName == "Autosave Probe Edited";
+
+			document.sceneAsset().name = "Autosave Probe Second";
+			transactions.recordVec3(
+				"Autosave Actor", "Actor", 1u, 0u, nullptr, "angleY",
+				glm::vec3{ 0.0f }, glm::vec3{ 0.0f, 45.0f, 0.0f });
+			autosave.tick(document, transactions, 1005.5, &error);
+			GLengine::Serialization::SceneAsset halfTimeRead{};
+			const bool halfTimeUnchanged = GLengine::Serialization::SceneAsset::read(
+				autosavePath, halfTimeRead, &error) && halfTimeRead.name == firstWriteName;
+
+			autosave.tick(document, transactions, 1006.5, &error);
+			GLengine::Serialization::SceneAsset timeRead{};
+			timeTriggerOk = halfTimeUnchanged
+				&& GLengine::Serialization::SceneAsset::read(autosavePath, timeRead, &error)
+				&& timeRead.name == "Autosave Probe Second";
+		}
+
+		bool saveClearsOk = false;
+		if (timeTriggerOk)
+		{
+			saveClearsOk = document.save(&error)
+				&& !document.isDirty()
+				&& (autosave.tick(document, transactions, 1007.0, &error), !autosave.hasAutosave(document));
+		}
+
+		bool recoveryOfferedOk = false;
+		bool recoveryKeepsDirtyOk = false;
+		bool cleanShutdownOk = false;
+		if (saveClearsOk)
+		{
+			document.sceneAsset().name = "Recovery Candidate";
+			document.markDirty();
+			transactions.recordVec3(
+				"Recovery Actor", "Actor", 2u, 0u, nullptr, "position",
+				glm::vec3{ 0.0f }, glm::vec3{ 0.0f, 0.0f, 3.0f });
+			autosave.tick(document, transactions, 1010.0, &error);
+			const bool autosavePresent = autosave.hasAutosave(document);
+
+			EditorAutosave crashSession(config);
+			crashSession.beginSession(2000.0, &error);
+			recoveryOfferedOk = autosavePresent && crashSession.offersRecovery();
+
+			EditTransactionLog recoveredTransactions{};
+			EditorDocument recovered(&recoveredTransactions);
+			const bool recoveredOk = recoveryOfferedOk && crashSession.recover(recovered, &error);
+			recoveryKeepsDirtyOk = recoveredOk
+				&& recovered.isDirty()
+				&& recovered.sceneAsset().name == "Recovery Candidate";
+
+			crashSession.markCleanShutdown(2100.0, &error);
+			EditorAutosave cleanSession(config);
+			cleanShutdownOk = !cleanSession.offersRecovery()
+				&& !cleanSession.previousSessionWasUnclean();
+		}
+
+		std::filesystem::remove_all(probeRoot, code);
+
+		const bool passed = sessionOk && prepared && editTriggerOk && timeTriggerOk
+			&& saveClearsOk && recoveryOfferedOk && recoveryKeepsDirtyOk && cleanShutdownOk;
+
+		std::string report = "Editor autosave stats: sessionMarker=" + std::string(sessionOk ? "yes" : "no")
+			+ ", prepared=" + (prepared ? "yes" : "no")
+			+ ", editTrigger=" + (editTriggerOk ? "yes" : "no")
+			+ ", timeTrigger=" + (timeTriggerOk ? "yes" : "no")
+			+ ", readBack=" + (readBackOk ? "yes" : "no")
+			+ ", saveClearsAutosave=" + (saveClearsOk ? "yes" : "no")
+			+ ", recoveryOffered=" + (recoveryOfferedOk ? "yes" : "no")
+			+ ", recoveryKeepsDirty=" + (recoveryKeepsDirtyOk ? "yes" : "no")
+			+ ", cleanShutdown=" + (cleanShutdownOk ? "yes" : "no")
+			+ ", path=" + probePath
+			+ ", passed=" + (passed ? "yes" : "no");
+		if (!passed && !error.empty())
+		{
+			report += ", error=" + error;
+		}
+		reportLine(report);
+		if (!passed)
+		{
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+		}
+	}
 }
 
 namespace GL_RUNTIME
@@ -1988,6 +2123,11 @@ namespace GL_RUNTIME
 		if (config.scene.enableEditorFileMenu)
 		{
 			reportEditorFileMenu();
+		}
+
+		if (config.scene.enableEditorAutosave)
+		{
+			reportEditorAutosave();
 		}
 
 		if (!config.scene.enableGeometrySource)

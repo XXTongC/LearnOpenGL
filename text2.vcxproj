@@ -414,6 +414,7 @@
     <ClCompile Include="tools\editor\SceneTransformSnapshot.cpp" />
     <ClCompile Include="tools\editor\EditorDocument.cpp" />
     <ClCompile Include="tools\editor\EditorFileMenu.cpp" />
+    <ClCompile Include="tools\editor\EditorAutosave.cpp" />
     <ClCompile Include="tools\editor\EditorWorldActions.cpp" />
     <ClCompile Include="tools\Logger\Logger.cpp" />
     <ClCompile Include="tools\Logger\LogManager.cpp" />
@@ -1101,6 +1102,7 @@
     <ClInclude Include="tools\editor\EditorWorldActions.h" />
     <ClInclude Include="tools\editor\EditorDocument.h" />
     <ClInclude Include="tools\editor\EditorFileMenu.h" />
+    <ClInclude Include="tools\editor\EditorAutosave.h" />
     <ClInclude Include="tools\inspector\ActorPropertyProviderRegistry.h" />
     <ClInclude Include="tools\inspector\ActorPropertyProviders.h" />
     <ClInclude Include="tools\inspector\ActorComponentPropertyProviderRegistry.h" />

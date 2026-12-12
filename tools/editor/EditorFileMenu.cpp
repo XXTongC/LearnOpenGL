@@ -1,5 +1,7 @@
 #include "EditorFileMenu.h"
 
+#include "EditorAutosave.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
@@ -311,6 +313,7 @@ namespace
 		char openPath[512]{ "" };
 		char saveAsPath[512]{ "" };
 		std::string status{};
+		bool recoveryHandled{ false };
 	};
 
 	FileMenuUiState& fileMenuUiState()
@@ -393,9 +396,18 @@ namespace
 	}
 }
 
-void GL_EDITOR::drawEditorFileMenu(EditorDocument& document, EditorRecentFiles& recents)
+void GL_EDITOR::drawEditorFileMenu(
+	EditorDocument& document,
+	EditorRecentFiles& recents,
+	EditorAutosave* autosave
+)
 {
 	FileMenuUiState& state = fileMenuUiState();
+
+	if (autosave != nullptr)
+	{
+		autosave->tick(document, *document.transactions(), ImGui::GetTime());
+	}
 
 	if (ImGui::BeginMainMenuBar())
 	{
@@ -526,6 +538,42 @@ void GL_EDITOR::drawEditorFileMenu(EditorDocument& document, EditorRecentFiles& 
 		{
 			applyPendingAction(document, recents, state, UnsavedDecision::Cancel);
 			ImGui::CloseCurrentPopup();
+		}
+		ImGui::EndPopup();
+	}
+
+	if (autosave != nullptr && !state.recoveryHandled && autosave->offersRecovery())
+	{
+		state.recoveryHandled = true;
+		ImGui::OpenPopup("Recover Autosave##editor_autosave");
+	}
+	if (ImGui::BeginPopupModal(
+		"Recover Autosave##editor_autosave",
+		nullptr,
+		ImGuiWindowFlags_AlwaysAutoResize
+	))
+	{
+		ImGui::TextUnformatted("A newer autosave from an unfinished session was found.");
+		ImGui::TextUnformatted("Recover its unsaved content?");
+		if (ImGui::Button("Yes"))
+		{
+			if (autosave != nullptr)
+			{
+				autosave->recover(document);
+			}
+			state.status = "Autosave recovered";
+			ImGui::CloseCurrentPopup();
+			state.recoveryHandled = true;
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("No"))
+		{
+			if (autosave != nullptr)
+			{
+				autosave->discardRecovery();
+			}
+			ImGui::CloseCurrentPopup();
+			state.recoveryHandled = true;
 		}
 		ImGui::EndPopup();
 	}

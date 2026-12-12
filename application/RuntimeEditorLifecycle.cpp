@@ -24,6 +24,7 @@ namespace GL_RUNTIME
 		}
 
 		RuntimeGuiHost::initialize({ config.window });
+		state.markEditorSessionActive();
 	}
 
 	RuntimeFrameCallbacks RuntimeEditorLifecycle::makeFrameCallbacks(
@@ -63,5 +64,4 @@ namespace GL_RUNTIME
 		return callbacks;
 	}
 }
-
 

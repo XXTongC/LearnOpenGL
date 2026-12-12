@@ -8,6 +8,8 @@
 
 namespace GL_EDITOR
 {
+	class EditorAutosave;
+
 	// P3-2: how a File menu action resolves an unsaved document. The GUI asks
 	// the user through a modal popup; headless verification calls the same
 	// action functions directly with each decision.
@@ -76,5 +78,11 @@ namespace GL_EDITOR
 	std::string displayName(const EditorDocument& document);
 
 	// Draws the main menu bar File menu; must be called inside an ImGui frame.
-	void drawEditorFileMenu(EditorDocument& document, EditorRecentFiles& recents);
+	// The optional autosave keeps crash protection alive while the menu is
+	// active: it ticks each frame and offers recovery of a leftover autosave.
+	void drawEditorFileMenu(
+		EditorDocument& document,
+		EditorRecentFiles& recents,
+		EditorAutosave* autosave = nullptr
+	);
 }

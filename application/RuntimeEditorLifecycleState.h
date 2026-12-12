@@ -5,6 +5,7 @@
 namespace GL_EDITOR
 {
 	class EditTransactionLog;
+	class EditorAutosave;
 	class EditorDocument;
 	class EditorRecentFiles;
 	struct EditorUiModuleCompositionPolicy;
@@ -36,6 +37,13 @@ namespace GL_RUNTIME
 
 		GL_EDITOR::EditorRecentFiles& editorRecentFiles();
 		const GL_EDITOR::EditorRecentFiles& editorRecentFiles() const;
+
+		GL_EDITOR::EditorAutosave& editorAutosave();
+		const GL_EDITOR::EditorAutosave& editorAutosave() const;
+
+		// P3-3: marks the editor session dirty at GUI start; the destructor
+		// marks a clean shutdown so the next start can distinguish a crash.
+		void markEditorSessionActive();
 
 		bool configureEditorUiModules(const GL_EDITOR::EditorUiModuleCompositionPolicy& policy);
 		bool requestEditorUiModuleReconfiguration(const GL_EDITOR::EditorUiModuleProfile& profile);

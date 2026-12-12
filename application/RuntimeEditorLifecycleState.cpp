@@ -1,6 +1,7 @@
 #include "RuntimeEditorLifecycleState.h"
 
 #include "../tools/editor/EditorSelectionState.h"
+#include "../tools/editor/EditorAutosave.h"
 #include "../tools/editor/EditorDocument.h"
 #include "../tools/editor/EditorFileMenu.h"
 #include "../tools/editor/EditorUiModuleComposition.h"
@@ -68,6 +69,8 @@ namespace GL_RUNTIME
 		GL_EDITOR::EditTransactionLog editTransactions{};
 		GL_EDITOR::EditorDocument editorDocument{ &editTransactions };
 		GL_EDITOR::EditorRecentFiles editorRecentFiles{};
+		GL_EDITOR::EditorAutosave editorAutosave{};
+		bool editorSessionActive{ false };
 		GL_EDITOR::EditorUiModuleCompositionPolicy editorUiModulePolicy{ GL_EDITOR::defaultEditorUiModuleCompositionPolicy() };
 		GL_EDITOR::EditorUiModuleRegistries editorUiModules{ buildEditorUiModuleRegistries(editorUiModulePolicy) };
 		bool hasPendingEditorUiModulePolicy{ false };
@@ -83,7 +86,14 @@ namespace GL_RUNTIME
 		mImpl->editorRecentFiles.loadFromFile(GL_EDITOR::EditorRecentFiles::defaultPath());
 	}
 
-	RuntimeEditorLifecycleState::~RuntimeEditorLifecycleState() = default;
+	RuntimeEditorLifecycleState::~RuntimeEditorLifecycleState()
+	{
+		if (mImpl != nullptr && mImpl->editorSessionActive)
+		{
+			mImpl->editorAutosave.markCleanShutdown();
+			mImpl->editorSessionActive = false;
+		}
+	}
 
 	GL_EDITOR::SelectionContext& RuntimeEditorLifecycleState::selection()
 	{
@@ -123,6 +133,22 @@ namespace GL_RUNTIME
 	const GL_EDITOR::EditorRecentFiles& RuntimeEditorLifecycleState::editorRecentFiles() const
 	{
 		return mImpl->editorRecentFiles;
+	}
+
+	GL_EDITOR::EditorAutosave& RuntimeEditorLifecycleState::editorAutosave()
+	{
+		return mImpl->editorAutosave;
+	}
+
+	const GL_EDITOR::EditorAutosave& RuntimeEditorLifecycleState::editorAutosave() const
+	{
+		return mImpl->editorAutosave;
+	}
+
+	void RuntimeEditorLifecycleState::markEditorSessionActive()
+	{
+		mImpl->editorSessionActive = true;
+		mImpl->editorAutosave.beginSession();
 	}
 
 	bool RuntimeEditorLifecycleState::configureEditorUiModules(

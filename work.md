@@ -11697,3 +11697,10 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - 接线：`RuntimeEditorLifecycleState::Impl` 持 `EditorDocument` + `EditorRecentFiles`（构造读 recent INI）；`RuntimeEditorPanelCoordinator::drawPanels` 每帧画菜单；验证模式 `--verify-editor-file-menu`（`RuntimeVerificationConfig.scene.enableEditorFileMenu`）直接调同一批函数。
 - 验证：`Editor file menu stats: … passed=yes`（exit=0）；GUI 启动 8s 存活、日志无 error；scene 六验证 passed；34 模式 `Result: passed`、8 条 solar 基线未重采。
 - `text2.vcxproj`/`.filters` 登记两个新文件；P3-3（未保存提示 + 自动保存/崩溃恢复）待做。
+
+### 2026-12-13 P3-3 自动保存与崩溃恢复（保存系统）
+
+- 新增 `tools/editor/EditorAutosave.{h,cpp}`：会话标记（config/editor_session.local.ini，clean=0/1 + 时间）、每 N 次编辑/每 T 秒写 `config/autosave/<docId>.scene` + `.meta`、保存成功清理、`offersRecovery`/`recover`（读回并保持 dirty、合成撤销历史）、`markCleanShutdown` 正常退出。
+- 接线：`RuntimeEditorLifecycleState` 持 `EditorAutosave` 并在 GUI 初始/退出时开会话/写正常关闭；`drawEditorFileMenu` 帧内 tick + 恢复询问弹窗；`--verify-editor-autosave`（`RuntimeVerificationConfig.scene.enableEditorAutosave`）+ 模式表/apply/分发；`text2.vcxproj`/`.filters` 登记新文件。
+- 验证：`Editor autosave stats: … passed=yes`（exit=0）；scene 七验证全部 passed=yes；34 模式 `Result: passed`、8 条 solar 基线未重采；GUI 交互启动 8s 存活。
+- 限制：GUI 恢复弹窗仅存活冒烟；真实交互编辑下的自动保存节奏未手测。

@@ -81,7 +81,8 @@ namespace GL_RUNTIME
 	{
 		GL_EDITOR::drawEditorFileMenu(
 			editorState.editorDocument(),
-			editorState.editorRecentFiles()
+			editorState.editorRecentFiles(),
+			&editorState.editorAutosave()
 		);
 		GL_EDITOR::drawDebugControllerPanel(makeDebugControllerContext(context, editorState, orbitAngle));
 		const auto editorContext = makeEditorPanelContext(

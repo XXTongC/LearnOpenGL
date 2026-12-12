@@ -66,6 +66,7 @@ namespace
 		bool sceneDocument{ false };
 		bool sceneEditorDocument{ false };
 		bool sceneEditorFileMenu{ false };
+		bool sceneEditorAutosave{ false };
 	};
 
 	constexpr unsigned int kDeferredPbrOptions =
@@ -115,7 +116,8 @@ namespace
 		{ "--verify-scene-project-root", "out/scene_project_root_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, true },
 		{ "--verify-scene-document", "out/scene_document_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, true },
 		{ "--verify-editor-document", "out/editor_document_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, false, true },
-		{ "--verify-editor-file-menu", "out/editor_file_menu_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, false, false, true },
+{ "--verify-editor-file-menu", "out/editor_file_menu_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, false, false, true },
+		{ "--verify-editor-autosave", "out/editor_autosave_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, false, false, false, true },
 		{ "--verify-solar-system", "out/solar_system_verification.ppm", OptionSolarSystemScene },
 		{ "--verify-solar-system-earth", "out/solar_system_earth_verification.ppm", OptionSolarSystemScene | OptionSolarSystemEarthFocus },
 		{ "--verify-solar-system-jupiter", "out/solar_system_jupiter_verification.ppm", OptionSolarSystemScene | OptionSolarSystemJupiterFocus },
@@ -258,7 +260,8 @@ namespace
 		scene.enableProjectRoot |= mode.sceneProjectRoot;
 		scene.enableSceneDocument |= mode.sceneDocument;
 		scene.enableEditorDocument |= mode.sceneEditorDocument;
-		scene.enableEditorFileMenu |= mode.sceneEditorFileMenu;
+scene.enableEditorFileMenu |= mode.sceneEditorFileMenu;
+scene.enableEditorAutosave |= mode.sceneEditorAutosave;
 	}
 
 	bool applyRequestedRuntimeVerificationModes(
