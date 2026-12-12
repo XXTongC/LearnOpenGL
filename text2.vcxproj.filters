@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
     <Filter Include="资源文件">
@@ -361,6 +361,9 @@
       <Filter>cppfile\GLengine</Filter>
     </ClCompile>
     <ClCompile Include="engine\serialization\SceneArchive.cpp">
+      <Filter>cppfile\GLengine</Filter>
+    </ClCompile>
+    <ClCompile Include="engine\serialization\SceneAsset.cpp">
       <Filter>cppfile\GLengine</Filter>
     </ClCompile>
     <ClCompile Include="engine\serialization\ProjectPaths.cpp">
@@ -1257,6 +1260,9 @@
       <Filter>include\GLengine</Filter>
     </ClInclude>
     <ClInclude Include="engine\serialization\SceneArchive.h">
+      <Filter>include\GLengine</Filter>
+    </ClInclude>
+    <ClInclude Include="engine\serialization\SceneAsset.h">
       <Filter>include\GLengine</Filter>
     </ClInclude>
     <ClInclude Include="engine\serialization\ProjectPaths.h">

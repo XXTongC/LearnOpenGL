@@ -154,6 +154,7 @@
     <ClCompile Include="engine\serialization\SceneClassRegistry.cpp" />
     <ClCompile Include="engine\serialization\GeometrySource.cpp" />
     <ClCompile Include="engine\serialization\SceneArchive.cpp" />
+<ClCompile Include="engine\serialization\SceneAsset.cpp" />
     <ClCompile Include="engine\serialization\ProjectPaths.cpp" />
     <ClCompile Include="engine\serialization\ContentHash.cpp" />
     <ClCompile Include="application\RuntimeScenePathLayerVerification.cpp" />
@@ -457,6 +458,7 @@
     <ClInclude Include="engine\serialization\SceneClassRegistry.h" />
     <ClInclude Include="engine\serialization\GeometrySource.h" />
     <ClInclude Include="engine\serialization\SceneArchive.h" />
+<ClInclude Include="engine\serialization\SceneAsset.h" />
     <ClInclude Include="engine\serialization\ProjectPaths.h" />
     <ClInclude Include="engine\serialization\ContentHash.h" />
     <ClInclude Include="application\RuntimeScenePathLayerVerification.h" />

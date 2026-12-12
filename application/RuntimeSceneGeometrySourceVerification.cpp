@@ -8,6 +8,7 @@
 
 #include "../engine/serialization/GeometrySource.h"
 #include "../engine/serialization/SceneArchive.h"
+#include "../engine/serialization/SceneAsset.h"
 #include "../framework/geometry.h"
 #include "../materials/MaterialTypes.h"
 #include "../renderer/Renderer.h"
@@ -172,6 +173,81 @@ namespace
 			+ ", structRejected=" + (structRejected ? "yes" : "no")
 			+ ", passed=" + (passed ? "yes" : "no"));
 	}
+
+	// P1-1: the SceneAsset document (design 6.4) must survive text -> parse ->
+	// write -> read unchanged, and must preserve sections this build does not
+	// model yet instead of dropping them.
+	void reportSceneAssetRoundTrip()
+	{
+		using GLengine::Serialization::SceneAsset;
+		using GLengine::Serialization::SceneAssetObject;
+
+		SceneAsset asset;
+		asset.id = "6f1c2a9e";
+		asset.name = "Round Trip";
+		asset.generator = "verification";
+		asset.generatorVersion = "1";
+		asset.settings.setBool("realScale", false);
+		asset.settings.setFloat("timeScale", 1.0f);
+		asset.settings.setVec3("ambientColor", GLengine::Vector3(0.32f, 0.32f, 0.36f));
+		asset.settings.setString("background", "starfield");
+
+		SceneAssetObject root;
+		root.id = 1001;
+		root.className = "Mesh";
+		root.name = "Root";
+		root.geometry = 1;
+		root.material = 1;
+		asset.objects.push_back(root);
+
+		SceneAssetObject child;
+		child.id = 1002;
+		child.className = "Object";
+		child.name = "Child";
+		child.parent = 1001;
+		child.position = GLengine::Vector3(1.5f, 0.25f, -2.0f);
+		child.rotation = GLengine::Vector3(0.0f, 90.0f, 0.0f);
+		child.scale = GLengine::Vector3(0.5f, 0.5f, 0.5f);
+		child.castShadow = false;
+		asset.objects.push_back(child);
+
+		asset.unknownSections.push_back("[scene.camera]\nmode=orbit\nfocus=3\n");
+
+		std::string error;
+		const std::string text = asset.toText();
+		SceneAsset parsed;
+		const bool parseOk = SceneAsset::fromText(text, parsed, &error);
+		const bool textEqual = parseOk && parsed == asset;
+		const bool unknownPreserved = parseOk
+			&& parsed.unknownSections.size() == asset.unknownSections.size()
+			&& parsed.unknownSections.front() == asset.unknownSections.front();
+
+		const std::string path = "out/scene_asset_roundtrip.scene";
+		bool fileEqual = false;
+		if (parseOk)
+		{
+			SceneAsset reloaded;
+			const bool writeOk = asset.write(path, &error);
+			const bool readOk = writeOk && SceneAsset::read(path, reloaded, &error);
+			fileEqual = readOk && reloaded == asset;
+		}
+
+		const bool passed = parseOk && textEqual && fileEqual && unknownPreserved;
+		std::string report = "Scene asset round trip stats: objects="
+			+ std::to_string(asset.objects.size())
+			+ ", settings=" + std::to_string(asset.settings.size())
+			+ ", unknownSections=" + std::to_string(asset.unknownSections.size())
+			+ ", textEqual=" + (textEqual ? "yes" : "no")
+			+ ", fileEqual=" + (fileEqual ? "yes" : "no")
+			+ ", unknownPreserved=" + (unknownPreserved ? "yes" : "no")
+			+ ", path=" + path
+			+ ", passed=" + (passed ? "yes" : "no");
+		if (!passed && !error.empty())
+		{
+			report += ", error=" + error;
+		}
+		reportLine(report);
+	}
 }
 
 namespace GL_RUNTIME
@@ -181,6 +257,11 @@ namespace GL_RUNTIME
 		const RuntimeVerificationConfig& config
 	)
 	{
+		if (config.scene.enableAssetRoundTrip)
+		{
+			reportSceneAssetRoundTrip();
+		}
+
 		if (!config.scene.enableGeometrySource)
 		{
 			return;

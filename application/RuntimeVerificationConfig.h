@@ -24,6 +24,9 @@ namespace GL_RUNTIME
 		// P0-4: rebuild every procedural geometry kind from its GeometrySource
 		// record and compare indices/bounds with the direct factory output.
 		bool enableGeometrySource{ false };
+		// P1-1: SceneAsset text round trip (header + world graph + settings +
+		// unknown section preservation).
+		bool enableAssetRoundTrip{ false };
 		// P0.5: project root discovery, "game:/" virtual paths, atomic writes and
 		// content hashed asset references.
 		bool enablePathLayer{ false };

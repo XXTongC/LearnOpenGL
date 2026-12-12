@@ -59,6 +59,7 @@ namespace
 		bool solarBelt{ false };
 		bool sceneGeometrySource{ false };
 		bool scenePathLayer{ false };
+		bool sceneAssetRoundTrip{ false };
 	};
 
 	constexpr unsigned int kDeferredPbrOptions =
@@ -102,6 +103,7 @@ namespace
 		{ "--verify-renderer-backend-registry-noop", "out/renderer_backend_registry_noop_verification.ppm", OptionRendererBackendNoOp },
 		{ "--verify-scene-geometry-source", "out/scene_geometry_source_verification.ppm", OptionNone, 0, 0.0f, false, false, false, true },
 		{ "--verify-scene-path-layer", "out/scene_path_layer_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, true },
+		{ "--verify-scene-asset-roundtrip", "out/scene_asset_roundtrip.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, true },
 		{ "--verify-solar-system", "out/solar_system_verification.ppm", OptionSolarSystemScene },
 		{ "--verify-solar-system-earth", "out/solar_system_earth_verification.ppm", OptionSolarSystemScene | OptionSolarSystemEarthFocus },
 		{ "--verify-solar-system-jupiter", "out/solar_system_jupiter_verification.ppm", OptionSolarSystemScene | OptionSolarSystemJupiterFocus },
@@ -237,6 +239,7 @@ namespace
 			config.rendererBackendKey = GL_RUNTIME::RuntimeRendererBackendKeys::testNoOpBackendKey();
 		}
 		scene.enableGeometrySource |= mode.sceneGeometrySource;
+	scene.enableAssetRoundTrip |= mode.sceneAssetRoundTrip;
 	scene.enablePathLayer |= mode.scenePathLayer;
 	}
 

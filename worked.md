@@ -1,4 +1,4 @@
-# 已完成事项记录
+﻿# 已完成事项记录
 
 ## 2026-04-02
 
@@ -8552,3 +8552,5 @@
 
 
 第 596 轮（2026-12-12）：保存系统 P1-0 元数据 —— Object serialId、Material name、Texture sourcePath、Geometry sourceRecipe（7 工厂自动写入 + rebuild 回链 + recipesMatched 断言）；存档验证与 34 模式通过。
+
+第 597 轮（2026-12-12）：保存系统 P1-1 世界图 —— SceneAsset v2（头/settings/按 id 排序的对象段/未知段保留/9 位浮点无损往返）+ `--verify-scene-asset-roundtrip`；34 模式通过。

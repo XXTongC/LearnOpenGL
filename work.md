@@ -11556,3 +11556,15 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - `GLframework::Texture`：新增 `setSourcePath/getSourcePath`，`Texture(path,...)` 构造时自动记录来源路径（`texture.h` 为 GBK 编码，按字节插入未破坏原注释）。
 - `GLframework::Geometry`：新增 `setSourceRecipe/getSourceRecipe`；七个工厂（box/sphere/irregularSphere/torus/ring/plane/screenPlane）在创建后写入规范配方串（如 `sphere(1.2;64x32)`），`GeometrySource::rebuild()` 重建后回写 `describe()`，并在 `--verify-scene-geometry-source` 中新增 `recipesMatched` 断言（`kinds=7 … recipesMatched=7, passed=yes`）。
 - 验证：`tools/verify_scene.ps1 -SkipBuild` → `Scene verification: passed`；`tools/verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式）。
+
+### 2026-12-12 P1-1 世界图（保存系统）
+
+- 新增 `engine/serialization/SceneAsset.{h,cpp}`（设计 02 §6.4 的 v2 唯一场景格式）：
+  - `[scene]` 头：schema/version/id/mode/name/generator/generatorVersion；
+  - `[scene.settings]`：复用 `PropertyBag`，值类型按 `0/1`→bool、整数→int、三数→vec3、带引号→string 推断；
+  - `[scene.object.N]`：class/name/parent/position/rotation/scale/castShadow/geometry/material，按 id 升序写出，同一场景多次保存文本稳定；
+  - 未知段（camera/generator/material/geometry…）整段原样保留并在写回时置于末尾，旧构建不会丢掉新构建写的数据。
+- 浮点写 9 位有效数字且强制带小数点（`1` 会被解析成 int、破坏类型），对象内 vec3 分量同样保证可无损往返。
+- `--verify-scene-asset-roundtrip`：2 对象 + 4 条设置 + 1 个未知段，文本→解析→写盘→读回逐字段相等，输出 `Scene asset round trip stats: … textEqual=yes, fileEqual=yes, unknownPreserved=yes, passed=yes`。
+- 回归：`tools/verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式，7 条 solar 基线未变）；存档验证 `verify_scene.ps1` 仍通过。
+- 未做（P1-2 起）：组件参数段、`Material::name`/`Object::serialId` 的实际赋值、`--scene=` 入口。
