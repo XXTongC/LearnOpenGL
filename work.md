@@ -11645,3 +11645,10 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - 验证：`--verify-world-scene-builder` `passed=yes`；`--verify-scene-asset-build` `passed=yes`（objects=7, meshes=3, loadedMeshes=1）；`--verify-scene-asset-roundtrip` `passed=yes`；`tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式，8 条 solar 基线未动）；`--scene=... --use-world-scene-builder` 正常启动冒烟不崩，日志显示文档 9 actor 世界载入。
 - 未做（后续）：P2-5 两阶段引用解析与 `unresolved` 计数、P2-6 资产清单对齐；WorldSceneBuilder 只替换 `sceneOffScreen` 渲染内容，编辑器/相机/灯光 rig 未从 World 同步；`InstancedMesh` 暂按普通 Mesh 处理。
 
+### 2026-12-13 P2-5 两阶段引用解析（保存系统）
+
+- `SceneAssetWorldBuilder`：`build` 在 `createPersistentLevel` 后先调 `collectReferences(asset, context, local)` 建 object/geometry/material 三张 id→声明表，再进 Pass1；新增 `ReferenceStatus{Resolved,MissingHandle,MissingFile,InvalidReference}` + `classifyReference`（`asset:` 经 `AssetRegistry` kind 白名单、否则仓库相对路径、先 `std::filesystem::exists`），`resolveTextureReference`/`resolveMeshReference` 改为复用同一分类。
+- 失败计数：新增 `noteUnresolved`，三类失败分别计 `unresolvedMissingDeclarations`/`unresolvedMissingHandles`/`unresolvedMissingFiles` 并 push `"<原因>: <引用点>"` 到 `unresolvedDetails`；`SceneAssetBuildStats` 增 `unresolvedRefs`/三类计数/`unresolvedDetails` 并纳入 `operator==`。材质贴图按 material 声明校验一次，未绑定 class 跳过贴图校验。
+- `--verify-scene-asset-build`：主场景保持两处预期缺失文件 → `unresolvedRefs=2, unresolvedMissingFiles=2`、明细 2 条；前向引用子构建 → `unresolvedRefs=0`；悬空负例子构建 → `unresolvedRefs=6`（声明/句柄/文件各 2）、节点保留不崩。报告追加 `unresolvedRefs=..., unresolvedMissingDeclarations=..., unresolvedMissingFiles=..., unresolvedMissingHandles=..., unresolvedForward=..., unresolvedNegative=...`。
+- 验证：`--verify-scene-asset-build` `passed=yes`（objects=7, meshes=3, unresolvedRefs=2）；`--verify-scene-asset-roundtrip` `passed=yes`；`--verify-world-scene-builder` `passed=yes`；`tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式，8 条 solar 基线未动）。
+- 未做（后续）：P2-6 资产清单与 `AssetRegistry` 对齐；`unresolvedDetails` 尚未写回文档/编辑器；`missingTextures` 与 `unresolvedMissingFiles` 同时保留（贴图应用计数 vs 引用扫描计数）。

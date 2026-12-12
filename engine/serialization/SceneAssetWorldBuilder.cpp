@@ -127,6 +127,73 @@ namespace
 		return std::make_shared<GLframework::PBRMaterial>();
 	}
 
+	// P2-5: shared reference classification used by both the resolution phase and
+	// the reference pre-pass. "asset:" handles resolve through the optional
+	// registry with an explicit kind whitelist; everything else is a repository
+	// relative path. The failure classes stay separate (unknown handle / wrong
+	// kind versus a path that no longer exists) so diagnostics stay actionable.
+	enum class ReferenceStatus
+	{
+		Resolved,
+		MissingHandle,
+		MissingFile,
+		InvalidReference,
+	};
+
+	bool isTextureReferenceKind(GLengine::AssetKind kind)
+	{
+		return kind == GLengine::AssetKind::Texture;
+	}
+
+	bool isMeshReferenceKind(GLengine::AssetKind kind)
+	{
+		return kind == GLengine::AssetKind::Mesh
+			|| kind == GLengine::AssetKind::Object
+			|| kind == GLengine::AssetKind::LegacyObject;
+	}
+
+	ReferenceStatus classifyReference(
+		GLengine::AssetRegistry* assets,
+		const std::string& reference,
+		bool textureReference,
+		std::string* resolvedPath)
+	{
+		if (resolvedPath == nullptr)
+		{
+			return ReferenceStatus::InvalidReference;
+		}
+		std::string path = reference;
+		if (GLengine::isAssetHandle(reference))
+		{
+			if (assets == nullptr)
+			{
+				return ReferenceStatus::MissingHandle;
+			}
+			const GLengine::AssetDescriptor* descriptor =
+				assets->find(GLengine::AssetHandle{ reference });
+			const bool kindMatches = descriptor != nullptr
+				&& (textureReference
+					? isTextureReferenceKind(descriptor->kind)
+					: isMeshReferenceKind(descriptor->kind));
+			if (descriptor == nullptr || descriptor->path.empty() || !kindMatches)
+			{
+				return ReferenceStatus::MissingHandle;
+			}
+			path = descriptor->path;
+		}
+		if (path.empty())
+		{
+			return ReferenceStatus::InvalidReference;
+		}
+		*resolvedPath = path;
+		std::error_code existsError;
+		if (!std::filesystem::exists(path, existsError))
+		{
+			return ReferenceStatus::MissingFile;
+		}
+		return ReferenceStatus::Resolved;
+	}
+
 	// P2-2: one "texture.<slot>" reference becomes a live texture. "asset:..."
 	// handles are looked up in the optional AssetRegistry (Texture assets only);
 	// anything else is treated as a repository relative path. Texture's upload
@@ -141,28 +208,8 @@ namespace
 		{
 			return false;
 		}
-		std::string path = reference;
-		if (GLengine::isAssetHandle(reference))
-		{
-			if (assets == nullptr)
-			{
-				return false;
-			}
-			const GLengine::AssetDescriptor* descriptor = assets->find(GLengine::AssetHandle{ reference });
-			if (descriptor == nullptr
-				|| descriptor->kind != GLengine::AssetKind::Texture
-				|| descriptor->path.empty())
-			{
-				return false;
-			}
-			path = descriptor->path;
-		}
-		if (path.empty())
-		{
-			return false;
-		}
-		std::error_code existsError;
-		if (!std::filesystem::exists(path, existsError))
+		std::string path;
+		if (classifyReference(assets, reference, true, &path) != ReferenceStatus::Resolved)
 		{
 			return false;
 		}
@@ -189,36 +236,157 @@ namespace
 		{
 			return false;
 		}
-		std::string resolved = reference;
-		if (GLengine::isAssetHandle(reference))
-		{
-			if (assets == nullptr)
-			{
-				return false;
-			}
-			const GLengine::AssetDescriptor* descriptor =
-				assets->find(GLengine::AssetHandle{ reference });
-			if (descriptor == nullptr
-				|| descriptor->path.empty()
-				|| (descriptor->kind != GLengine::AssetKind::Mesh
-					&& descriptor->kind != GLengine::AssetKind::Object
-					&& descriptor->kind != GLengine::AssetKind::LegacyObject))
-			{
-				return false;
-			}
-			resolved = descriptor->path;
-		}
-		if (resolved.empty())
-		{
-			return false;
-		}
-		std::error_code existsError;
-		if (!std::filesystem::exists(resolved, existsError))
+		std::string resolved;
+		if (classifyReference(assets, reference, false, &resolved) != ReferenceStatus::Resolved)
 		{
 			return false;
 		}
 		*path = resolved;
 		return true;
+	}
+
+	// P2-5: every unresolved reference is counted once and recorded with its
+	// reference point ("object id=.. geometry id=..") and the failure class, so a
+	// caller can report why a node lost its geometry/material/texture instead of
+	// only seeing a downgraded count.
+	void noteUnresolved(
+		SceneAssetBuildStats& stats,
+		const std::string& reason,
+		const std::string& detail)
+	{
+		++stats.unresolvedRefs;
+		stats.unresolvedDetails.push_back(reason + ": " + detail);
+	}
+
+	// P2-5 phase one: declaration tables for the whole document before anything is
+	// resolved. This makes forward references (an object declared before the
+	// geometry/material it points at) resolve exactly like backward references and
+	// lets the build report every dangling reference up front. Material textures
+	// are validated per declaration rather than per mesh instance so a shared
+	// material is not counted once per object that uses it.
+	void collectReferences(
+		const SceneAsset& asset,
+		const SceneAssetBuildContext& context,
+		SceneAssetBuildStats& stats)
+	{
+		std::map<int, const SceneAssetObject*> objectDeclarations;
+		std::map<int, const SceneAssetGeometry*> geometryDeclarations;
+		std::map<int, const SceneAssetMaterial*> materialDeclarations;
+		for (const SceneAssetObject& object : asset.objects)
+		{
+			objectDeclarations[object.id] = &object;
+		}
+		for (const SceneAssetGeometry& geometry : asset.geometries)
+		{
+			geometryDeclarations[geometry.id] = &geometry;
+		}
+		for (const SceneAssetMaterial& material : asset.materials)
+		{
+			materialDeclarations[material.id] = &material;
+		}
+
+		for (const std::pair<const int, const SceneAssetObject*>& entry : objectDeclarations)
+		{
+			const SceneAssetObject& object = *entry.second;
+			if (object.geometry != 0 && geometryDeclarations.count(object.geometry) == 0)
+			{
+				++stats.unresolvedMissingDeclarations;
+				noteUnresolved(stats, "missing declaration",
+					"object id=" + std::to_string(object.id)
+					+ " geometry id=" + std::to_string(object.geometry));
+			}
+			if (object.material != 0 && materialDeclarations.count(object.material) == 0)
+			{
+				++stats.unresolvedMissingDeclarations;
+				noteUnresolved(stats, "missing declaration",
+					"object id=" + std::to_string(object.id)
+					+ " material id=" + std::to_string(object.material));
+			}
+		}
+
+		for (const std::pair<const int, const SceneAssetMaterial*>& entry : materialDeclarations)
+		{
+			GLframework::MaterialType type{};
+			if (!materialTypeFromClassName(entry.second->className, &type))
+			{
+				// Unbound classes keep param.* untouched (P2-1) and have no texture
+				// schema to validate.
+				continue;
+			}
+			for (const std::pair<std::string, GLengine::Serialization::PropertyValue>& field :
+				entry.second->parameters.entries())
+			{
+				if (field.first.rfind("texture.", 0) != 0)
+				{
+					continue;
+				}
+				if (field.second.kind != GLengine::Serialization::PropertyKind::String
+					&& field.second.kind != GLengine::Serialization::PropertyKind::AssetRef)
+				{
+					++stats.unresolvedMissingDeclarations;
+					noteUnresolved(stats, "missing declaration",
+						"material id=" + std::to_string(entry.first)
+						+ " " + field.first + " is not a string reference");
+					continue;
+				}
+				std::string path;
+				const ReferenceStatus status =
+					classifyReference(context.assets, field.second.s, true, &path);
+				if (status == ReferenceStatus::MissingHandle)
+				{
+					++stats.unresolvedMissingHandles;
+					noteUnresolved(stats, "missing handle",
+						"material id=" + std::to_string(entry.first)
+						+ " " + field.first + "=" + field.second.s);
+				}
+				else if (status == ReferenceStatus::MissingFile)
+				{
+					++stats.unresolvedMissingFiles;
+					noteUnresolved(stats, "missing file",
+						"material id=" + std::to_string(entry.first)
+						+ " " + field.first + "=" + path);
+				}
+				else if (status == ReferenceStatus::InvalidReference)
+				{
+					++stats.unresolvedMissingDeclarations;
+					noteUnresolved(stats, "missing declaration",
+						"material id=" + std::to_string(entry.first)
+						+ " " + field.first + " is empty");
+				}
+			}
+		}
+
+		for (const std::pair<const int, const SceneAssetGeometry*>& entry : geometryDeclarations)
+		{
+			if (entry.second->source.kind != GLengine::Serialization::GeometryKind::Loaded)
+			{
+				continue;
+			}
+			std::string path;
+			const ReferenceStatus status =
+				classifyReference(context.assets, entry.second->source.path, false, &path);
+			if (status == ReferenceStatus::MissingHandle)
+			{
+				++stats.unresolvedMissingHandles;
+				noteUnresolved(stats, "missing handle",
+					"geometry id=" + std::to_string(entry.first)
+					+ " path=" + entry.second->source.path);
+			}
+			else if (status == ReferenceStatus::MissingFile)
+			{
+				++stats.unresolvedMissingFiles;
+				noteUnresolved(stats, "missing file",
+					"geometry id=" + std::to_string(entry.first)
+					+ " path=" + path);
+			}
+			else if (status == ReferenceStatus::InvalidReference)
+			{
+				++stats.unresolvedMissingDeclarations;
+				noteUnresolved(stats, "missing declaration",
+					"geometry id=" + std::to_string(entry.first)
+					+ " has an empty loaded path");
+			}
+		}
 	}
 
 	// Material binding is schema driven: the document's param.* bag is applied
@@ -467,6 +635,11 @@ namespace GLengine
 				&& textureRefs == other.textureRefs
 				&& missingTextures == other.missingTextures
 				&& loadedMeshes == other.loadedMeshes
+				&& unresolvedRefs == other.unresolvedRefs
+				&& unresolvedMissingDeclarations == other.unresolvedMissingDeclarations
+				&& unresolvedMissingFiles == other.unresolvedMissingFiles
+				&& unresolvedMissingHandles == other.unresolvedMissingHandles
+				&& unresolvedDetails == other.unresolvedDetails
 				&& unsupportedClasses == other.unsupportedClasses;
 		}
 
@@ -491,6 +664,12 @@ namespace GLengine
 			// today (Level has no removeActor); it drops the previous scene with
 			// all of its actors before the new one is spawned.
 			Level& level = world.createPersistentLevel("Scene Asset");
+
+			// P2-5 phase one: collect and validate every cross reference before any
+			// actor/component is spawned. Forward references therefore resolve like
+			// backward ones, and dangling references are counted with a diagnostic
+			// while their nodes are still kept (never dropped, never a crash).
+			collectReferences(asset, context, local);
 
 			std::map<int, SceneComponent*> objectComponents;
 			std::map<int, int> declaredParents;

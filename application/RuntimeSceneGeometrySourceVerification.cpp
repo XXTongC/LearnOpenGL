@@ -679,6 +679,16 @@ namespace
 		expected.textureRefs = 2;
 		expected.missingTextures = 1;
 		expected.loadedMeshes = 1;
+		// P2-5: the only unresolved references in the valid document are the two
+		// intentionally dangling files (one texture, one loaded geometry).
+		expected.unresolvedRefs = 2;
+		expected.unresolvedMissingDeclarations = 0;
+		expected.unresolvedMissingFiles = 2;
+		expected.unresolvedMissingHandles = 0;
+		expected.unresolvedDetails.push_back(
+			"missing file: material id=1 texture.normal=Texture/missing_texture.png");
+		expected.unresolvedDetails.push_back(
+			"missing file: geometry id=3 path=fbx/missing_model.fbx");
 		expected.skippedMeshes = 1;
 		expected.lightsCreated = 1;
 		expected.camerasCreated = 1;
@@ -1022,6 +1032,103 @@ namespace
 				+ ", loaded=" + std::to_string(stats.loadedMeshes);
 		}
 
+		// P2-5: two-phase reference resolution. Phase one collects declaration
+		// tables for the whole document, so a forward reference resolves exactly
+		// like a backward one; phase two counts and records every reference that
+		// cannot resolve (missing declaration / missing handle / missing file)
+		// while keeping the nodes in the world.
+		SceneAsset forwardAsset;
+		forwardAsset.name = "Forward Reference";
+		SceneAssetObject forwardObject;
+		forwardObject.id = 1;
+		forwardObject.className = "Mesh";
+		forwardObject.name = "Forward Mesh";
+		forwardObject.geometry = 1;
+		forwardObject.material = 1;
+		forwardAsset.objects.push_back(forwardObject);
+		SceneAssetGeometry forwardGeometry;
+		forwardGeometry.id = 1;
+		forwardGeometry.source = GLengine::Serialization::GeometrySource::sphere(0.5f, 12, 16);
+		forwardAsset.geometries.push_back(forwardGeometry);
+		SceneAssetMaterial forwardMaterial;
+		forwardMaterial.id = 1;
+		forwardMaterial.className = "PBR";
+		forwardMaterial.name = "Forward Material";
+		forwardMaterial.parameters.setFloat("roughness", 0.4f);
+		forwardAsset.materials.push_back(forwardMaterial);
+		GLengine::World forwardWorld("Forward Ref Verification");
+		SceneAssetBuildContext subContext;
+		subContext.renderer = context.renderResources.renderer().get();
+		subContext.assets = &assetRegistry;
+		SceneAssetBuildStats forwardStats;
+		std::string forwardError;
+		const bool forwardBuildOk = SceneAssetWorldBuilder::build(
+			forwardAsset, forwardWorld, subContext, &forwardStats, &forwardError);
+		const bool forwardRefOk = forwardBuildOk
+			&& forwardStats.meshesCreated == 1
+			&& forwardStats.unresolvedRefs == 0;
+
+		SceneAsset danglingAsset;
+		danglingAsset.name = "Dangling References";
+		SceneAssetObject danglingObject;
+		danglingObject.id = 1;
+		danglingObject.className = "Mesh";
+		danglingObject.name = "Dangling Mesh";
+		danglingObject.geometry = 99;
+		danglingObject.material = 98;
+		danglingAsset.objects.push_back(danglingObject);
+		SceneAssetGeometry danglingGeometry;
+		danglingGeometry.id = 2;
+		danglingGeometry.source =
+			GLengine::Serialization::GeometrySource::loaded("asset:mesh:verify:not-registered");
+		danglingAsset.geometries.push_back(danglingGeometry);
+		SceneAssetGeometry missingLoadedGeometry;
+		missingLoadedGeometry.id = 3;
+		missingLoadedGeometry.source =
+			GLengine::Serialization::GeometrySource::loaded("fbx/also_missing.fbx");
+		danglingAsset.geometries.push_back(missingLoadedGeometry);
+		SceneAssetMaterial danglingMaterial;
+		danglingMaterial.id = 1;
+		danglingMaterial.className = "PBR";
+		danglingMaterial.name = "Dangling Material";
+		danglingMaterial.parameters.setString("texture.albedo", "asset:texture:verify:not-registered");
+		danglingMaterial.parameters.setString("texture.roughness", "Texture/nope.png");
+		danglingAsset.materials.push_back(danglingMaterial);
+		GLengine::World danglingWorld("Dangling Ref Verification");
+		SceneAssetBuildStats danglingStats;
+		std::string danglingError;
+		const bool danglingBuildOk = SceneAssetWorldBuilder::build(
+			danglingAsset, danglingWorld, subContext, &danglingStats, &danglingError);
+		// object->geometry 99 and object->material 98 are undeclared (2), the two
+		// "asset:" handles are unknown (2) and the two raw paths are missing (2).
+		const bool danglingRefOk = danglingBuildOk
+			&& danglingStats.unresolvedRefs == 6
+			&& danglingStats.unresolvedMissingDeclarations == 2
+			&& danglingStats.unresolvedMissingHandles == 2
+			&& danglingStats.unresolvedMissingFiles == 2
+			&& danglingStats.unresolvedDetails.size() == 6u
+			&& danglingStats.skippedMeshes == 1;
+
+		const bool unresolvedOk = buildOk
+			&& statsOk
+			&& stats.unresolvedRefs == 2
+			&& stats.unresolvedMissingDeclarations == 0
+			&& stats.unresolvedMissingFiles == 2
+			&& stats.unresolvedMissingHandles == 0
+			&& stats.unresolvedDetails.size() == 2u
+			&& forwardRefOk
+			&& danglingRefOk;
+		std::string unresolvedDetail;
+		if (!unresolvedOk)
+		{
+			unresolvedDetail = "main=" + std::to_string(stats.unresolvedRefs)
+				+ "/" + std::to_string(stats.unresolvedMissingDeclarations)
+				+ "/" + std::to_string(stats.unresolvedMissingHandles)
+				+ "/" + std::to_string(stats.unresolvedMissingFiles)
+				+ ", forward=" + (forwardRefOk ? "ok" : "bad")
+				+ ", dangling=" + (danglingRefOk ? "ok" : "bad");
+		}
+
 		// P2-0: material type field registry round trip. Capture five non-default
 		// fields of a PBRMaterial, apply them to a fresh instance and compare the
 		// values field by field; no rendering behavior is involved.
@@ -1071,6 +1178,7 @@ namespace
 			&& materialDispatchOk
 			&& textureRoundTripOk
 			&& geometryRoundTripOk
+			&& unresolvedOk
 			&& materialRoundTripOk;
 
 		std::string report = "Scene asset build stats: objects="
@@ -1103,6 +1211,12 @@ namespace
 			+ ", textureRoundTrip=" + (textureRoundTripOk ? "yes" : "no")
 			+ ", loadedMeshes=" + std::to_string(stats.loadedMeshes)
 			+ ", geometryRoundTrip=" + (geometryRoundTripOk ? "yes" : "no")
+			+ ", unresolvedRefs=" + std::to_string(stats.unresolvedRefs)
+			+ ", unresolvedMissingDeclarations=" + std::to_string(stats.unresolvedMissingDeclarations)
+			+ ", unresolvedMissingFiles=" + std::to_string(stats.unresolvedMissingFiles)
+			+ ", unresolvedMissingHandles=" + std::to_string(stats.unresolvedMissingHandles)
+			+ ", unresolvedForward=" + std::to_string(forwardStats.unresolvedRefs)
+			+ ", unresolvedNegative=" + std::to_string(danglingStats.unresolvedRefs)
 			+ ", materials=" + std::to_string(stats.materialsCreated)
 			+ ", unsupportedMaterials=" + std::to_string(stats.unsupportedMaterials)
 			+ ", path=" + path
@@ -1122,6 +1236,10 @@ namespace
 		if (!passed && !geometryRoundTripOk && !geometryDetail.empty())
 		{
 			report += ", geometryDetail=" + geometryDetail;
+		}
+		if (!passed && !unresolvedOk && !unresolvedDetail.empty())
+		{
+			report += ", unresolvedDetail=" + unresolvedDetail;
 		}
 		reportLine(report);
 		if (!passed)

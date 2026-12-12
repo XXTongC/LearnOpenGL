@@ -68,6 +68,19 @@ namespace GLengine
 			// not increment this counter; a missing/unreadable file is counted by
 			// skippedMeshes and keeps the object as a plain actor.
 			int loadedMeshes{ 0 };
+			// P2-5: two-phase reference resolution. Phase one collects every
+			// document reference (object->geometry/material, material->texture,
+			// geometry->loaded path) into declaration tables; phase two resolves
+			// them. A reference whose target id is not declared, whose "asset:"
+			// handle is unknown/wrong kind, or whose file does not exist is reported
+			// instead of only downgrading in place. unresolvedRefs is the sum and
+			// unresolvedDetails lists one "point: reason" line per failure; the
+			// node itself is still kept, so resolution never drops scene content.
+			int unresolvedRefs{ 0 };
+			int unresolvedMissingDeclarations{ 0 };
+			int unresolvedMissingFiles{ 0 };
+			int unresolvedMissingHandles{ 0 };
+			std::vector<std::string> unresolvedDetails;
 			std::vector<std::string> unsupportedClasses;
 
 			bool operator==(const SceneAssetBuildStats& other) const;
