@@ -3,6 +3,12 @@
 #include <memory>
 #include <string>
 
+// ADR-013: the v2 scene document (engine/serialization/SceneArchive + the
+// editor document layer, P1/P3) is the single source of truth for saved
+// scenes. This v1 "scene package" format is kept only as a World mirror export
+// (verification, debug dumps, legacy tooling); it is not the save format and
+// must not gain new fields that only exist here.
+
 namespace GLframework
 {
 	class Light;

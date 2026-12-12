@@ -608,8 +608,19 @@ namespace GL_SOLAR
 		}
 
 		const float scaledDelta = deltaSeconds * build.timeScale;
-		build.simulationTimeSeconds += scaledDelta;
-		const float timeSeconds = build.simulationTimeSeconds;
+		float timeSeconds = 0.0f;
+		if (build.deterministicTime)
+		{
+			// Frame-indexed clock: frame N always renders at N/60 s, so the
+			// capture is independent of how many startup ticks preceded it.
+			timeSeconds = build.deterministicTimeSeconds * build.timeScale;
+			build.simulationTimeSeconds = timeSeconds;
+		}
+		else
+		{
+			build.simulationTimeSeconds += scaledDelta;
+			timeSeconds = build.simulationTimeSeconds;
+		}
 
 		if (build.sun)
 		{
@@ -627,7 +638,7 @@ namespace GL_SOLAR
 			const float orbitAngle = body.orbitAngleRadians
 				+ 2.0f * glm::pi<float>() * timeSeconds / body.orbitPeriodSeconds;
 			body.position = orbitPosition(scaledOrbitRadius(build, body.orbitRadius), orbitAngle);
-			body.spinPhaseRadians += body.spinRadiansPerSecond * scaledDelta;
+			body.spinPhaseRadians = body.spinRadiansPerSecond * timeSeconds;
 
 			if (body.pivot)
 			{
@@ -688,6 +699,8 @@ namespace GL_SOLAR
 			);
 			beltFrustum = &beltFrustumStorage;
 		}
+		// Reset the per-frame statistic: it is summed across the three groups.
+		build.beltVisibleInstances = 0;
 		for (auto& group : build.asteroidGroups)
 		{
 			if (!group.mesh)

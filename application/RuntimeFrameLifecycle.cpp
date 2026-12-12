@@ -92,7 +92,12 @@ namespace GL_RUNTIME
 		}
 
 		const float deltaSeconds = state.frameClock().tick(makeFrameClockConfig(config));
-		RuntimeSolarSystemVerification::advanceFrame(context, config.verification, deltaSeconds);
+		RuntimeSolarSystemVerification::advanceFrame(
+			context,
+			config.verification,
+			deltaSeconds,
+			state.renderedFrameCount() + 1
+		);
 
 		RuntimeFrameRunner::run(
 			context,

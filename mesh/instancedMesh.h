@@ -1,6 +1,8 @@
-﻿#pragma once
+#pragma once
 #include "mesh.h"
+#include <algorithm>
 #include <string>
+#include <vector>
 namespace GLframework
 {
 	class InstancedMesh : public Mesh
@@ -10,7 +12,8 @@ namespace GLframework
 			:Mesh(geometry,material),mInstanceCount(instanceCount),mMatricesUpdateState(matricesUpdateState)
 		{
 			this->setType(GLframework::ObjectType::InstancedMesh);
-			mInstanceMatrices.resize(instanceCount);
+			mMatrixCapacity = instanceCount;
+			mInstanceMatrices.assign(instanceCount, glm::mat4(0.0f));
 
 			glGenBuffers(1, &mMatrixVbo);
 			glBindBuffer(GL_ARRAY_BUFFER, mMatrixVbo);
@@ -33,19 +36,32 @@ namespace GLframework
 			
 		}
 		// Uploads a (possibly compacted) matrix list and sets the draw instance
-		// count. The GPU buffer is allocated for the full capacity in the
-		// constructor, so a smaller list only writes its prefix; the scene keeps
-		// the full list and uses this to draw only the frustum-visible instances.
+		// count. The buffer keeps its full capacity; the unused tail is rewritten
+		// as zero matrices because some drivers step the attribute divisor over
+		// the whole allocation, which would otherwise mix in stale or undefined
+		// bytes and make the belt capture differ between runs.
 		void uploadMatrices(const std::vector<glm::mat4>& matrices)
 		{
 			const unsigned int count = static_cast<unsigned int>(matrices.size());
 			mInstanceCount = count;
-			if (count == 0)
+			if (count == 0 || mMatrixCapacity == 0)
 			{
 				return;
 			}
+			if (mUploadScratch.size() != mMatrixCapacity)
+			{
+				mUploadScratch.assign(mMatrixCapacity, glm::mat4(0.0f));
+			}
+			std::fill(mUploadScratch.begin(), mUploadScratch.end(), glm::mat4(0.0f));
+			const unsigned int copied = std::min(count, mMatrixCapacity);
+			std::copy(matrices.begin(), matrices.begin() + copied, mUploadScratch.begin());
 			glBindBuffer(GL_ARRAY_BUFFER, mMatrixVbo);
-			glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(glm::mat4) * count, matrices.data());
+			glBufferSubData(
+				GL_ARRAY_BUFFER,
+				0,
+				sizeof(glm::mat4) * mMatrixCapacity,
+				mUploadScratch.data()
+			);
 			glBindBuffer(GL_ARRAY_BUFFER, 0);
 		}
 
@@ -61,6 +77,8 @@ namespace GLframework
 	private:
 		unsigned int	mInstanceCount{ 0 };
 		unsigned int	mMatrixVbo{ 0 };
+		unsigned int	mMatrixCapacity{ 0 };
+		std::vector<glm::mat4> mUploadScratch{};
 		//1 : uniformway, 0 : attribway
 		int				mMatricesUpdateState = 1;
 	};

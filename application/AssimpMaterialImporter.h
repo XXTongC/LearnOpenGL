@@ -21,7 +21,7 @@ namespace GL_APPLICATION
 
 	struct AssimpMaterialImportOptions
 	{
-		AssimpMaterialImportMode mode{ AssimpMaterialImportMode::LegacyPhong };
+		AssimpMaterialImportMode mode{ AssimpMaterialImportMode::PBRMetallicRoughness };
 		bool enablePbrIbl{ true };
 		float defaultAlphaCutoff{ 0.5f };
 		bool useDefaultPhongTextures{ true };

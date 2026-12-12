@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include <memory>
 #include <string>
@@ -119,6 +119,12 @@ namespace GL_SOLAR
 		float beltOuterRadius{ 0.0f };
 		int meshCount{ 0 };
 		float simulationTimeSeconds{ 0.0f };
+		// Verification captures must be bit-identical across runs, so when
+		// deterministicTime is set every animated value is derived from an
+		// exact frame-indexed time instead of accumulating real deltas
+		// (which differ by one tick when startup frame counts vary).
+		bool deterministicTime{ false };
+		float deterministicTimeSeconds{ 0.0f };
 		// Layout that produced this build, plus the derived numbers the runtime
 		// needs to frame it (overview distance) and animate it (Earth orbit and
 		// moon orbit are not constants across layouts).

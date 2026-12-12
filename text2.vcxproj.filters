@@ -351,6 +351,30 @@
     <ClCompile Include="engine\ScenePackage.cpp">
       <Filter>cppfile\GLengine</Filter>
     </ClCompile>
+    <ClCompile Include="engine\serialization\PropertyBag.cpp">
+      <Filter>cppfile\GLengine</Filter>
+    </ClCompile>
+    <ClCompile Include="engine\serialization\SceneClassRegistry.cpp">
+      <Filter>cppfile\GLengine</Filter>
+    </ClCompile>
+    <ClCompile Include="engine\serialization\GeometrySource.cpp">
+      <Filter>cppfile\GLengine</Filter>
+    </ClCompile>
+    <ClCompile Include="engine\serialization\SceneArchive.cpp">
+      <Filter>cppfile\GLengine</Filter>
+    </ClCompile>
+    <ClCompile Include="engine\serialization\ProjectPaths.cpp">
+      <Filter>cppfile\GLengine</Filter>
+    </ClCompile>
+    <ClCompile Include="engine\serialization\ContentHash.cpp">
+      <Filter>cppfile\GLengine</Filter>
+    </ClCompile>
+    <ClCompile Include="application\RuntimeScenePathLayerVerification.cpp">
+      <Filter>cppfile\application</Filter>
+    </ClCompile>
+    <ClCompile Include="application\RuntimeSceneGeometrySourceVerification.cpp">
+      <Filter>cppfile\application</Filter>
+    </ClCompile>
     <ClCompile Include="engine\SceneComponent.cpp">
       <Filter>cppfile\GLengine</Filter>
     </ClCompile>
@@ -1222,6 +1246,30 @@
     </ClInclude>
     <ClInclude Include="engine\ScenePackage.h">
       <Filter>include\GLengine</Filter>
+    </ClInclude>
+    <ClInclude Include="engine\serialization\PropertyBag.h">
+      <Filter>include\GLengine</Filter>
+    </ClInclude>
+    <ClInclude Include="engine\serialization\SceneClassRegistry.h">
+      <Filter>include\GLengine</Filter>
+    </ClInclude>
+    <ClInclude Include="engine\serialization\GeometrySource.h">
+      <Filter>include\GLengine</Filter>
+    </ClInclude>
+    <ClInclude Include="engine\serialization\SceneArchive.h">
+      <Filter>include\GLengine</Filter>
+    </ClInclude>
+    <ClInclude Include="engine\serialization\ProjectPaths.h">
+      <Filter>include\GLengine</Filter>
+    </ClInclude>
+    <ClInclude Include="engine\serialization\ContentHash.h">
+      <Filter>include\GLengine</Filter>
+    </ClInclude>
+    <ClInclude Include="application\RuntimeScenePathLayerVerification.h">
+      <Filter>include\application</Filter>
+    </ClInclude>
+    <ClInclude Include="application\RuntimeSceneGeometrySourceVerification.h">
+      <Filter>include\application</Filter>
     </ClInclude>
     <ClInclude Include="engine\SceneComponent.h">
       <Filter>include\GLengine</Filter>

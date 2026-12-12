@@ -1,0 +1,296 @@
+#include "RuntimeSceneGeometrySourceVerification.h"
+
+#include <cmath>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "../engine/serialization/GeometrySource.h"
+#include "../engine/serialization/SceneArchive.h"
+#include "../framework/geometry.h"
+#include "../materials/MaterialTypes.h"
+#include "../renderer/Renderer.h"
+#include "../tools/Logger/LogManager.h"
+#include "AppRuntimeContext.h"
+
+namespace
+{
+	void reportLine(const std::string& text)
+	{
+		LogInfo(text);
+		std::cout << text << std::endl;
+	}
+
+	bool nearlyEqual(float left, float right, float tolerance = 1.0e-4f)
+	{
+		return std::fabs(left - right) <= tolerance;
+	}
+
+	bool boundsMatch(
+		const std::shared_ptr<GLframework::Geometry>& left,
+		const std::shared_ptr<GLframework::Geometry>& right
+	)
+	{
+		if (!left || !right)
+		{
+			return false;
+		}
+
+		const auto leftMin = left->getBoundsMin();
+		const auto leftMax = left->getBoundsMax();
+		const auto rightMin = right->getBoundsMin();
+		const auto rightMax = right->getBoundsMax();
+		for (int axis = 0; axis < 3; ++axis)
+		{
+			if (!nearlyEqual(leftMin[axis], rightMin[axis]))
+			{
+				return false;
+			}
+			if (!nearlyEqual(leftMax[axis], rightMax[axis]))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	// P0-5 acceptance: a scene document built in memory must survive
+	// toText -> fromText -> write -> read with every value, array and nested
+	// component unchanged.
+	void reportArchiveRoundTrip()
+	{
+		using GLengine::Serialization::ArchiveObject;
+		using GLengine::Serialization::SceneArchive;
+
+		SceneArchive original;
+		original.sceneName = "P0 roundtrip \"probe\"";
+		original.tags = { "solar", "probe", "a=b" };
+		original.settings.setFloat("exposure", 1.25f);
+		original.settings.setInt("frames", 42);
+		original.settings.setBool("realScale", true);
+		original.settings.setVec3("sunPosition", GLengine::Vector3{ 1.5f, -2.0f, 3.25f });
+		original.settings.setColor3("ambient", GLengine::Vector3{ 0.1f, 0.2f, 0.3f });
+		original.settings.setString("profile", "pbr");
+		original.settings.setEnum("toneMapping", "Reinhard");
+		original.settings.setAssetRef("environment", "texture/solar system/8k_stars.jpg#a1b2");
+		original.settings.setObjectRef("focusedObject", 123456789ull);
+		original.settings.setStringList("groups", { "planets", "moons" });
+
+		ArchiveObject planet;
+		planet.className = "MeshActor";
+		planet.name = "Earth";
+		planet.properties.setVec3("location", GLengine::Vector3{ 0.0f, 0.0f, 24.0f });
+		planet.properties.setVec3("scale", GLengine::Vector3{ 1.2f, 1.2f, 1.2f });
+		planet.properties.setBool("castShadow", false);
+
+		ArchiveObject mesh;
+		mesh.className = "MeshComponent";
+		mesh.name = "Mesh Component";
+		mesh.properties.setEnum("geometry", "sphere(1.2;64x32)");
+		mesh.properties.setEnum("material", "pbrCelestial");
+		mesh.properties.setAssetRef("albedo", "texture/solar system/2k_earth_daymap.jpg");
+		planet.components.push_back(mesh);
+
+		ArchiveObject moon;
+		moon.className = "MeshActor";
+		moon.name = "Moon";
+		moon.properties.setString("parent", "Earth");
+		original.objects.push_back(planet);
+		original.objects.push_back(moon);
+
+		std::string failure;
+		SceneArchive fromTextArchive;
+		bool textOk = SceneArchive::fromText(original.toText(), fromTextArchive, &failure);
+		const bool textEqual = textOk && fromTextArchive == original;
+
+		const std::string path = "out/scene_archive_roundtrip.ini";
+		std::string writeError;
+		const bool writeOk = original.write(path, &writeError);
+
+		SceneArchive fromFileArchive;
+		std::string readError;
+		const bool readOk = SceneArchive::read(path, fromFileArchive, &readError);
+		const bool fileEqual = readOk && fromFileArchive == original;
+
+		const bool stableText = fileEqual && fromFileArchive.toText() == original.toText();
+		const bool passed = textOk && textEqual && writeOk && readOk && fileEqual && stableText;
+
+		std::string report = "Scene archive roundtrip stats: objects="
+			+ std::to_string(original.objects.size())
+			+ ", components=" + std::to_string(original.objects.empty() ? 0 : original.objects.front().components.size())
+			+ ", settings=" + std::to_string(original.settings.size())
+			+ ", tags=" + std::to_string(original.tags.size())
+			+ ", textEqual=" + (textEqual ? "yes" : "no")
+			+ ", fileEqual=" + (fileEqual ? "yes" : "no")
+			+ ", stableText=" + (stableText ? "yes" : "no")
+			+ ", passed=" + (passed ? "yes" : "no");
+		if (!passed)
+		{
+			if (!textOk) report += ", textError=" + failure;
+			if (!writeOk) report += ", writeError=" + writeError;
+			if (!readOk) report += ", readError=" + readError;
+		}
+		reportLine(report);
+	}
+
+	// Negative cases: the reader must reject malformed input and the writer must
+	// refuse values it cannot represent textually instead of dropping them.
+	void reportArchiveNegativeCases()
+	{
+		using GLengine::Serialization::PropertyKind;
+		using GLengine::Serialization::SceneArchive;
+
+		std::string error;
+		SceneArchive parsed;
+		const bool versionRejected = !SceneArchive::fromText(
+			"text2.scene\nversion abc\nscene \"x\"\n", parsed, &error);
+		const bool headerRejected = !SceneArchive::fromText("version 2\n", parsed, &error);
+		const bool kindRejected = !SceneArchive::fromText(
+			"text2.scene\nversion 2\nscene \"x\"\n[settings]\n  q = quaternion 1 2 3 4\n",
+			parsed, &error);
+		const bool truncatedRejected = !SceneArchive::fromText(
+			"text2.scene\nversion 2\nscene \"unterminated\n", parsed, &error);
+
+		SceneArchive structArchive;
+		structArchive.sceneName = "struct-reject";
+		structArchive.settings.setFloat("payload", 0.0f);
+		if (GLengine::Serialization::PropertyValue* value = structArchive.settings.find("payload"))
+		{
+			value->kind = PropertyKind::Struct;
+		}
+		const bool structRejected = structArchive.toText().empty()
+			&& !structArchive.write("out/scene_archive_struct_reject.ini", &error);
+
+		const bool passed = versionRejected && headerRejected && kindRejected
+			&& truncatedRejected && structRejected;
+		reportLine("Scene archive negative stats: versionRejected="
+			+ std::string(versionRejected ? "yes" : "no")
+			+ ", headerRejected=" + (headerRejected ? "yes" : "no")
+			+ ", kindRejected=" + (kindRejected ? "yes" : "no")
+			+ ", truncatedRejected=" + (truncatedRejected ? "yes" : "no")
+			+ ", structRejected=" + (structRejected ? "yes" : "no")
+			+ ", passed=" + (passed ? "yes" : "no"));
+	}
+}
+
+namespace GL_RUNTIME
+{
+	void RuntimeSceneGeometrySourceVerification::reportPreparedScene(
+		GLframework::AppRuntimeContext& context,
+		const RuntimeVerificationConfig& config
+	)
+	{
+		if (!config.scene.enableGeometrySource)
+		{
+			return;
+		}
+
+		const std::shared_ptr<GLframework::Shader> shader =
+			context.renderResources.renderer()->getShader(GLframework::MaterialType::PBRMaterial);
+		if (!shader)
+		{
+			reportLine("Scene geometry source stats: passed=no, reason=no-pbr-shader");
+			return;
+		}
+
+		struct Case
+		{
+			const char* name{ nullptr };
+			GLengine::Serialization::GeometrySource source{};
+			std::shared_ptr<GLframework::Geometry> direct{};
+		};
+
+		std::vector<Case> cases;
+		cases.push_back({ "box", GLengine::Serialization::GeometrySource::box(1.0f, 2.0f, 3.0f), {} });
+		cases.push_back({ "sphere", GLengine::Serialization::GeometrySource::sphere(2.5f, 24, 48), {} });
+		cases.push_back({ "irregularSphere",
+			GLengine::Serialization::GeometrySource::irregularSphere(1.5f, 16, 24, 1234u, 0.4f), {} });
+		cases.push_back({ "torus", GLengine::Serialization::GeometrySource::torus(4.0f, 0.05f, 64, 6), {} });
+		cases.push_back({ "ring", GLengine::Serialization::GeometrySource::ring(1.2f, 2.4f, 96), {} });
+		cases.push_back({ "plane", GLengine::Serialization::GeometrySource::plane(2.0f, 1.0f), {} });
+		cases.push_back({ "screenPlane", GLengine::Serialization::GeometrySource::screenPlane(), {} });
+
+		// Build the "direct" geometry with the factory call the source describes,
+		// then rebuild through the record and compare the result.
+		cases[0].direct = GLframework::Geometry::createBox(shader, 1.0f, 2.0f, 3.0f);
+		cases[1].direct = GLframework::Geometry::createSphere(shader, 2.5f, 24, 48);
+		cases[2].direct = GLframework::Geometry::createIrregularSphere(shader, 1.5f, 16, 24, 1234u, 0.4f);
+		cases[3].direct = GLframework::Geometry::createTorus(shader, 4.0f, 0.05f, 64, 6);
+		cases[4].direct = GLframework::Geometry::createRing(shader, 1.2f, 2.4f, 96);
+		cases[5].direct = GLframework::Geometry::createPlane(shader, 2.0f, 1.0f);
+		cases[6].direct = GLframework::Geometry::createScreenPlane(shader);
+
+		int rebuilt = 0;
+		int indicesMatched = 0;
+		int boundsMatched = 0;
+		int kindNamesMatched = 0;
+		std::string firstFailure;
+
+		for (const Case& item : cases)
+		{
+			const std::shared_ptr<GLframework::Geometry> rebuiltGeometry =
+				item.source.rebuild(shader);
+			if (rebuiltGeometry)
+			{
+				++rebuilt;
+			}
+			else if (firstFailure.empty())
+			{
+				firstFailure = std::string("rebuild-null:") + item.name;
+			}
+
+			if (rebuiltGeometry && item.direct
+				&& rebuiltGeometry->getIndicesCount() == item.direct->getIndicesCount())
+			{
+				++indicesMatched;
+			}
+			else if (firstFailure.empty())
+			{
+				firstFailure = std::string("indices-mismatch:") + item.name;
+			}
+
+			if (boundsMatch(item.direct, rebuiltGeometry))
+			{
+				++boundsMatched;
+			}
+			else if (firstFailure.empty())
+			{
+				firstFailure = std::string("bounds-mismatch:") + item.name;
+			}
+
+			const auto parsed = GLengine::Serialization::GeometrySource::kindFromName(
+				item.source.kindName());
+			if (parsed == item.source.kind)
+			{
+				++kindNamesMatched;
+			}
+			else if (firstFailure.empty())
+			{
+				firstFailure = std::string("kind-name-mismatch:") + item.name;
+			}
+		}
+
+		const int total = static_cast<int>(cases.size());
+		const bool passed = rebuilt == total
+			&& indicesMatched == total
+			&& boundsMatched == total
+			&& kindNamesMatched == total;
+
+		std::string report = "Scene geometry source stats: kinds=" + std::to_string(total)
+			+ ", rebuilt=" + std::to_string(rebuilt)
+			+ ", indicesMatched=" + std::to_string(indicesMatched)
+			+ ", boundsMatched=" + std::to_string(boundsMatched)
+			+ ", kindNamesMatched=" + std::to_string(kindNamesMatched)
+			+ ", passed=" + (passed ? "yes" : "no");
+		if (!firstFailure.empty())
+		{
+			report += ", firstFailure=" + firstFailure;
+		}
+		reportLine(report);
+
+		reportArchiveRoundTrip();
+
+		reportArchiveNegativeCases();
+	}
+}

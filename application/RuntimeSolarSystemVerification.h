@@ -26,11 +26,14 @@ namespace GL_RUNTIME
 
 		// Advances the orbital/spin animation and the orbit camera. Called once
 		// per frame with the frame delta, before rendering, so captures stay
-		// deterministic.
+		// deterministic. |frameNumber| is 1-based for the frame being rendered;
+		// verification pins the animation clock to it so a different number of
+		// startup ticks cannot move the stars or the belt by a pixel.
 		static void advanceFrame(
 			GLframework::AppRuntimeContext& context,
 			const RuntimeVerificationConfig& verification,
-			float deltaSeconds
+			float deltaSeconds,
+			unsigned int frameNumber
 		);
 
 		// Re-enables the renderer's per-pass GPU queries for the solar timing

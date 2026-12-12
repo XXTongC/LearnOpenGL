@@ -57,6 +57,8 @@ namespace
 		bool solarTimingProbe{ false };
 		bool solarRealScale{ false };
 		bool solarBelt{ false };
+		bool sceneGeometrySource{ false };
+		bool scenePathLayer{ false };
 	};
 
 	constexpr unsigned int kDeferredPbrOptions =
@@ -98,6 +100,8 @@ namespace
 		{ "--verify-engine-world-editor-create", "out/engine_world_editor_create_verification.ppm", kDeferredPbrOptions | OptionEngineWorldMinimalScene | OptionEngineWorldEditorCreate },
 		{ "--verify-engine-world-scene-package", "out/engine_world_scene_package_verification.ppm", kDeferredPbrOptions | OptionEngineWorldMinimalScene | OptionEngineWorldScenePackageRoundTrip },
 		{ "--verify-renderer-backend-registry-noop", "out/renderer_backend_registry_noop_verification.ppm", OptionRendererBackendNoOp },
+		{ "--verify-scene-geometry-source", "out/scene_geometry_source_verification.ppm", OptionNone, 0, 0.0f, false, false, false, true },
+		{ "--verify-scene-path-layer", "out/scene_path_layer_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, true },
 		{ "--verify-solar-system", "out/solar_system_verification.ppm", OptionSolarSystemScene },
 		{ "--verify-solar-system-earth", "out/solar_system_earth_verification.ppm", OptionSolarSystemScene | OptionSolarSystemEarthFocus },
 		{ "--verify-solar-system-jupiter", "out/solar_system_jupiter_verification.ppm", OptionSolarSystemScene | OptionSolarSystemJupiterFocus },
@@ -151,6 +155,7 @@ namespace
 		auto& engineWorld = verification.engineWorld;
 		auto& renderer = verification.renderer;
 		auto& solarSystem = verification.solarSystem;
+		auto& scene = verification.scene;
 		if (mode.capturePath != nullptr)
 		{
 			verification.capturePath = mode.capturePath;
@@ -231,6 +236,8 @@ namespace
 		{
 			config.rendererBackendKey = GL_RUNTIME::RuntimeRendererBackendKeys::testNoOpBackendKey();
 		}
+		scene.enableGeometrySource |= mode.sceneGeometrySource;
+	scene.enablePathLayer |= mode.scenePathLayer;
 	}
 
 	bool applyRequestedRuntimeVerificationModes(

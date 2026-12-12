@@ -79,8 +79,9 @@ namespace
 	{
 		bool active{ false };
 		bool animationLogged{ false };
-	bool beltCullLogged{ false };
+		bool beltCullLogged{ false };
 		bool orbitFadeLogged{ false };
+		int verificationFrameIndex{ 0 };
 		GL_SOLAR::SolarSystemBuildResult build{};
 		// Post-process settings owned by AppRuntimeContext; the solar panel
 		// edits them through the accessors below.
@@ -701,7 +702,8 @@ namespace GL_RUNTIME
 	void RuntimeSolarSystemVerification::advanceFrame(
 		GLframework::AppRuntimeContext& context,
 		const RuntimeVerificationConfig& verification,
-		float deltaSeconds
+		float deltaSeconds,
+		unsigned int frameNumber
 	)
 	{
 		if (!verification.solarSystem.enabled)
@@ -719,6 +721,19 @@ namespace GL_RUNTIME
 		{
 			state.animationLogged = true;
 			std::cout << "Solar system animation: advancing with delta=" << deltaSeconds << std::endl;
+		}
+
+		// Verification captures compare against golden hashes, so the animated
+		// state is pinned to the frame index instead of the accumulated clock:
+		// the startup path can tick a different number of frames before the
+		// capture and a one-tick drift is enough to move stars and belt rocks
+		// by a pixel.
+		if (verification.enabled)
+		{
+			state.verificationFrameIndex = static_cast<int>(frameNumber);
+			state.build.deterministicTime = true;
+			state.build.deterministicTimeSeconds =
+				static_cast<float>(frameNumber) * (1.0f / 60.0f);
 		}
 
 		GL_SOLAR::updateSolarSystem(state.build, deltaSeconds, context.cameraLights.camera);

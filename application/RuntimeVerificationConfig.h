@@ -19,6 +19,16 @@ namespace GL_RUNTIME
 		bool enableGpuTimingProbe{ false };
 	};
 
+	struct RuntimeSceneVerificationConfig
+	{
+		// P0-4: rebuild every procedural geometry kind from its GeometrySource
+		// record and compare indices/bounds with the direct factory output.
+		bool enableGeometrySource{ false };
+		// P0.5: project root discovery, "game:/" virtual paths, atomic writes and
+		// content hashed asset references.
+		bool enablePathLayer{ false };
+	};
+
 	struct RuntimeSolarSystemVerificationConfig
 	{
 		bool enabled{ false };
@@ -51,6 +61,7 @@ namespace GL_RUNTIME
 		RuntimeEngineWorldVerificationConfig engineWorld{};
 		RuntimeRendererVerificationConfig renderer{};
 		RuntimeSolarSystemVerificationConfig solarSystem{};
+		RuntimeSceneVerificationConfig scene{};
 	};
 }
 

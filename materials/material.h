@@ -75,7 +75,7 @@ namespace GLframework
 
 
 	private:
-		MaterialType	mType;
+		MaterialType	mType{ MaterialType::PhongMaterial };
 		//	DEPTH TEST relative
 		bool			mDepthTest{ true };
 		GLenum			mDepthFunc{ GL_LEQUAL };

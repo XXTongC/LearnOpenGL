@@ -50,6 +50,17 @@ namespace GL_RUNTIME
 		}
 
 		std::vector<unsigned char> pixels(static_cast<std::size_t>(width) * height * 3);
+		{
+			static bool loggedRenderer = false;
+			if (!loggedRenderer)
+			{
+				loggedRenderer = true;
+				const auto* rendererName = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+				const auto* vendorName = reinterpret_cast<const char*>(glGetString(GL_VENDOR));
+				reportLine(std::string("Capture GL renderer: ") + (rendererName ? rendererName : "?")
+					+ " / vendor: " + (vendorName ? vendorName : "?"));
+			}
+		}
 		GL_CALL(glBindFramebuffer(GL_FRAMEBUFFER, 0));
 		GL_CALL(glPixelStorei(GL_PACK_ALIGNMENT, 1));
 		GL_CALL(glReadBuffer(GL_BACK));

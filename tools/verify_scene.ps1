@@ -1,0 +1,91 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Runs the scene-serialization verification modes and fails on any non-passing line.
+
+.DESCRIPTION
+    verify_pbr.ps1 keeps owning the 34 rendering modes. This script covers the save-system
+    modes that live in the executable but not in that table:
+        --verify-scene-geometry-source   geometry recipe / bounds / archive roundtrip / negative cases
+        --verify-scene-path-layer        project root, game:/ paths, atomic write, backups, assets hash
+
+.EXAMPLE
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify_scene.ps1
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify_scene.ps1 -SkipBuild
+#>
+param(
+    [string]$Configuration = "Debug",
+    [string]$Platform = "x64",
+    [switch]$SkipBuild
+)
+
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $PSScriptRoot
+
+function Find-MSBuild {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $vswhere) {
+        $path = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find "MSBuild\**\Bin\MSBuild.exe" | Select-Object -First 1
+        if ($path) { return $path }
+    }
+    $candidate = "C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\MSBuild.exe"
+    if (Test-Path $candidate) { return $candidate }
+    throw "MSBuild not found."
+}
+
+$exe = Join-Path $root "$Platform\$Configuration\text2.exe"
+
+if (-not $SkipBuild) {
+    $msbuild = Find-MSBuild
+    $vcxproj = Join-Path $root "text2.vcxproj"
+    Write-Host "[build] $msbuild $vcxproj /p:Configuration=$Configuration /p:Platform=$Platform"
+    & $msbuild $vcxproj "/p:Configuration=$Configuration" "/p:Platform=$Platform" /m /v:m /nologo
+    if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE" }
+}
+
+if (-not (Test-Path $exe)) { throw "Executable not found: $exe" }
+
+function Invoke-SceneMode {
+    param([string]$Mode)
+    # Keep artifacts next to the other verification output.
+    $runDir = Join-Path $root "audit\run"
+    if (-not (Test-Path $runDir)) { $runDir = $root }
+    Write-Host "[run] $exe $Mode (cwd $runDir)"
+    $previous = Get-Location
+    Set-Location $runDir
+    $previousErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $output = & $exe $Mode 2>&1 | Out-String
+    }
+    finally {
+        $ErrorActionPreference = $previousErrorAction
+        Set-Location $previous
+    }
+    $output -split "`r?`n" | Where-Object { $_ -match "stats:" } | ForEach-Object { Write-Host "  $_" }
+    return $output
+}
+
+$failed = $false
+$checks = @(
+    @{ Mode = "--verify-scene-geometry-source"; Expect = @("Scene geometry source stats:.*passed=yes", "Scene archive roundtrip stats:.*passed=yes", "Scene archive negative stats:.*passed=yes") },
+    @{ Mode = "--verify-scene-path-layer"; Expect = @("Scene path layer stats:.*passed=yes") }
+)
+
+foreach ($check in $checks) {
+    $output = Invoke-SceneMode -Mode $check.Mode
+    foreach ($pattern in $check.Expect) {
+        if ($output -notmatch $pattern) {
+            Write-Host "[fail] missing '$pattern' in $($check.Mode)"
+            $failed = $true
+        }
+    }
+}
+
+if ($failed) {
+    Write-Host "Scene verification: FAILED"
+    exit 1
+}
+
+Write-Host "Scene verification: passed"
+exit 0

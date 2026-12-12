@@ -17,6 +17,7 @@
 #include "engine/Level.h"
 #include "engine/SceneComponent.h"
 #include "engine/Transform.h"
+#include "engine/serialization/SceneClassRegistry.h"
 #include "engine/World.h"
 #include "framework/object.h"
 #include "light/light.h"
@@ -367,75 +368,55 @@ namespace
 
 	std::string actorTypeName(const Actor& actor)
 	{
-		if (dynamic_cast<const MeshActor*>(&actor)) return "MeshActor";
-		if (dynamic_cast<const LightActor*>(&actor)) return "LightActor";
-		if (dynamic_cast<const CameraActor*>(&actor)) return "CameraActor";
-		if (dynamic_cast<const LegacyObjectActor*>(&actor)) return "LegacyObjectActor";
-		return "Actor";
+		const std::string registered = Serialization::TypeRegistry::instance().typeNameOf(
+			&actor,
+			Serialization::ObjectFamily::Actor);
+		return registered.empty() ? "Actor" : registered;
 	}
 
 	bool isTypedActorType(const std::string& actorType)
 	{
-		return actorType == "MeshActor"
-			|| actorType == "LightActor"
-			|| actorType == "CameraActor"
-			|| actorType == "LegacyObjectActor";
+		const Serialization::ClassSchema* schema =
+			Serialization::TypeRegistry::instance().find(actorType);
+		return schema != nullptr
+			&& schema->family == Serialization::ObjectFamily::Actor
+			&& schema->name != "Actor";
 	}
 
 	bool isKnownActorType(const std::string& actorType)
 	{
-		return actorType == "Actor" || isTypedActorType(actorType);
+		const Serialization::ClassSchema* schema =
+			Serialization::TypeRegistry::instance().find(actorType);
+		return schema != nullptr && schema->family == Serialization::ObjectFamily::Actor;
 	}
 
 	Actor& createActorFromType(Level& level, const std::string& actorType, const std::string& actorName)
 	{
-		if (actorType == "MeshActor")
+		bool known = false;
+		Actor* actor = Serialization::TypeRegistry::instance().spawnActor(
+			level,
+			actorType,
+			actorName,
+			&known);
+		if (actor != nullptr)
 		{
-			return level.spawnActor<MeshActor>(std::shared_ptr<GLframework::Mesh>{}, actorName);
+			return *actor;
 		}
-		if (actorType == "LightActor")
-		{
-			return level.spawnActor<LightActor>(std::shared_ptr<GLframework::Light>{}, actorName);
-		}
-		if (actorType == "CameraActor")
-		{
-			return level.spawnActor<CameraActor>(nullptr, actorName);
-		}
-		if (actorType == "LegacyObjectActor")
-		{
-			return level.spawnActor<LegacyObjectActor>(std::shared_ptr<GLframework::Object>{}, actorName);
-		}
+
+		// 未知类型保持 v1 行为：退化成基类 Actor，由调用方计 unknownActorTypes。
 		return level.spawnActor<Actor>(actorName);
 	}
 
 	bool sceneComponentMatchesType(const SceneComponent& component, const std::string& componentType)
 	{
-		if (componentType == "MeshComponent")
-		{
-			return dynamic_cast<const MeshComponent*>(&component) != nullptr;
-		}
-		if (componentType == "LightComponent")
-		{
-			return dynamic_cast<const LightComponent*>(&component) != nullptr;
-		}
-		if (componentType == "CameraComponent")
-		{
-			return dynamic_cast<const CameraComponent*>(&component) != nullptr;
-		}
-		if (componentType == "LegacyObjectComponent")
-		{
-			return dynamic_cast<const LegacyObjectComponent*>(&component) != nullptr;
-		}
-		return componentType == "SceneComponent";
+		return Serialization::TypeRegistry::instance().isA(&component, componentType);
 	}
 
 	bool isKnownSceneComponentType(const std::string& componentType)
 	{
-		return componentType == "SceneComponent"
-			|| componentType == "MeshComponent"
-			|| componentType == "LightComponent"
-			|| componentType == "CameraComponent"
-			|| componentType == "LegacyObjectComponent";
+		const Serialization::ClassSchema* schema =
+			Serialization::TypeRegistry::instance().find(componentType);
+		return schema != nullptr && schema->family == Serialization::ObjectFamily::Component;
 	}
 
 	SceneComponent* tryReuseActorRootComponent(
@@ -540,22 +521,18 @@ namespace
 		const std::string& componentName
 	)
 	{
-		if (componentType == "MeshComponent")
+		bool known = false;
+		SceneComponent* component = Serialization::TypeRegistry::instance().createComponent(
+			actor,
+			componentType,
+			componentName,
+			&known);
+		if (component != nullptr)
 		{
-			return actor.createComponent<MeshComponent>(std::shared_ptr<GLframework::Mesh>{}, componentName);
+			return *component;
 		}
-		if (componentType == "LightComponent")
-		{
-			return actor.createComponent<LightComponent>(std::shared_ptr<GLframework::Light>{}, componentName);
-		}
-		if (componentType == "CameraComponent")
-		{
-			return actor.createComponent<CameraComponent>(nullptr, componentName);
-		}
-		if (componentType == "LegacyObjectComponent")
-		{
-			return actor.createComponent<LegacyObjectComponent>(std::shared_ptr<GLframework::Object>{}, componentName);
-		}
+
+		// 未知类型保持 v1 行为：退化成基类 SceneComponent。
 		return actor.createComponent<SceneComponent>(componentName);
 	}
 
@@ -1027,6 +1004,8 @@ std::shared_ptr<GLframework::Object> GLengine::ScenePackageAssetResolver::resolv
 
 ScenePackageSaveResult GLengine::saveScenePackage(const World& world, const std::string& path)
 {
+	Serialization::registerBuiltinSceneClasses();
+
 	ScenePackageSaveResult result{};
 	result.path = path;
 	if (path.empty())
@@ -1149,6 +1128,8 @@ ScenePackageLoadResult GLengine::loadScenePackage(
 	const ScenePackageLoadOptions& options
 )
 {
+	Serialization::registerBuiltinSceneClasses();
+
 	ScenePackageLoadResult result{};
 	result.path = path;
 	if (path.empty())
