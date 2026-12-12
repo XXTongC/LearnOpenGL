@@ -1,0 +1,94 @@
+#pragma once
+
+#include <cstddef>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "engine/serialization/SceneAsset.h"
+
+class Camera;
+
+namespace GLframework
+{
+	class Renderer;
+}
+
+namespace GLengine
+{
+	class World;
+
+	namespace Serialization
+	{
+		// Everything the builder cannot derive from the document itself. The
+		// renderer is needed for the GL resources a mesh owns (shader/geometry);
+		// lights and cameras are owned by their actors, so nothing else has to be
+		// tracked here.
+		struct SceneAssetBuildContext
+		{
+			GLframework::Renderer* renderer{ nullptr };
+		};
+
+		// Per-run counters. Every "skipped" number is an explicit downgrade: the
+		// document asked for something this build cannot instantiate (see the
+		// P1 notes in docs/03-plan-and-progress.md).
+		struct SceneAssetBuildStats
+		{
+			int actorsCreated{ 0 };
+			int componentsCreated{ 0 };
+			int roots{ 0 };
+			int parentLinks{ 0 };
+			int meshesCreated{ 0 };
+			int skippedMeshes{ 0 };
+			int lightsCreated{ 0 };
+			int unsupportedLights{ 0 };
+			int camerasCreated{ 0 };
+			int unsupportedCameras{ 0 };
+			int unsupportedObjects{ 0 };
+			std::vector<std::string> unsupportedClasses;
+
+			bool operator==(const SceneAssetBuildStats& other) const;
+		};
+
+		// Instantiates a SceneAsset into an engine World: objects (with the
+		// hierarchy and transforms), lights and cameras. The builder replaces the
+		// persistent level, so a build always starts from an empty world.
+		class SceneAssetWorldBuilder
+		{
+		public:
+			static bool build(
+				const SceneAsset& asset,
+				World& world,
+				SceneAssetBuildStats* stats,
+				std::string* error);
+
+			static bool build(
+				const SceneAsset& asset,
+				World& world,
+				const SceneAssetBuildContext& context,
+				SceneAssetBuildStats* stats,
+				std::string* error);
+		};
+
+		struct SceneAssetPrepareResult
+		{
+			bool loaded{ false };
+			bool built{ false };
+			std::string path;
+			std::string error;
+			std::size_t objectCount{ 0 };
+			std::size_t lightCount{ 0 };
+			std::size_t cameraCount{ 0 };
+			SceneAssetBuildStats stats{};
+
+			bool ok() const { return loaded && built; }
+		};
+
+		// Prepared scene entry point (P1-6): read a .scene document, replace the
+		// world's persistent level with its content and report what was created.
+		SceneAssetPrepareResult prepareSceneFromAsset(
+			const std::string& path,
+			World& world,
+			const SceneAssetBuildContext& context);
+	}
+}

@@ -95,11 +95,15 @@ namespace GLengine
 	{
 	public:
 		explicit CameraActor(Camera* camera = nullptr, std::string name = "Camera Actor");
+		// Owning overload: a camera rebuilt from a scene document has no other
+		// owner, and CameraComponent only keeps a raw pointer.
+		explicit CameraActor(std::shared_ptr<Camera> camera, std::string name = "Camera Actor");
 
 		CameraComponent* getCameraComponent() const;
 
 	private:
 		CameraComponent* mCameraComponent{ nullptr };
+		std::shared_ptr<Camera> mOwnedCamera{ nullptr };
 	};
 
 	class LegacyObjectActor : public Actor

@@ -11588,3 +11588,14 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - `SceneSettings` typed 视图（ambientColor/ambientIntensity/environment/postExposure/postToneMapping/background）+ `writeTo/readFrom`，序列化仍走 `PropertyBag` 以保留未知键。
 - `--verify-scene-asset-roundtrip` 增 `settingsEqual`、`floatsExact` 检查，`passed=yes`。
 - 修 `SceneAsset` range 由 `unordered_set` 迭代导致的浮点书写顺序不稳定问题，6 条 solar 基线重采。
+
+### 2026-12-12 P1-2c / P1-5 / P1-6 灯光相机段、资产构建场景与 `--scene=`（保存系统）
+
+- `SceneAsset` 新增 `[scene.light.N]`（class/name/parent/position/rotation/color/intensity/specularIntensity/k0/k1/k2/castShadow）与 `[scene.camera.N]`（class/name/parent/position/up/right/fov/aspect/near/far），按 id 升序写出，浮点仍 9 位有效数字 + 强制小数点、bool 写 0/1；灯光/相机用 `parent=<object id>` 挂到世界图节点。
+- 旧文档里的 `[scene.camera]` 未知段不会被误判成相机段：解析只认 `scene.camera.` 前缀，任意 `scene.<a>.<b>` 六段式仍原样进 `unknownSections`。
+- `SceneAssetWorldBuilder` 按 class 建运行时对象：`Object`/`Actor`、`Mesh`（`GeometrySource::rebuild` + PBR shader + `param.*` → PBRMaterial）、`PointLight`、`DirectionalLight`、`Camera`/`PerspectiveCamera`；父子按 id 分两遍挂接，父不存在或成环返回 `false`。
+- 新增 `prepareSceneFromAsset`：读 `.scene` → `createPersistentLevel` 清空 World → build；`--scene=<path>` 在 `RuntimeContentSceneLifecycle::prepareScene` 调用，统计写 `Scene asset prepared:` LogInfo。
+- 新增 `--verify-scene-asset-build`：4 对象（两层父子）+ 1 点光 + 1 相机，写→读→build 后断言 actor/组件数、父子链、transform、灯光/相机字段，`Scene asset build stats: ... passed=yes`，失败让主程序返回 1。
+- 修 P1-3 遗留：`postToneMapping` 写 int 读成 Bool 导致 round-trip `settingsEqual=no`；改 bool/int 按数值比较后恢复 `settingsEqual=yes`。
+- 验证：round-trip `passed=yes`；build `passed=yes`；`tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式，8 条 solar 基线未动）。
+- 未做（降级）：其余 20 种材质类型绑定（P2）、`game:/` 虚拟路径的 `--scene=` 解析（P1-8）。

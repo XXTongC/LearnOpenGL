@@ -378,6 +378,12 @@
     <ClCompile Include="application\RuntimeSceneGeometrySourceVerification.cpp">
       <Filter>cppfile\application</Filter>
     </ClCompile>
+    <ClCompile Include="application\RuntimeSceneAssetPreparation.cpp">
+      <Filter>cppfile\application</Filter>
+    </ClCompile>
+    <ClCompile Include="engine\serialization\SceneAssetWorldBuilder.cpp">
+      <Filter>cppfile\GLengine</Filter>
+    </ClCompile>
     <ClCompile Include="engine\SceneComponent.cpp">
       <Filter>cppfile\GLengine</Filter>
     </ClCompile>
@@ -1275,6 +1281,12 @@
       <Filter>include\application</Filter>
     </ClInclude>
     <ClInclude Include="application\RuntimeSceneGeometrySourceVerification.h">
+      <Filter>include\application</Filter>
+    </ClInclude>
+    <ClInclude Include="application\RuntimeSceneAssetPreparation.h">
+      <Filter>include\application</Filter>
+    </ClInclude>
+    <ClInclude Include="application\RuntimeVerificationOutcome.h">
       <Filter>include\application</Filter>
     </ClInclude>
     <ClInclude Include="engine\SceneComponent.h">

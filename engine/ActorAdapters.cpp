@@ -110,6 +110,14 @@ CameraActor::CameraActor(Camera* camera, std::string name)
 	setRootComponent(mCameraComponent);
 }
 
+CameraActor::CameraActor(std::shared_ptr<Camera> camera, std::string name)
+	: Actor(std::move(name))
+	, mOwnedCamera(std::move(camera))
+{
+	mCameraComponent = &createComponent<CameraComponent>(mOwnedCamera.get());
+	setRootComponent(mCameraComponent);
+}
+
 CameraComponent* CameraActor::getCameraComponent() const
 {
 	return mCameraComponent;

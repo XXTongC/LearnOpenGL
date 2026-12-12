@@ -14,5 +14,8 @@ namespace GL_RUNTIME
 		int legacyGrassRows{ 30 };
 		int legacyGrassColumns{ 30 };
 		GL_SCENE::SceneSetupPipelineConfig sceneSetupPipeline{};
+		// Empty unless --scene=<path> was passed; loaded after the setup
+		// pipeline so it owns the final engine world content.
+		std::string sceneAssetPath{};
 	};
 }

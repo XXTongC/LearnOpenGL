@@ -57,6 +57,55 @@ namespace GLengine
 			bool operator!=(const SceneAssetMaterial& other) const { return !(*this == other); }
 		};
 
+		// One [scene.light.N] entry (P1-2c). A light is its own actor in the
+		// scene graph, so the transform travels with the scene node
+		// (position/rotation are applied to its SceneComponent) while the
+		// photometric fields bind to the concrete GLframework::Light subclass.
+		// The point falloff k0/k1/k2 is written for point lights only; a
+		// directional light ignores it on read.
+		struct SceneAssetLight
+		{
+			int id{ 0 };
+			std::string className{ "PointLight" }; // PointLight | DirectionalLight
+			std::string name;
+			int parent{ 0 }; // parent object id, 0 = scene root
+			Vector3 position{ 0.0f };
+			Vector3 rotation{ 0.0f };
+			Vector3 color{ 1.0f, 1.0f, 1.0f };
+			float intensity{ 1.0f };
+			float specularIntensity{ 1.0f };
+			float k0{ 0.0f };
+			float k1{ 0.0f };
+			float k2{ 1.0f };
+			bool castShadow{ true };
+
+			bool operator==(const SceneAssetLight& other) const;
+			bool operator!=(const SceneAssetLight& other) const { return !(*this == other); }
+		};
+
+		// One [scene.camera.N] entry (P1-2c). "Facing" is stored as the view
+		// basis (up/right) rather than a look-at target because
+		// Camera::getViewMatrix derives its front vector as cross(up, right);
+		// fov/aspect/near/far are the projection fields of the perspective
+		// camera (the plain Camera only consumes near/far).
+		struct SceneAssetCamera
+		{
+			int id{ 0 };
+			std::string className{ "PerspectiveCamera" }; // PerspectiveCamera | Camera
+			std::string name;
+			int parent{ 0 }; // parent object id, 0 = scene root
+			Vector3 position{ 0.0f, 0.0f, 5.0f };
+			Vector3 up{ 0.0f, 1.0f, 0.0f };
+			Vector3 right{ 1.0f, 0.0f, 0.0f };
+			float fov{ 45.0f };
+			float aspect{ 16.0f / 9.0f };
+			float nearClip{ 0.1f };
+			float farClip{ 1000.0f };
+
+			bool operator==(const SceneAssetCamera& other) const;
+			bool operator!=(const SceneAssetCamera& other) const { return !(*this == other); }
+		};
+
 		// Typed view of [scene.settings] (save-system design 6.8). The document
 		// keeps a PropertyBag so unknown keys survive; this struct is the typed
 		// contract the renderer reads.
@@ -76,9 +125,8 @@ namespace GLengine
 		};
 
 		// SceneAsset v2 (save-system design 6.4): one text format for authored and
-		// saved scenes. Sections this build does not model yet (camera, generator,
-		// material, geometry, ...) are preserved verbatim so a build never drops
-		// data it does not understand.
+		// saved scenes. Sections this build does not model yet are preserved
+		// verbatim so a build never drops data it does not understand.
 		struct SceneAsset
 		{
 			static constexpr int kVersion = 2;
@@ -93,6 +141,8 @@ namespace GLengine
 			PropertyBag settings;
 			std::vector<SceneAssetGeometry> geometries;
 			std::vector<SceneAssetMaterial> materials;
+			std::vector<SceneAssetLight> lights;
+			std::vector<SceneAssetCamera> cameras;
 			std::vector<SceneAssetObject> objects;
 			std::vector<std::string> unknownSections;
 

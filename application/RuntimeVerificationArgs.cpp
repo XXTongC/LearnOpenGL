@@ -60,6 +60,7 @@ namespace
 		bool sceneGeometrySource{ false };
 		bool scenePathLayer{ false };
 		bool sceneAssetRoundTrip{ false };
+		bool sceneAssetBuild{ false };
 	};
 
 	constexpr unsigned int kDeferredPbrOptions =
@@ -104,6 +105,7 @@ namespace
 		{ "--verify-scene-geometry-source", "out/scene_geometry_source_verification.ppm", OptionNone, 0, 0.0f, false, false, false, true },
 		{ "--verify-scene-path-layer", "out/scene_path_layer_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, true },
 		{ "--verify-scene-asset-roundtrip", "out/scene_asset_roundtrip.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, true },
+		{ "--verify-scene-asset-build", "out/scene_asset_build.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, true },
 		{ "--verify-solar-system", "out/solar_system_verification.ppm", OptionSolarSystemScene },
 		{ "--verify-solar-system-earth", "out/solar_system_earth_verification.ppm", OptionSolarSystemScene | OptionSolarSystemEarthFocus },
 		{ "--verify-solar-system-jupiter", "out/solar_system_jupiter_verification.ppm", OptionSolarSystemScene | OptionSolarSystemJupiterFocus },
@@ -239,8 +241,9 @@ namespace
 			config.rendererBackendKey = GL_RUNTIME::RuntimeRendererBackendKeys::testNoOpBackendKey();
 		}
 		scene.enableGeometrySource |= mode.sceneGeometrySource;
-	scene.enableAssetRoundTrip |= mode.sceneAssetRoundTrip;
-	scene.enablePathLayer |= mode.scenePathLayer;
+		scene.enableAssetRoundTrip |= mode.sceneAssetRoundTrip;
+		scene.enableAssetBuild |= mode.sceneAssetBuild;
+		scene.enablePathLayer |= mode.scenePathLayer;
 	}
 
 	bool applyRequestedRuntimeVerificationModes(
@@ -348,6 +351,25 @@ namespace
 		}
 	}
 
+	void applySceneAssetArguments(GL_RUNTIME::RuntimeApplicationShellConfig& config, int argc, char** argv)
+	{
+		const std::string prefix = "--scene=";
+		for (int index = 1; index < argc; ++index)
+		{
+			const std::string argument = argv[index];
+			if (argument.rfind(prefix, 0) != 0)
+			{
+				continue;
+			}
+
+			const std::string path = argument.substr(prefix.size());
+			if (!path.empty())
+			{
+				config.sceneAssetPath = path;
+			}
+		}
+	}
+
 	void applyInteractivePbrShowcaseMode(GL_RUNTIME::RuntimeApplicationShellConfig& config)
 	{
 		applyRuntimeVerificationDefaults(config);
@@ -404,6 +426,7 @@ GL_RUNTIME::RuntimeApplicationShellConfig GL_RUNTIME::makeShellConfigFromArgumen
 		config.verification.solarSystem.realScale = true;
 	}
 	applySolarSystemBeltArguments(config, argc, argv);
+	applySceneAssetArguments(config, argc, argv);
 	applyEditorUiModuleArguments(config, argc, argv);
 	applyVerificationFrameLimit(config, argc, argv);
 	return config;

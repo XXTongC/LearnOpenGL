@@ -27,6 +27,9 @@ namespace GL_RUNTIME
 		// P1-1: SceneAsset text round trip (header + world graph + settings +
 		// unknown section preservation).
 		bool enableAssetRoundTrip{ false };
+		// P1-5: SceneAsset -> engine World build (actor count, parent chain,
+		// transforms, light and camera fields).
+		bool enableAssetBuild{ false };
 		// P0.5: project root discovery, "game:/" virtual paths, atomic writes and
 		// content hashed asset references.
 		bool enablePathLayer{ false };

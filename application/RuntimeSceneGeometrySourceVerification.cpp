@@ -6,14 +6,21 @@
 #include <string>
 #include <vector>
 
+#include "../camera/perspectivecamera.h"
+#include "../engine/ActorAdapters.h"
+#include "../engine/Level.h"
+#include "../engine/World.h"
 #include "../engine/serialization/GeometrySource.h"
 #include "../engine/serialization/SceneArchive.h"
 #include "../engine/serialization/SceneAsset.h"
+#include "../engine/serialization/SceneAssetWorldBuilder.h"
 #include "../framework/geometry.h"
+#include "../light/pointLight.h"
 #include "../materials/MaterialTypes.h"
 #include "../renderer/Renderer.h"
 #include "../tools/Logger/LogManager.h"
 #include "AppRuntimeContext.h"
+#include "RuntimeVerificationOutcome.h"
 
 namespace
 {
@@ -288,6 +295,282 @@ namespace
 		}
 		reportLine(report);
 	}
+
+	// P1-5: the document must build a live engine world: four objects with a
+	// two level parent chain, one point light parented into the graph and one
+	// camera, all restored with their transforms and light/camera parameters.
+	void reportSceneAssetBuild(GLframework::AppRuntimeContext& context)
+	{
+		using GLengine::Serialization::SceneAsset;
+		using GLengine::Serialization::SceneAssetBuildContext;
+		using GLengine::Serialization::SceneAssetBuildStats;
+		using GLengine::Serialization::SceneAssetCamera;
+		using GLengine::Serialization::SceneAssetGeometry;
+		using GLengine::Serialization::SceneAssetLight;
+		using GLengine::Serialization::SceneAssetMaterial;
+		using GLengine::Serialization::SceneAssetObject;
+		using GLengine::Serialization::SceneAssetWorldBuilder;
+		using GLengine::Serialization::SceneSettings;
+
+		const std::string path = "out/scene_asset_build.scene";
+
+		SceneAsset asset;
+		asset.id = "b17d0c44";
+		asset.name = "Build Check";
+		asset.generator = "verification";
+		asset.generatorVersion = "1";
+		SceneSettings settings;
+		settings.writeTo(asset.settings);
+
+		SceneAssetGeometry sphere;
+		sphere.id = 1;
+		sphere.source = GLengine::Serialization::GeometrySource::sphere(0.75f, 16, 24);
+		asset.geometries.push_back(sphere);
+
+		SceneAssetMaterial material;
+		material.id = 1;
+		material.className = "PBR";
+		material.name = "Build Rock";
+		material.parameters.setVec3("albedo", GLengine::Vector3(0.2f, 0.6f, 0.4f));
+		material.parameters.setFloat("metallic", 0.1f);
+		material.parameters.setFloat("roughness", 0.35f);
+		material.parameters.setBool("useIbl", false);
+		asset.materials.push_back(material);
+
+		SceneAssetObject root;
+		root.id = 1;
+		root.className = "Mesh";
+		root.name = "Root";
+		root.geometry = 1;
+		root.material = 1;
+		asset.objects.push_back(root);
+
+		SceneAssetObject child;
+		child.id = 2;
+		child.className = "Object";
+		child.name = "Child";
+		child.parent = 1;
+		child.position = GLengine::Vector3(2.0f, 0.0f, 0.0f);
+		child.rotation = GLengine::Vector3(0.0f, 45.0f, 0.0f);
+		child.scale = GLengine::Vector3(0.5f, 0.5f, 0.5f);
+		asset.objects.push_back(child);
+
+		SceneAssetObject grandchild;
+		grandchild.id = 3;
+		grandchild.className = "Object";
+		grandchild.name = "Grandchild";
+		grandchild.parent = 2;
+		grandchild.position = GLengine::Vector3(0.0f, 1.0f, 0.0f);
+		asset.objects.push_back(grandchild);
+
+		SceneAssetObject sibling;
+		sibling.id = 4;
+		sibling.className = "Actor";
+		sibling.name = "Sibling";
+		sibling.position = GLengine::Vector3(-3.0f, 0.5f, 1.0f);
+		asset.objects.push_back(sibling);
+
+		SceneAssetLight light;
+		light.id = 1;
+		light.className = "PointLight";
+		light.name = "Key Light";
+		light.parent = 1;
+		light.position = GLengine::Vector3(0.0f, 1.5f, 0.0f);
+		light.color = GLengine::Vector3(1.0f, 0.9f, 0.75f);
+		light.intensity = 2.5f;
+		light.specularIntensity = 0.75f;
+		light.k0 = 1.0f;
+		light.k1 = 0.2f;
+		light.k2 = 0.05f;
+		light.castShadow = false;
+		asset.lights.push_back(light);
+
+		SceneAssetCamera camera;
+		camera.id = 1;
+		camera.className = "PerspectiveCamera";
+		camera.name = "Main Camera";
+		camera.position = GLengine::Vector3(0.0f, 1.5f, 6.0f);
+		camera.up = GLengine::Vector3(0.0f, 1.0f, 0.0f);
+		camera.right = GLengine::Vector3(1.0f, 0.0f, 0.0f);
+		camera.fov = 55.0f;
+		camera.aspect = 16.0f / 9.0f;
+		camera.nearClip = 0.25f;
+		camera.farClip = 750.0f;
+		asset.cameras.push_back(camera);
+
+		std::string error;
+		const std::string text = asset.toText();
+		SceneAsset parsed;
+		const bool parseOk = SceneAsset::fromText(text, parsed, &error);
+		const bool textEqual = parseOk && parsed == asset;
+
+		GLengine::World* world = context.engineAttachments.engineWorld;
+		SceneAssetBuildStats stats{};
+		SceneAsset reloaded;
+		bool writeOk = false;
+		bool readOk = false;
+		bool buildOk = false;
+		if (world == nullptr)
+		{
+			error = "no engine world";
+		}
+		else
+		{
+			writeOk = asset.write(path, &error);
+			readOk = writeOk && SceneAsset::read(path, reloaded, &error);
+			if (readOk)
+			{
+				SceneAssetBuildContext buildContext;
+				buildContext.renderer = context.renderResources.renderer().get();
+				buildOk = SceneAssetWorldBuilder::build(reloaded, *world, buildContext, &stats, &error);
+			}
+		}
+		const bool fileEqual = readOk && reloaded == asset;
+
+		SceneAssetBuildStats expected{};
+		expected.actorsCreated = 6;
+		expected.componentsCreated = 6;
+		expected.roots = 3;
+		expected.parentLinks = 3;
+		expected.meshesCreated = 1;
+		expected.lightsCreated = 1;
+		expected.camerasCreated = 1;
+		const bool statsOk = buildOk && stats == expected;
+
+		const GLengine::Level* level = buildOk ? world->getPersistentLevel() : nullptr;
+		const auto findActor = [level](const std::string& name) -> const GLengine::Actor*
+		{
+			if (level == nullptr)
+			{
+				return nullptr;
+			}
+			for (const auto& actor : level->getActors())
+			{
+				if (actor && actor->getName() == name)
+				{
+					return actor.get();
+				}
+			}
+			return nullptr;
+		};
+		const GLengine::Actor* rootActor = findActor("Root");
+		const GLengine::Actor* childActor = findActor("Child");
+		const GLengine::Actor* grandchildActor = findActor("Grandchild");
+		const GLengine::Actor* siblingActor = findActor("Sibling");
+		const GLengine::Actor* lightActor = findActor("Key Light");
+		const GLengine::Actor* cameraActor = findActor("Main Camera");
+
+		const auto componentOf = [](const GLengine::Actor* actor) -> const GLengine::SceneComponent*
+		{
+			return actor != nullptr ? actor->getRootComponent() : nullptr;
+		};
+		const GLengine::SceneComponent* rootComponent = componentOf(rootActor);
+		const GLengine::SceneComponent* childComponent = componentOf(childActor);
+		const GLengine::SceneComponent* grandchildComponent = componentOf(grandchildActor);
+		const GLengine::SceneComponent* siblingComponent = componentOf(siblingActor);
+		const GLengine::SceneComponent* lightComponent = componentOf(lightActor);
+		const GLengine::SceneComponent* cameraComponent = componentOf(cameraActor);
+
+		const bool hierarchyOk = buildOk
+			&& rootComponent != nullptr
+			&& childComponent != nullptr
+			&& childComponent->getParent() == rootComponent
+			&& grandchildComponent != nullptr
+			&& grandchildComponent->getParent() == childComponent
+			&& siblingComponent != nullptr
+			&& siblingComponent->getParent() == nullptr
+			&& lightComponent != nullptr
+			&& lightComponent->getParent() == rootComponent
+			&& cameraComponent != nullptr
+			&& cameraComponent->getParent() == nullptr
+			&& rootComponent->getChildren().size() == 2u;
+
+		bool transformsOk = false;
+		if (childComponent != nullptr && grandchildComponent != nullptr && siblingComponent != nullptr)
+		{
+			const GLengine::Transform& childTransform = childComponent->getRelativeTransform();
+			const GLengine::Transform& grandchildTransform = grandchildComponent->getRelativeTransform();
+			const GLengine::Transform& siblingTransform = siblingComponent->getRelativeTransform();
+			transformsOk =
+				nearlyEqual(childTransform.location.x, 2.0f)
+				&& nearlyEqual(childTransform.rotation.y, 45.0f)
+				&& nearlyEqual(childTransform.scale.x, 0.5f)
+				&& nearlyEqual(grandchildTransform.location.y, 1.0f)
+				&& nearlyEqual(siblingTransform.location.x, -3.0f)
+				&& nearlyEqual(siblingTransform.location.y, 0.5f)
+				&& nearlyEqual(lightComponent->getRelativeTransform().location.y, 1.5f)
+				&& nearlyEqual(cameraComponent->getRelativeTransform().location.z, 6.0f);
+		}
+
+		bool lightFieldsOk = false;
+		if (lightActor != nullptr && lightActor->getRootComponent() != nullptr)
+		{
+			const GLengine::LightActor* lightActorTyped = dynamic_cast<const GLengine::LightActor*>(lightActor);
+			const std::shared_ptr<GLframework::Light> lightObject =
+				lightActorTyped != nullptr ? lightActorTyped->getLightComponent()->getLight() : nullptr;
+			const GLframework::PointLight* pointLight =
+				dynamic_cast<const GLframework::PointLight*>(lightObject.get());
+			lightFieldsOk = pointLight != nullptr
+				&& nearlyEqual(pointLight->getColor().x, 1.0f)
+				&& nearlyEqual(pointLight->getColor().y, 0.9f)
+				&& nearlyEqual(pointLight->getColor().z, 0.75f)
+				&& nearlyEqual(pointLight->getIntensity(), 2.5f)
+				&& nearlyEqual(pointLight->getSpecularIntensity(), 0.75f)
+				&& nearlyEqual(pointLight->getK0(), 1.0f)
+				&& nearlyEqual(pointLight->getK1(), 0.2f)
+				&& nearlyEqual(pointLight->getK2(), 0.05f)
+				&& !pointLight->getCastShadow();
+		}
+
+		bool cameraFieldsOk = false;
+		if (cameraActor != nullptr && cameraComponent != nullptr)
+		{
+			const GLengine::CameraActor* cameraActorTyped = dynamic_cast<const GLengine::CameraActor*>(cameraActor);
+			const Camera* cameraObject =
+				cameraActorTyped != nullptr ? cameraActorTyped->getCameraComponent()->getCamera() : nullptr;
+			const PerspectiveCamera* perspectiveCamera = dynamic_cast<const PerspectiveCamera*>(cameraObject);
+			cameraFieldsOk = perspectiveCamera != nullptr
+				&& nearlyEqual(perspectiveCamera->mFovy, 55.0f)
+				&& nearlyEqual(perspectiveCamera->mAspect, 16.0f / 9.0f)
+				&& nearlyEqual(perspectiveCamera->mNear, 0.25f)
+				&& nearlyEqual(perspectiveCamera->mFar, 750.0f)
+				&& nearlyEqual(perspectiveCamera->mPosition.y, 1.5f)
+				&& nearlyEqual(perspectiveCamera->mPosition.z, 6.0f);
+		}
+
+		const bool passed = parseOk && textEqual && fileEqual && writeOk
+			&& statsOk && hierarchyOk && transformsOk && lightFieldsOk && cameraFieldsOk;
+
+		std::string report = "Scene asset build stats: objects="
+			+ std::to_string(asset.objects.size())
+			+ ", lights=" + std::to_string(asset.lights.size())
+			+ ", cameras=" + std::to_string(asset.cameras.size())
+			+ ", actors=" + std::to_string(stats.actorsCreated)
+			+ ", components=" + std::to_string(stats.componentsCreated)
+			+ ", roots=" + std::to_string(stats.roots)
+			+ ", parentLinks=" + std::to_string(stats.parentLinks)
+			+ ", meshes=" + std::to_string(stats.meshesCreated)
+			+ ", skippedMeshes=" + std::to_string(stats.skippedMeshes)
+			+ ", unsupported=" + std::to_string(
+				stats.unsupportedObjects + stats.unsupportedLights + stats.unsupportedCameras)
+			+ ", textEqual=" + (textEqual ? "yes" : "no")
+			+ ", fileEqual=" + (fileEqual ? "yes" : "no")
+			+ ", hierarchy=" + (hierarchyOk ? "yes" : "no")
+			+ ", transforms=" + (transformsOk ? "yes" : "no")
+			+ ", lightFields=" + (lightFieldsOk ? "yes" : "no")
+			+ ", cameraFields=" + (cameraFieldsOk ? "yes" : "no")
+			+ ", path=" + path
+			+ ", passed=" + (passed ? "yes" : "no");
+		if (!passed && !error.empty())
+		{
+			report += ", error=" + error;
+		}
+		reportLine(report);
+		if (!passed)
+		{
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+		}
+	}
 }
 
 namespace GL_RUNTIME
@@ -300,6 +583,11 @@ namespace GL_RUNTIME
 		if (config.scene.enableAssetRoundTrip)
 		{
 			reportSceneAssetRoundTrip();
+		}
+
+		if (config.scene.enableAssetBuild)
+		{
+			reportSceneAssetBuild(context);
 		}
 
 		if (!config.scene.enableGeometrySource)

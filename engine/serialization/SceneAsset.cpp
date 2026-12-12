@@ -130,6 +130,17 @@ namespace
 		}
 	}
 
+	bool parseFloat(const std::string& text, float* out)
+	{
+		double value = 0.0;
+		if (!parseNumber(text, &value))
+		{
+			return false;
+		}
+		*out = static_cast<float>(value);
+		return true;
+	}
+
 	bool parseInteger(const std::string& text, int* out)
 	{
 		try
@@ -191,6 +202,17 @@ namespace
 		const GLengine::Serialization::PropertyValue& left,
 		const GLengine::Serialization::PropertyValue& right)
 	{
+		// The text format writes booleans as 0/1, so a bag read back from text
+		// cannot tell Bool from Int. Compare those two kinds by value.
+		using GLengine::Serialization::PropertyKind;
+		if (left.kind == PropertyKind::Bool && right.kind == PropertyKind::Int)
+		{
+			return (left.b ? 1 : 0) == right.i;
+		}
+		if (left.kind == PropertyKind::Int && right.kind == PropertyKind::Bool)
+		{
+			return (right.b ? 1 : 0) == left.i;
+		}
 		if (left.kind != right.kind)
 		{
 			return false;
@@ -504,6 +526,8 @@ namespace GLengine
 			if (const PropertyValue* value = bag.find("postToneMapping"))
 			{
 				if (value->kind == PropertyKind::Int) { settings.postToneMapping = value->i; }
+				// "1"/"0" written on disk is parsed back as Bool.
+				else if (value->kind == PropertyKind::Bool) { settings.postToneMapping = value->b ? 1 : 0; }
 			}
 			if (const PropertyValue* value = bag.find("background"))
 			{
@@ -546,6 +570,38 @@ namespace GLengine
 				&& castShadow == other.castShadow
 				&& geometry == other.geometry
 				&& material == other.material;
+		}
+
+		bool SceneAssetLight::operator==(const SceneAssetLight& other) const
+		{
+			return id == other.id
+				&& className == other.className
+				&& name == other.name
+				&& parent == other.parent
+				&& sameVector(position, other.position)
+				&& sameVector(rotation, other.rotation)
+				&& sameVector(color, other.color)
+				&& intensity == other.intensity
+				&& specularIntensity == other.specularIntensity
+				&& k0 == other.k0
+				&& k1 == other.k1
+				&& k2 == other.k2
+				&& castShadow == other.castShadow;
+		}
+
+		bool SceneAssetCamera::operator==(const SceneAssetCamera& other) const
+		{
+			return id == other.id
+				&& className == other.className
+				&& name == other.name
+				&& parent == other.parent
+				&& sameVector(position, other.position)
+				&& sameVector(up, other.up)
+				&& sameVector(right, other.right)
+				&& fov == other.fov
+				&& aspect == other.aspect
+				&& nearClip == other.nearClip
+				&& farClip == other.farClip;
 		}
 
 		std::string SceneAsset::toText() const
@@ -614,6 +670,59 @@ namespace GLengine
 				stream << '\n';
 			}
 
+			std::vector<SceneAssetLight> orderedLights = lights;
+			std::sort(
+				orderedLights.begin(),
+				orderedLights.end(),
+				[](const SceneAssetLight& left, const SceneAssetLight& right)
+				{
+					return left.id < right.id;
+				});
+			for (const SceneAssetLight& light : orderedLights)
+			{
+				stream << "[scene.light." << light.id << "]\n";
+				stream << "class=" << light.className << '\n';
+				stream << "name=" << stringText(light.name) << '\n';
+				stream << "parent=" << light.parent << '\n';
+				stream << "position=" << vec3Text(light.position) << '\n';
+				stream << "rotation=" << vec3Text(light.rotation) << '\n';
+				stream << "color=" << vec3Text(light.color) << '\n';
+				stream << "intensity=" << numberText(light.intensity) << '\n';
+				stream << "specularIntensity=" << numberText(light.specularIntensity) << '\n';
+				if (light.className != "DirectionalLight")
+				{
+					stream << "k0=" << numberText(light.k0) << '\n';
+					stream << "k1=" << numberText(light.k1) << '\n';
+					stream << "k2=" << numberText(light.k2) << '\n';
+				}
+				stream << "castShadow=" << (light.castShadow ? 1 : 0) << '\n';
+				stream << '\n';
+			}
+
+			std::vector<SceneAssetCamera> orderedCameras = cameras;
+			std::sort(
+				orderedCameras.begin(),
+				orderedCameras.end(),
+				[](const SceneAssetCamera& left, const SceneAssetCamera& right)
+				{
+					return left.id < right.id;
+				});
+			for (const SceneAssetCamera& camera : orderedCameras)
+			{
+				stream << "[scene.camera." << camera.id << "]\n";
+				stream << "class=" << camera.className << '\n';
+				stream << "name=" << stringText(camera.name) << '\n';
+				stream << "parent=" << camera.parent << '\n';
+				stream << "position=" << vec3Text(camera.position) << '\n';
+				stream << "up=" << vec3Text(camera.up) << '\n';
+				stream << "right=" << vec3Text(camera.right) << '\n';
+				stream << "fov=" << numberText(camera.fov) << '\n';
+				stream << "aspect=" << numberText(camera.aspect) << '\n';
+				stream << "near=" << numberText(camera.nearClip) << '\n';
+				stream << "far=" << numberText(camera.farClip) << '\n';
+				stream << '\n';
+			}
+
 			std::vector<SceneAssetObject> ordered = objects;
 			std::sort(ordered.begin(), ordered.end(), [](const SceneAssetObject& left, const SceneAssetObject& right)
 			{
@@ -653,13 +762,15 @@ namespace GLengine
 
 		bool SceneAsset::fromText(const std::string& text, SceneAsset& out, std::string* error)
 		{
-			enum class Target { None, Scene, Settings, Geometry, Material, Object, Unknown };
+			enum class Target { None, Scene, Settings, Geometry, Material, Light, Camera, Object, Unknown };
 
 			SceneAsset asset;
 			Target target = Target::None;
 			SceneAssetObject* currentObject = nullptr;
 			SceneAssetGeometry* currentGeometry = nullptr;
 			SceneAssetMaterial* currentMaterial = nullptr;
+			SceneAssetLight* currentLight = nullptr;
+			SceneAssetCamera* currentCamera = nullptr;
 			int lineNumber = 0;
 
 			std::istringstream lines(text);
@@ -740,6 +851,44 @@ namespace GLengine
 						currentGeometry = nullptr;
 						currentObject = nullptr;
 						target = Target::Material;
+					}
+					else if (startsWith(header, "scene.light."))
+					{
+						int id = 0;
+						if (!parseInteger(header.substr(std::string("scene.light.").size()), &id))
+						{
+							if (error != nullptr)
+							{
+								*error = "line " + std::to_string(lineNumber) + ": bad light id in section header";
+							}
+							return false;
+						}
+						SceneAssetLight light;
+						light.id = id;
+						asset.lights.push_back(light);
+						currentLight = &asset.lights.back();
+						currentCamera = nullptr;
+						currentObject = nullptr;
+						target = Target::Light;
+					}
+					else if (startsWith(header, "scene.camera."))
+					{
+						int id = 0;
+						if (!parseInteger(header.substr(std::string("scene.camera.").size()), &id))
+						{
+							if (error != nullptr)
+							{
+								*error = "line " + std::to_string(lineNumber) + ": bad camera id in section header";
+							}
+							return false;
+						}
+						SceneAssetCamera camera;
+						camera.id = id;
+						asset.cameras.push_back(camera);
+						currentCamera = &asset.cameras.back();
+						currentLight = nullptr;
+						currentObject = nullptr;
+						target = Target::Camera;
 					}
 					else if (startsWith(header, "scene.object."))
 					{
@@ -828,6 +977,38 @@ namespace GLengine
 					{
 						readSetting(key.substr(std::string("param.").size()), value, currentMaterial->parameters);
 					}
+					continue;
+				}
+
+				if (target == Target::Light && currentLight != nullptr)
+				{
+					if (key == "class") { currentLight->className = value; }
+					else if (key == "name") { currentLight->name = valueText(value); }
+					else if (key == "parent") { if (!parseInteger(value, &currentLight->parent)) { return false; } }
+					else if (key == "position") { if (!parseVec3(value, currentLight->position)) { return false; } }
+					else if (key == "rotation") { if (!parseVec3(value, currentLight->rotation)) { return false; } }
+					else if (key == "color") { if (!parseVec3(value, currentLight->color)) { return false; } }
+					else if (key == "intensity") { if (!parseFloat(value, &currentLight->intensity)) { return false; } }
+					else if (key == "specularIntensity") { if (!parseFloat(value, &currentLight->specularIntensity)) { return false; } }
+					else if (key == "k0") { if (!parseFloat(value, &currentLight->k0)) { return false; } }
+					else if (key == "k1") { if (!parseFloat(value, &currentLight->k1)) { return false; } }
+					else if (key == "k2") { if (!parseFloat(value, &currentLight->k2)) { return false; } }
+					else if (key == "castShadow") { if (!parseBool(value, &currentLight->castShadow)) { return false; } }
+					continue;
+				}
+
+				if (target == Target::Camera && currentCamera != nullptr)
+				{
+					if (key == "class") { currentCamera->className = value; }
+					else if (key == "name") { currentCamera->name = valueText(value); }
+					else if (key == "parent") { if (!parseInteger(value, &currentCamera->parent)) { return false; } }
+					else if (key == "position") { if (!parseVec3(value, currentCamera->position)) { return false; } }
+					else if (key == "up") { if (!parseVec3(value, currentCamera->up)) { return false; } }
+					else if (key == "right") { if (!parseVec3(value, currentCamera->right)) { return false; } }
+					else if (key == "fov") { if (!parseFloat(value, &currentCamera->fov)) { return false; } }
+					else if (key == "aspect") { if (!parseFloat(value, &currentCamera->aspect)) { return false; } }
+					else if (key == "near") { if (!parseFloat(value, &currentCamera->nearClip)) { return false; } }
+					else if (key == "far") { if (!parseFloat(value, &currentCamera->farClip)) { return false; } }
 					continue;
 				}
 
@@ -920,6 +1101,8 @@ namespace GLengine
 				&& sameProperties(settings, other.settings)
 				&& geometries == other.geometries
 				&& materials == other.materials
+				&& lights == other.lights
+				&& cameras == other.cameras
 				&& objects == other.objects
 				&& unknownSections == other.unknownSections;
 		}

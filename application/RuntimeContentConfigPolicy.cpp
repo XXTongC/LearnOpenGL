@@ -31,6 +31,7 @@ namespace GL_RUNTIME
 			shellConfig.verification.enabled && shellConfig.verification.engineWorld.enableSceneProbe;
 		config.verification = shellConfig.verification;
 		config.rendererBackendKey = shellConfig.rendererBackendKey;
+		config.scene.sceneAssetPath = shellConfig.sceneAssetPath;
 		return config;
 	}
 }

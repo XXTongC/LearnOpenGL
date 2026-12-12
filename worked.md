@@ -8560,3 +8560,4 @@
 第 599 轮（2026-12-12）：保存系统 P1-2b —— 材质 `param.*` 参数箱（类型无关 PropertyBag）+ round-trip 覆盖 PBR 四项参数。
 
 第 600 轮（2026-12-12）：保存系统 P1-3 —— 场景设置 typed 段 + round-trip settingsEqual/floatsExact；修 range 顺序导致的浮点书写不稳定。
+第 601 轮（2026-12-12）：保存系统 P1-2c/P1-5/P1-6 —— 新增灯光/相机段（parent 挂到对象节点）、`SceneAssetWorldBuilder` 按 class 建 Object/Actor/Mesh/PointLight/DirectionalLight/Camera、`prepareSceneFromAsset` + `--scene=`、`--verify-scene-asset-build`；修 settings bool/int 往返误判；34 模式与 8 条 solar 基线不变。

@@ -23,6 +23,9 @@ namespace GL_RUNTIME
 		bool coreEditorUiModuleCommandLineOverride{ false };
 		bool sampleEditorUiModuleCommandLineOverride{ false };
 		std::string rendererBackendKey{};
+		// Set by --scene=<path>: a .scene document loaded into the engine world
+		// once the scene setup pipeline has finished (P1-6).
+		std::string sceneAssetPath{};
 		RuntimeFrameClockConfig frameClock{};
 		RuntimeVerificationConfig verification{};
 	};
