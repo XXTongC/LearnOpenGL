@@ -56,6 +56,101 @@ std::shared_ptr<Object> GL_APPLICATION::AssimpLoader::loadPBR(
 	return load(path, renderer, materialOptions);
 }
 
+std::shared_ptr<Geometry> GL_APPLICATION::AssimpLoader::loadGeometry(
+	const std::string& path,
+	std::shared_ptr<Shader> shader,
+	std::string* error
+)
+{
+	if (!shader)
+	{
+		if (error != nullptr)
+		{
+			*error = "no shader";
+		}
+		return nullptr;
+	}
+
+	Assimp::Importer importer;
+	const aiScene* scene = importer.ReadFile(path, aiProcess_Triangulate | aiProcess_GenNormals);
+	if (!scene || (scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE) || !scene->mRootNode)
+	{
+		if (error != nullptr)
+		{
+			*error = importer.GetErrorString();
+		}
+		return nullptr;
+	}
+
+	// Merge every aiMesh of the file into one GPU geometry. The scene-asset
+	// document references the file as a whole, so splitting per node would only
+	// multiply actors without adding information the document can address.
+	std::vector<float> positions;
+	std::vector<float> normals;
+	std::vector<float> uvs;
+	std::vector<unsigned int> indices;
+	for (unsigned int meshIndex = 0; meshIndex < scene->mNumMeshes; ++meshIndex)
+	{
+		const aiMesh* mesh = scene->mMeshes[meshIndex];
+		if (mesh == nullptr)
+		{
+			continue;
+		}
+		const unsigned int baseVertex = static_cast<unsigned int>(positions.size() / 3);
+		for (unsigned int vertexIndex = 0; vertexIndex < mesh->mNumVertices; ++vertexIndex)
+		{
+			const aiVector3D& position = mesh->mVertices[vertexIndex];
+			positions.push_back(position.x);
+			positions.push_back(position.y);
+			positions.push_back(position.z);
+
+			if (mesh->mNormals != nullptr)
+			{
+				const aiVector3D& normal = mesh->mNormals[vertexIndex];
+				normals.push_back(normal.x);
+				normals.push_back(normal.y);
+				normals.push_back(normal.z);
+			}
+			else
+			{
+				normals.push_back(0.0f);
+				normals.push_back(1.0f);
+				normals.push_back(0.0f);
+			}
+
+			if (mesh->mTextureCoords[0] != nullptr)
+			{
+				uvs.push_back(mesh->mTextureCoords[0][vertexIndex].x);
+				uvs.push_back(mesh->mTextureCoords[0][vertexIndex].y);
+			}
+			else
+			{
+				uvs.push_back(0.0f);
+				uvs.push_back(0.0f);
+			}
+		}
+		for (unsigned int faceIndex = 0; faceIndex < mesh->mNumFaces; ++faceIndex)
+		{
+			const aiFace& face = mesh->mFaces[faceIndex];
+			for (unsigned int cornerIndex = 0; cornerIndex < face.mNumIndices; ++cornerIndex)
+			{
+				indices.push_back(baseVertex + face.mIndices[cornerIndex]);
+			}
+		}
+	}
+
+	if (positions.empty() || indices.empty())
+	{
+		if (error != nullptr)
+		{
+			*error = "no triangles";
+		}
+		return nullptr;
+	}
+	return std::make_shared<Geometry>(shader, positions, normals, uvs, indices);
+}
+
+
 std::shared_ptr<Object> GL_APPLICATION::AssimpLoader::load(
 	const std::string& path,
 	std::shared_ptr<Renderer> renderer,

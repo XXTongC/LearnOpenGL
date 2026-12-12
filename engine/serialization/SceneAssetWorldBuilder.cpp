@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <iostream>
 #include <map>
 #include <set>
 #include <string>
@@ -174,6 +175,52 @@ namespace
 		return true;
 	}
 
+	// P2-3: geometry references use the same shape as textures. "asset:..."
+	// handles resolve through the optional AssetRegistry (Mesh/Object/LegacyObject
+	// assets only); anything else is a repository relative path. Existence is
+	// verified before assimp sees the path so a stale reference becomes a counted
+	// downgrade instead of an importer error.
+	bool resolveMeshReference(
+		GLengine::AssetRegistry* assets,
+		const std::string& reference,
+		std::string* path)
+	{
+		if (path == nullptr)
+		{
+			return false;
+		}
+		std::string resolved = reference;
+		if (GLengine::isAssetHandle(reference))
+		{
+			if (assets == nullptr)
+			{
+				return false;
+			}
+			const GLengine::AssetDescriptor* descriptor =
+				assets->find(GLengine::AssetHandle{ reference });
+			if (descriptor == nullptr
+				|| descriptor->path.empty()
+				|| (descriptor->kind != GLengine::AssetKind::Mesh
+					&& descriptor->kind != GLengine::AssetKind::Object
+					&& descriptor->kind != GLengine::AssetKind::LegacyObject))
+			{
+				return false;
+			}
+			resolved = descriptor->path;
+		}
+		if (resolved.empty())
+		{
+			return false;
+		}
+		std::error_code existsError;
+		if (!std::filesystem::exists(resolved, existsError))
+		{
+			return false;
+		}
+		*path = resolved;
+		return true;
+	}
+
 	// Material binding is schema driven: the document's param.* bag is applied
 	// through MaterialFieldRegistry::applyFields, so every class with a bound
 	// schema needs no bespoke code here. An unbound class never fails the build:
@@ -237,12 +284,15 @@ namespace
 	// Rebuilds geometry from its factory recipe and binds the material of the
 	// document class. Any missing piece (no renderer, unknown geometry/material
 	// shader, load-only mesh) returns nullptr so the caller can fall back to a
-	// plain object and count the skip instead of dropping the node.
+	// plain object and count the skip instead of dropping the node. P2-3: loaded
+	// geometries are imported once per resolved path and shared by every mesh that
+	// references the same file.
 	std::shared_ptr<GLframework::Mesh> createMesh(
 		const SceneAsset& asset,
 		const SceneAssetObject& source,
 		const SceneAssetBuildContext& context,
-		SceneAssetBuildStats& stats)
+		SceneAssetBuildStats& stats,
+		std::map<std::string, std::shared_ptr<GLframework::Geometry>>* geometryCache)
 	{
 		if (context.renderer == nullptr)
 		{
@@ -263,7 +313,47 @@ namespace
 		{
 			return nullptr;
 		}
-		const std::shared_ptr<GLframework::Geometry> geometry = geometrySource->source.rebuild(shader);
+		GLengine::Serialization::GeometrySource effectiveSource = geometrySource->source;
+		std::string rebuildError;
+		std::shared_ptr<GLframework::Geometry> geometry;
+		if (effectiveSource.kind == GLengine::Serialization::GeometryKind::Loaded)
+		{
+			std::string resolvedPath;
+			if (!resolveMeshReference(context.assets, effectiveSource.path, &resolvedPath))
+			{
+				std::cerr << "[scene-asset] loaded geometry skipped: "
+					<< effectiveSource.path << std::endl;
+				return nullptr;
+			}
+			effectiveSource.path = resolvedPath;
+			if (geometryCache != nullptr)
+			{
+				const auto cached = geometryCache->find(resolvedPath);
+				if (cached != geometryCache->end())
+				{
+					geometry = cached->second;
+				}
+			}
+			if (!geometry)
+			{
+				geometry = effectiveSource.rebuild(shader, &rebuildError);
+				if (!geometry)
+				{
+					std::cerr << "[scene-asset] loaded geometry import failed: "
+						<< resolvedPath << " (" << rebuildError << ")" << std::endl;
+					return nullptr;
+				}
+				if (geometryCache != nullptr)
+				{
+					(*geometryCache)[resolvedPath] = geometry;
+				}
+				++stats.loadedMeshes;
+			}
+		}
+		else
+		{
+			geometry = effectiveSource.rebuild(shader, &rebuildError);
+		}
 		if (!geometry)
 		{
 			return nullptr;
@@ -376,6 +466,7 @@ namespace GLengine
 				&& textureSlots == other.textureSlots
 				&& textureRefs == other.textureRefs
 				&& missingTextures == other.missingTextures
+				&& loadedMeshes == other.loadedMeshes
 				&& unsupportedClasses == other.unsupportedClasses;
 		}
 
@@ -405,6 +496,9 @@ namespace GLengine
 			std::map<int, int> declaredParents;
 			std::map<int, SceneComponent*> lightComponents;
 			std::map<int, SceneComponent*> cameraComponents;
+			// P2-3: loaded geometries are imported once per resolved path and shared
+			// by every mesh that references the same file, matching the texture cache.
+			std::map<std::string, std::shared_ptr<GLframework::Geometry>> geometryCache;
 
 			// P2-1: material sections are document-wide, so unbound classes are
 			// counted here even when no object references them; the document keeps
@@ -440,7 +534,8 @@ namespace GLengine
 				}
 				else if (source.className == "Mesh" || source.className == "MeshActor")
 				{
-					const std::shared_ptr<GLframework::Mesh> mesh = createMesh(asset, source, context, local);
+					const std::shared_ptr<GLframework::Mesh> mesh =
+						createMesh(asset, source, context, local, &geometryCache);
 					if (mesh)
 					{
 						MeshActor& actor = level.spawnActor<MeshActor>(mesh, actorName);

@@ -18,6 +18,10 @@ namespace GLframework
 
 		GLuint mEbo{ 0 };
 		GLsizei mIndicesCount{ 0 };
+		// P2-3: imported/procedural geometries built from a CPU buffer know their
+		// vertex count; the scene-asset resolver compares it against a second
+		// import of the same file without keeping another copy of the positions.
+		GLsizei mVertexCount{ 0 };
 		std::shared_ptr<GLframework::Shader> mShader = nullptr;
 		std::string mSourceRecipe{};
 
@@ -112,6 +116,7 @@ namespace GLframework
 		std::shared_ptr<Shader> getShader();
 		GLuint getVao() const { return mVao; }
 		GLuint getIndicesCount() const { return mIndicesCount; }
+		GLsizei getVertexCount() const { return mVertexCount; }
 
 		// Canonical description of the factory call that produced this geometry
 		// (empty when it was created outside a known factory). The scene archive

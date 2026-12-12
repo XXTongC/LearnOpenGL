@@ -235,6 +235,7 @@ Geometry::Geometry(
 {
     mShader = shader;
     mIndicesCount = static_cast<GLsizei>(indices.size());
+    mVertexCount = static_cast<GLsizei>(positions.size() / 3);
     initializeBounds(positions);
 
     GLint positionLocation = glGetAttribLocation(shader->getProgram(), "aPos");
@@ -1109,6 +1110,7 @@ Geometry::Geometry(
 {
     mShader = shader;
     mIndicesCount = static_cast<GLsizei>(indices.size());
+    mVertexCount = static_cast<GLsizei>(positions.size() / 3);
     initializeBounds(positions);
    
     GLint positionLocation = glGetAttribLocation(shader->getProgram(), "aPos");
@@ -1193,6 +1195,7 @@ Geometry::Geometry(
 {
     mShader = shader;
     mIndicesCount = static_cast<GLsizei>(indices.size());
+    mVertexCount = static_cast<GLsizei>(positions.size() / 3);
     initializeBounds(positions);
 
     GLint positionLocation = glGetAttribLocation(shader->getProgram(), "aPos");

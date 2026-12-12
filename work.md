@@ -11626,3 +11626,13 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - `--verify-scene-asset-build` 加 3 条贴图引用（PBR albedo→`Texture/window.png`、PBR normal→缺失文件、Phong specularMask→同一 window 句柄），断言 albedo/specularMask 指针非空且路径一致、normal 槽空、两材质共享同一 `Texture`（缓存复用）、`missingTextures=1`；输出 `textureSlots=8, textureRefs=2, missingTextures=1, textureRoundTrip=yes`，失败打印 `textureDetail` 并 `passed=no`。
 - 验证：`--verify-scene-asset-build` `passed=yes`（objects=5, materials=2）；`--verify-scene-asset-roundtrip` `passed=yes`；`tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式，8 条 solar 基线未动）。
 - 未做（后续）：P2-3 生产几何 resolver、P2-4 WorldSceneBuilder、P2-5 两阶段引用解析、P2-6 资产清单对齐；`Texture` unit 仍取首次创建、renderer 路径未改。
+
+### 2026-12-13 P2-3 生产几何 resolver（保存系统）
+
+- `GeometrySource`：`rebuild(shader, error)` 增诊断参数；`GeometryKind::Loaded` 分支接 `AssimpLoader::loadGeometry(path, shader, error)`——合并全部 aiMesh 为单份 positions/normals/uvs/indices（缺法线 (0,1,0)、缺 uv (0,0)），5 参 `Geometry` 构造自动生成切线；失败写 `no shader`/assimp 错误/`no triangles`。
+- `application/assimpLoader`：新增 `loadGeometry(...)`（与 `load`/`loadPBR` 并列，只取几何不建对象树），`aiProcess_Triangulate|aiProcess_GenNormals`。
+- `framework/geometry`：`Geometry` 增 `mVertexCount`/`getVertexCount()`（三个构造函数一并写入），验证用语义化顶点数。
+- `SceneAssetWorldBuilder`：`createMesh` 对 `Loaded` 几何走 `resolveMeshReference`（`asset:` 句柄经 `AssetRegistry` 仅 Mesh/Object/LegacyObject → path，否则仓库相对路径；先 `std::filesystem::exists`），按解析路径缓存 `Geometry` 复用，导入一次计 `loadedMeshes`；缺失/失败打 stderr 诊断并降级普通 Actor、`skippedMeshes++`；`SceneAssetBuildStats` 增 `loadedMeshes` 进 `operator==`。
+- `--verify-scene-asset-build` 扩为 7 对象/3 几何/3 材质：`fbx/grass.fbx`（句柄 `asset:mesh:verify:grass`）真导入 + `fbx/missing_model.fbx` 负例；断言 MeshActor/顶点/索引/bounds/sourceRecipe、二次导入一致、缺失降级、文档 loaded kind+path 回读；输出 `loadedMeshes=1, geometryRoundTrip=yes`，失败打印 `geometryDetail` 并 `passed=no`。
+- 验证：`--verify-scene-asset-build` `passed=yes`（objects=7, actors=9, components=9, roots=3, parentLinks=6, meshes=3, skippedMeshes=1, loadedMeshes=1）；`--verify-scene-asset-roundtrip` `passed=yes`；`tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式，8 条 solar 基线未动）。
+- 未做（后续）：P2-4 WorldSceneBuilder、P2-5 两阶段引用解析、P2-6 资产清单对齐；骨骼/动画、多材质子网格、大模型自动验证留后续。

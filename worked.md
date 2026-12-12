@@ -8567,3 +8567,5 @@
 第 603 轮（2026-12-13）：保存系统 P2-1 —— `SceneAssetWorldBuilder` 按 class 分派 PBR/Phong，param.* 统一走 `MaterialFieldRegistry::applyFields`，未绑定 class 计 `unsupportedMaterials` 且参数原样保留、非法参数计 `materialErrors`；`--verify-scene-asset-build` 扩为 5 对象/3 材质并断言 class 分派 + 字段 capture 回读（materialClasses=2, materialDispatchRoundTrip=yes）；34 模式 `Result: passed`、8 条 solar 基线不变。
 
 第 604 轮（2026-12-13）：保存系统 P2-2 —— 材质贴图槽以 `texture.<slot>=asset:<handle>` 落盘并由 `SceneAssetWorldBuilder` 经 `AssetRegistry` + `Texture` 路径缓存解析；PBR 6 槽/Phong 2 槽进 `MaterialFieldRegistry`，缺失文件计 `missingTextures` 不崩；`--verify-scene-asset-build` 出 `textureSlots=8, textureRefs=2, missingTextures=1, textureRoundTrip=yes`；34 模式 `Result: passed`、8 条 solar 基线不变。
+
+第 605 轮（2026-12-13）：保存系统 P2-3 —— `GeometrySource kind=loaded` 接 `AssimpLoader::loadGeometry`（合并 aiMesh、缺法线/uv 兜底），builder 按解析路径缓存并计 `loadedMeshes`，缺失文件降级普通 Actor 且 `skippedMeshes++`；`--verify-scene-asset-build` 用 `fbx/grass.fbx` 真导入 + 缺失负例，出 `loadedMeshes=1, geometryRoundTrip=yes`；34 模式 `Result: passed`、8 条 solar 基线不变。

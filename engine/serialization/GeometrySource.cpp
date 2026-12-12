@@ -2,6 +2,8 @@
 
 #include <sstream>
 
+#include "application/assimpLoader.h"
+
 namespace GLengine
 {
 	namespace Serialization
@@ -124,11 +126,16 @@ namespace GLengine
 		}
 
 		std::shared_ptr<GLframework::Geometry> GeometrySource::rebuild(
-			std::shared_ptr<GLframework::Shader> shader
+			std::shared_ptr<GLframework::Shader> shader,
+			std::string* error
 		) const
 		{
 			if (!shader)
 			{
+				if (error != nullptr)
+				{
+					*error = "no shader";
+				}
 				return nullptr;
 			}
 
@@ -164,9 +171,17 @@ namespace GLengine
 				geometry = GLframework::Geometry::createScreenPlane(shader);
 				break;
 			case GeometryKind::Loaded:
+				// P2-3: the archive keeps only the asset path; the production
+				// resolver imports it through AssimpLoader with the shader the
+				// bound material class selected.
+				geometry = GL_APPLICATION::AssimpLoader::loadGeometry(path, shader, error);
+				break;
+			case GeometryKind::Unknown:
 			default:
-				// Loaded meshes are re-created by the asset resolver (assimp), not
-				// by a procedural factory; the archive keeps the asset path only.
+				if (error != nullptr)
+				{
+					*error = "unknown geometry kind";
+				}
 				return nullptr;
 			}
 

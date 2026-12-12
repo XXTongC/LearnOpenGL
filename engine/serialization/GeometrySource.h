@@ -71,9 +71,13 @@ namespace GLengine
 			static GeometryKind kindFromName(const std::string& name);
 
 			// Rebuild the GL geometry from this record. Returns nullptr for
-			// Unknown/unsupported kinds, or when the shader is null.
+			// Unknown/unsupported kinds, or when the shader is null. P2-3: the
+			// Loaded kind imports `path` through AssimpLoader; `error` receives the
+			// importer's diagnostic so the scene-asset builder can report a
+			// downgrade instead of silently dropping the mesh.
 			std::shared_ptr<GLframework::Geometry> rebuild(
-				std::shared_ptr<GLframework::Shader> shader
+				std::shared_ptr<GLframework::Shader> shader,
+				std::string* error = nullptr
 			) const;
 
 			// Human readable one-line summary used by diagnostics output.

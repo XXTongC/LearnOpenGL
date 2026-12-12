@@ -473,14 +473,39 @@ namespace
 		missingDescriptor.source = "verify";
 		missingDescriptor.name = "missing";
 		missingDescriptor.path = "Texture/missing_texture.png";
+		// P2-3: loaded geometry references resolve through the same registry; a real
+		// fbx model is registered so the build imports it through assimp.
+		const AssetHandle grassMesh = makeAssetHandle(
+			AssetKind::Mesh, "verify", { "grass" });
+		AssetDescriptor grassDescriptor;
+		grassDescriptor.handle = grassMesh;
+		grassDescriptor.kind = AssetKind::Mesh;
+		grassDescriptor.source = "verify";
+		grassDescriptor.name = "grass";
+		grassDescriptor.path = "fbx/grass.fbx";
 		const bool textureRegistryOk = assetRegistry.registerAsset(windowDescriptor)
 			&& assetRegistry.registerAsset(missingDescriptor)
-			&& assetRegistry.countByKind(AssetKind::Texture) == 2;
+			&& assetRegistry.registerAsset(grassDescriptor)
+			&& assetRegistry.countByKind(AssetKind::Texture) == 2
+			&& assetRegistry.countByKind(AssetKind::Mesh) == 1;
 
 		SceneAssetGeometry sphere;
 		sphere.id = 1;
 		sphere.source = GLengine::Serialization::GeometrySource::sphere(0.75f, 16, 24);
 		asset.geometries.push_back(sphere);
+
+		// P2-3: one real loaded geometry (assimp import) and one missing file that
+		// must downgrade to a plain actor without crashing the build.
+		SceneAssetGeometry grassGeometry;
+		grassGeometry.id = 2;
+		grassGeometry.source = GLengine::Serialization::GeometrySource::loaded(grassMesh.value);
+		asset.geometries.push_back(grassGeometry);
+
+		SceneAssetGeometry missingGeometry;
+		missingGeometry.id = 3;
+		missingGeometry.source =
+			GLengine::Serialization::GeometrySource::loaded("fbx/missing_model.fbx");
+		asset.geometries.push_back(missingGeometry);
 
 		SceneAssetMaterial material;
 		material.id = 1;
@@ -558,6 +583,28 @@ namespace
 		hull.position = GLengine::Vector3(0.0f, 0.0f, 2.0f);
 		asset.objects.push_back(hull);
 
+		// P2-3: two loaded-geometry meshes under Sibling. "Grass Patch" must import
+		// the real fbx model; "Missing Model" must degrade to a plain actor.
+		SceneAssetObject grassPatch;
+		grassPatch.id = 6;
+		grassPatch.className = "Mesh";
+		grassPatch.name = "Grass Patch";
+		grassPatch.parent = 4;
+		grassPatch.geometry = 2;
+		grassPatch.material = 3;
+		grassPatch.position = GLengine::Vector3(2.0f, 0.0f, 0.0f);
+		asset.objects.push_back(grassPatch);
+
+		SceneAssetObject missingModel;
+		missingModel.id = 7;
+		missingModel.className = "Mesh";
+		missingModel.name = "Missing Model";
+		missingModel.parent = 4;
+		missingModel.geometry = 3;
+		missingModel.material = 3;
+		missingModel.position = GLengine::Vector3(-2.0f, 0.0f, 0.0f);
+		asset.objects.push_back(missingModel);
+
 		SceneAssetLight light;
 		light.id = 1;
 		light.className = "PointLight";
@@ -617,17 +664,19 @@ namespace
 		const bool fileEqual = readOk && reloaded == asset;
 
 		SceneAssetBuildStats expected{};
-		expected.actorsCreated = 7;
-		expected.componentsCreated = 7;
+		expected.actorsCreated = 9;
+		expected.componentsCreated = 9;
 		expected.roots = 3;
-		expected.parentLinks = 4;
-		expected.meshesCreated = 2;
-		expected.materialsCreated = 2;
+		expected.parentLinks = 6;
+		expected.meshesCreated = 3;
+		expected.materialsCreated = 3;
 		expected.unsupportedMaterials = 1;
 		expected.materialErrors = 0;
 		expected.textureSlots = 8;
 		expected.textureRefs = 2;
 		expected.missingTextures = 1;
+		expected.loadedMeshes = 1;
+		expected.skippedMeshes = 1;
 		expected.lightsCreated = 1;
 		expected.camerasCreated = 1;
 		const bool statsOk = buildOk && stats == expected;
@@ -653,6 +702,8 @@ namespace
 		const GLengine::Actor* grandchildActor = findActor("Grandchild");
 		const GLengine::Actor* siblingActor = findActor("Sibling");
 		const GLengine::Actor* hullActor = findActor("Hull");
+		const GLengine::Actor* grassPatchActor = findActor("Grass Patch");
+		const GLengine::Actor* missingModelActor = findActor("Missing Model");
 		const GLengine::Actor* lightActor = findActor("Key Light");
 		const GLengine::Actor* cameraActor = findActor("Main Camera");
 
@@ -665,6 +716,8 @@ namespace
 		const GLengine::SceneComponent* grandchildComponent = componentOf(grandchildActor);
 		const GLengine::SceneComponent* siblingComponent = componentOf(siblingActor);
 		const GLengine::SceneComponent* hullComponent = componentOf(hullActor);
+		const GLengine::SceneComponent* grassPatchComponent = componentOf(grassPatchActor);
+		const GLengine::SceneComponent* missingModelComponent = componentOf(missingModelActor);
 		const GLengine::SceneComponent* lightComponent = componentOf(lightActor);
 		const GLengine::SceneComponent* cameraComponent = componentOf(cameraActor);
 
@@ -678,7 +731,11 @@ namespace
 			&& siblingComponent->getParent() == nullptr
 			&& hullComponent != nullptr
 			&& hullComponent->getParent() == siblingComponent
-			&& siblingComponent->getChildren().size() == 1u
+			&& grassPatchComponent != nullptr
+			&& grassPatchComponent->getParent() == siblingComponent
+			&& missingModelComponent != nullptr
+			&& missingModelComponent->getParent() == siblingComponent
+			&& siblingComponent->getChildren().size() == 3u
 			&& lightComponent != nullptr
 			&& lightComponent->getParent() == rootComponent
 			&& cameraComponent != nullptr
@@ -872,6 +929,96 @@ namespace
 			textureDetail = "bound materials missing";
 		}
 
+		// P2-3: a loaded geometry is imported through assimp once per resolved path
+		// and reused; a missing file degrades to a plain actor instead of crashing.
+		// The document keeps the loaded kind and the original reference, and a
+		// second import of the same file must produce the same topology and bounds.
+		std::string geometryDetail;
+		bool geometryRoundTripOk = false;
+		const auto meshGeometryOf = [&findActor](const char* name) -> std::shared_ptr<GLframework::Geometry>
+		{
+			const GLengine::Actor* actor = findActor(name);
+			const GLengine::MeshActor* meshActor = dynamic_cast<const GLengine::MeshActor*>(actor);
+			if (meshActor == nullptr || meshActor->getMeshComponent() == nullptr)
+			{
+				return nullptr;
+			}
+			const std::shared_ptr<GLframework::Mesh>& mesh = meshActor->getMeshComponent()->getMesh();
+			return mesh != nullptr ? mesh->getGeometry() : nullptr;
+		};
+		const std::shared_ptr<GLframework::Geometry> grassBuiltGeometry =
+			meshGeometryOf("Grass Patch");
+		const bool grassObjectOk = grassPatchActor != nullptr
+			&& dynamic_cast<const GLengine::MeshActor*>(grassPatchActor) != nullptr;
+		const bool missingDowngraded = missingModelActor != nullptr
+			&& dynamic_cast<const GLengine::MeshActor*>(missingModelActor) == nullptr;
+		bool grassVerticesOk = false;
+		bool grassBoundsOk = false;
+		bool secondImportOk = false;
+		bool loadedDocumentOk = false;
+		if (grassBuiltGeometry != nullptr)
+		{
+			grassVerticesOk = grassBuiltGeometry->getVertexCount() > 0
+				&& grassBuiltGeometry->getIndicesCount() > 0;
+			const auto boundsMin = grassBuiltGeometry->getBoundsMin();
+			const auto boundsMax = grassBuiltGeometry->getBoundsMax();
+			const auto extent = boundsMax - boundsMin;
+			const float diagonal = std::sqrt(
+				extent.x * extent.x + extent.y * extent.y + extent.z * extent.z);
+			grassBoundsOk = diagonal > 0.01f;
+		}
+		if (reloaded.geometries.size() == 3u)
+		{
+			loadedDocumentOk = reloaded.geometries[1].source.kind
+					== GLengine::Serialization::GeometryKind::Loaded
+				&& reloaded.geometries[1].source.path == grassMesh.value
+				&& reloaded.geometries[2].source.kind
+					== GLengine::Serialization::GeometryKind::Loaded
+				&& reloaded.geometries[2].source.path == "fbx/missing_model.fbx";
+		}
+		if (grassBuiltGeometry != nullptr && grassBoundsOk)
+		{
+			std::string secondError;
+			const std::shared_ptr<GLframework::Shader> pbrShader =
+				context.renderResources.renderer() != nullptr
+				? context.renderResources.renderer()->getShader(
+					GLframework::MaterialType::PBRMaterial)
+				: nullptr;
+			GLengine::Serialization::GeometrySource secondSource =
+				GLengine::Serialization::GeometrySource::loaded("fbx/grass.fbx");
+			const std::shared_ptr<GLframework::Geometry> secondGeometry =
+				pbrShader != nullptr ? secondSource.rebuild(pbrShader, &secondError) : nullptr;
+			secondImportOk = secondGeometry != nullptr
+				&& secondGeometry->getVertexCount() == grassBuiltGeometry->getVertexCount()
+				&& secondGeometry->getIndicesCount() == grassBuiltGeometry->getIndicesCount()
+				&& boundsMatch(secondGeometry, grassBuiltGeometry);
+			if (!secondImportOk)
+			{
+				geometryDetail = "second import: " + secondError;
+			}
+		}
+		geometryRoundTripOk = buildOk
+			&& statsOk
+			&& grassObjectOk
+			&& missingDowngraded
+			&& grassVerticesOk
+			&& grassBoundsOk
+			&& secondImportOk
+			&& loadedDocumentOk
+			&& stats.loadedMeshes == 1;
+		if (!geometryRoundTripOk && geometryDetail.empty())
+		{
+			geometryDetail = "grass="
+				+ std::string(grassBuiltGeometry != nullptr ? "ok" : "missing")
+				+ ", vertices=" + std::string(grassVerticesOk ? "ok" : "bad")
+				+ ", bounds=" + std::string(grassBoundsOk ? "ok" : "bad")
+				+ ", secondImport=" + std::string(secondImportOk ? "ok" : "bad")
+				+ ", loadedDoc=" + std::string(loadedDocumentOk ? "ok" : "bad")
+				+ ", downgrade=" + std::string(missingDowngraded ? "ok" : "bad")
+				+ ", skipped=" + std::to_string(stats.skippedMeshes)
+				+ ", loaded=" + std::to_string(stats.loadedMeshes);
+		}
+
 		// P2-0: material type field registry round trip. Capture five non-default
 		// fields of a PBRMaterial, apply them to a fresh instance and compare the
 		// values field by field; no rendering behavior is involved.
@@ -920,6 +1067,7 @@ namespace
 			&& statsOk && hierarchyOk && transformsOk && lightFieldsOk && cameraFieldsOk
 			&& materialDispatchOk
 			&& textureRoundTripOk
+			&& geometryRoundTripOk
 			&& materialRoundTripOk;
 
 		std::string report = "Scene asset build stats: objects="
@@ -950,6 +1098,8 @@ namespace
 			+ ", textureRefs=" + std::to_string(stats.textureRefs)
 			+ ", missingTextures=" + std::to_string(stats.missingTextures)
 			+ ", textureRoundTrip=" + (textureRoundTripOk ? "yes" : "no")
+			+ ", loadedMeshes=" + std::to_string(stats.loadedMeshes)
+			+ ", geometryRoundTrip=" + (geometryRoundTripOk ? "yes" : "no")
 			+ ", materials=" + std::to_string(stats.materialsCreated)
 			+ ", unsupportedMaterials=" + std::to_string(stats.unsupportedMaterials)
 			+ ", path=" + path
@@ -965,6 +1115,10 @@ namespace
 		if (!passed && !textureRoundTripOk && !textureDetail.empty())
 		{
 			report += ", textureDetail=" + textureDetail;
+		}
+		if (!passed && !geometryRoundTripOk && !geometryDetail.empty())
+		{
+			report += ", geometryDetail=" + geometryDetail;
 		}
 		reportLine(report);
 		if (!passed)

@@ -63,6 +63,11 @@ namespace GLengine
 			int textureSlots{ 0 };
 			int textureRefs{ 0 };
 			int missingTextures{ 0 };
+			// P2-3: distinct "loaded" geometry files imported through AssimpLoader.
+			// Repeated references to the same file reuse the cached Geometry and do
+			// not increment this counter; a missing/unreadable file is counted by
+			// skippedMeshes and keeps the object as a plain actor.
+			int loadedMeshes{ 0 };
 			std::vector<std::string> unsupportedClasses;
 
 			bool operator==(const SceneAssetBuildStats& other) const;
