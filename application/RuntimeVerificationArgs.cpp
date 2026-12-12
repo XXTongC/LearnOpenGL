@@ -1,5 +1,6 @@
 #include "RuntimeVerificationArgs.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <limits>
 #include <string>
@@ -55,6 +56,7 @@ namespace
 		float tiledLightCutoffOverride{ 0.0f };
 		bool solarTimingProbe{ false };
 		bool solarRealScale{ false };
+		bool solarBelt{ false };
 	};
 
 	constexpr unsigned int kDeferredPbrOptions =
@@ -103,7 +105,9 @@ namespace
 		{ "--verify-solar-system-focus", "out/solar_system_focus_verification.ppm", OptionSolarSystemScene | OptionSolarSystemFocusTransition },
 		{ "--verify-solar-system-orbit", "out/solar_system_orbit_verification.ppm", OptionSolarSystemScene | OptionSolarSystemFocusTransition | OptionSolarSystemOrbitOffset },
 		{ "--verify-solar-system-timing", "out/solar_system_timing_verification.ppm", OptionSolarSystemScene, 0, 0.0f, true },
-		{ "--verify-solar-system-real-scale", "out/solar_system_real_scale_verification.ppm", OptionSolarSystemScene, 0, 0.0f, false, true }
+		{ "--verify-solar-system-real-scale", "out/solar_system_real_scale_verification.ppm", OptionSolarSystemScene, 0, 0.0f, false, true },
+		{ "--verify-solar-system-belt", "out/solar_system_belt_verification.ppm", OptionSolarSystemScene, 0, 0.0f, false, false, true },
+		{ "--verify-solar-system-belt-timing", "out/solar_system_belt_timing_verification.ppm", OptionSolarSystemScene, 0, 0.0f, true, false, true }
 	};
 
 	bool hasArgument(int argc, char** argv, const std::string& expected)
@@ -182,6 +186,7 @@ namespace
 		solarSystem.saturnFocus |= hasOption(mode.options, OptionSolarSystemSaturnFocus);
 		solarSystem.focusEarthTransition |= hasOption(mode.options, OptionSolarSystemFocusTransition);
 		solarSystem.realScale |= mode.solarRealScale;
+		solarSystem.beltEnabled |= mode.solarBelt;
 		if (mode.solarTimingProbe)
 		{
 			renderer.enableGpuTimingProbe = true;
@@ -305,6 +310,34 @@ namespace
 		}
 	}
 
+	void applySolarSystemBeltArguments(GL_RUNTIME::RuntimeApplicationShellConfig& config, int argc, char** argv)
+	{
+		auto& solarSystem = config.verification.solarSystem;
+		const std::string densityPrefix = "--belt-density=";
+		for (int index = 1; index < argc; ++index)
+		{
+			const std::string argument = argv[index];
+			if (argument == "--belt")
+			{
+				solarSystem.beltEnabled = true;
+			}
+			else if (argument == "--belt-shadows")
+			{
+				solarSystem.beltEnabled = true;
+				solarSystem.beltCastShadows = true;
+			}
+			else if (argument.rfind(densityPrefix, 0) == 0)
+			{
+				const float density = std::strtof(argument.c_str() + densityPrefix.size(), nullptr);
+				if (density > 0.0f)
+				{
+					solarSystem.beltEnabled = true;
+					solarSystem.beltDensity = std::clamp(density, 0.05f, 5.0f);
+				}
+			}
+		}
+	}
+
 	void applyInteractivePbrShowcaseMode(GL_RUNTIME::RuntimeApplicationShellConfig& config)
 	{
 		applyRuntimeVerificationDefaults(config);
@@ -360,6 +393,7 @@ GL_RUNTIME::RuntimeApplicationShellConfig GL_RUNTIME::makeShellConfigFromArgumen
 	{
 		config.verification.solarSystem.realScale = true;
 	}
+	applySolarSystemBeltArguments(config, argc, argv);
 	applyEditorUiModuleArguments(config, argc, argv);
 	applyVerificationFrameLimit(config, argc, argv);
 	return config;

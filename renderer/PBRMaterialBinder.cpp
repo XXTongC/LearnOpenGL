@@ -1,5 +1,6 @@
-#include "PBRMaterialBinder.h"
+﻿#include "PBRMaterialBinder.h"
 
+#include "camera/camera.h"
 #include "framework/shader.h"
 #include "materials/pbrMaterial/PBRCelestialMaterial.h"
 #include "materials/pbrMaterial/PBRMaterial.h"
@@ -8,16 +9,35 @@
 #include "renderer/MaterialBindingContext.h"
 #include "renderer/PBRIBLResourceBinder.h"
 #include "renderer/PBRObjectUniformBinder.h"
+#include "renderer/PerObjectUniformBuffer.h"
 #include "renderer/PBRShadowResourceBinder.h"
 #include "renderer/PBRSurfaceResourceBinder.h"
 
 using namespace GLframework;
 
-bool PBRMaterialBinder::bind(
+void PBRMaterialBinder::bindPass(
+	const std::shared_ptr<Shader>& shader,
+	const MaterialBindingContext& context
+)
+{
+	if (!shader || context.camera == nullptr)
+	{
+		return;
+	}
+
+	PerObjectUniformBuffer::getInstance().uploadFrame(context.camera->getViewMatrix(), context.camera->getProjectionMatrix());
+
+	LightResourceBinder::bindForwardLights(shader, context.dirLight, context.spotLight, context.getPointLights(), context.ambient);
+	PBRShadowResourceBinder::bind(shader, context);
+	PBRIBLResourceBinder::bindFrame(shader, context.environmentTargets);
+}
+
+bool PBRMaterialBinder::bindObject(
 	const std::shared_ptr<Shader>& shader,
 	const std::shared_ptr<PBRMaterial>& material,
 	const std::shared_ptr<Mesh>& mesh,
-	const MaterialBindingContext& context
+	const MaterialBindingContext& context,
+	bool bindMaterialLayer
 )
 {
 	if (!shader || !material || !mesh || context.camera == nullptr)
@@ -25,11 +45,19 @@ bool PBRMaterialBinder::bind(
 		return false;
 	}
 
-	PBRObjectUniformBinder::bind(shader, material, mesh, context);
-	LightResourceBinder::bindForwardLights(shader, context.dirLight, context.spotLight, context.getPointLights(), context.ambient);
-	PBRShadowResourceBinder::bind(shader, context);
+	PerObjectUniformBuffer::getInstance().uploadObject(
+		mesh->getModelMatrix(),
+		mesh->getNormalMatrix(),
+		context.camera->mPosition,
+		material->getOpacity()
+	);
+	if (!bindMaterialLayer)
+	{
+		return true;
+	}
+
 	PBRSurfaceResourceBinder::bind(shader, material);
-	PBRIBLResourceBinder::bind(shader, material, context.environmentTargets);
+	PBRIBLResourceBinder::bindMaterial(shader, material, context.environmentTargets);
 
 	if (material->getMaterialType() == MaterialType::PBRCelestialMaterial)
 	{
@@ -49,4 +77,15 @@ bool PBRMaterialBinder::bind(
 	}
 
 	return true;
+}
+
+bool PBRMaterialBinder::bind(
+	const std::shared_ptr<Shader>& shader,
+	const std::shared_ptr<PBRMaterial>& material,
+	const std::shared_ptr<Mesh>& mesh,
+	const MaterialBindingContext& context
+)
+{
+	bindPass(shader, context);
+	return bindObject(shader, material, mesh, context);
 }

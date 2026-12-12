@@ -6,6 +6,9 @@ namespace GLframework
 
 	namespace RenderState
 	{
+		// Drops the redundant-state-change cache; call at the start of a pass that
+		// may have touched GL state outside these helpers.
+		void invalidateCache();
 		void applyMaterialState(const Material& material);
 		void applyDepthState(const Material& material);
 		void applyPolygonOffsetState(const Material& material);

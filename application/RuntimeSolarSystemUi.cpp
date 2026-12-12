@@ -193,6 +193,45 @@ namespace
 			);
 		}
 		ImGui::Separator();
+		ImGui::TextUnformatted("Asteroid belt");
+
+		bool belt = GL_RUNTIME::RuntimeSolarSystemVerification::beltEnabled();
+		if (ImGui::Checkbox("belt", &belt))
+		{
+			GL_RUNTIME::RuntimeSolarSystemVerification::setBeltEnabled(belt);
+		}
+		if (ImGui::IsItemHovered())
+		{
+			ImGui::SetTooltip("Rocks outside the outermost orbit; rebuilds the scene");
+		}
+
+		ImGui::SetNextItemWidth(130.0f);
+		float beltDensity = GL_RUNTIME::RuntimeSolarSystemVerification::beltDensity();
+		ImGui::SliderFloat("belt density x", &beltDensity, 0.05f, 5.0f, "%.2f");
+		if (ImGui::IsItemDeactivatedAfterEdit())
+		{
+			// Rebuilding thousands of meshes every drag tick would lag the UI,
+			// so the density is committed when the slider is released.
+			GL_RUNTIME::RuntimeSolarSystemVerification::setBeltDensity(beltDensity);
+		}
+		if (ImGui::IsItemHovered())
+		{
+			ImGui::SetTooltip("1.0 is about 1200 rocks, 5.0 about 6000");
+		}
+
+		bool beltShadows = GL_RUNTIME::RuntimeSolarSystemVerification::beltCastShadows();
+		if (ImGui::Checkbox("belt shadows", &beltShadows))
+		{
+			GL_RUNTIME::RuntimeSolarSystemVerification::setBeltCastShadows(beltShadows);
+		}
+		if (ImGui::IsItemHovered())
+		{
+			ImGui::SetTooltip("Lets the rocks cast into the shadow atlas (three more draws per rock)");
+		}
+
+		ImGui::Text("asteroids: %d", GL_RUNTIME::RuntimeSolarSystemVerification::asteroidCount());
+
+		ImGui::Separator();
 		ImGui::TextUnformatted("Post process");
 
 		ImGui::SetNextItemWidth(130.0f);

@@ -22,5 +22,10 @@ bool ShadowMeshDraw::isPostProcessPass(const std::vector<std::shared_ptr<Mesh>>&
 
 bool ShadowMeshDraw::draw(const std::shared_ptr<Mesh>& mesh)
 {
+	// Opt-out casters (asteroid belt, effect meshes) skip every shadow pass.
+	if (!mesh || !mesh->getCastShadow())
+	{
+		return false;
+	}
 	return MeshDraw::drawIndexed(mesh);
 }

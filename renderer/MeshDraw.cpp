@@ -1,4 +1,5 @@
 #include "MeshDraw.h"
+#include "../framework/profileCounters.h"
 
 #include "mesh/instancedMesh.h"
 #include "mesh/mesh.h"
@@ -12,6 +13,7 @@ bool MeshDraw::drawIndexed(const std::shared_ptr<Mesh>& mesh)
 		return false;
 	}
 
+	++ProfileCounters::meshDraws;
 	const auto geometry = mesh->getGeometry();
 	glBindVertexArray(geometry->getVao());
 

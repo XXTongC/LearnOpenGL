@@ -383,6 +383,15 @@ namespace
 			*context.shaderLibrary,
 			createMaterialBindingContext(context)
 		);
+
+		// Atmosphere shells go down here: after the starfield (so the sky is
+		// already in place) and before the PBR planets (so a moon or a ring in
+		// front of the glow simply overdraws it).
+		context.stats->legacySceneDrawCalls += context.sceneRenderPass->renderAtmosphereBackground(
+			context.renderQueue->getLegacyTransparentObjects(),
+			*context.shaderLibrary,
+			createMaterialBindingContext(context)
+		);
 	}
 
 	void renderPBROpaqueScene(RendererFrameContext& context)

@@ -1,6 +1,10 @@
-#include "RenderQueue.h"
+﻿#include "RenderQueue.h"
+
+#include "framework/geometry.h"
+#include "renderer/Frustum.h"
 
 #include <algorithm>
+#include <limits>
 
 #include "camera/camera.h"
 #include "framework/scene.h"
@@ -14,8 +18,11 @@ namespace
 	bool isPbrMesh(const std::shared_ptr<Mesh>& mesh)
 	{
 		const auto material = mesh ? mesh->getMaterial() : nullptr;
-		const auto type = material ? material->getMaterialType() : MaterialType::PhongMaterial;
-		return type == MaterialType::PBRMaterial || type == MaterialType::PBRCelestialMaterial;
+		const auto type = material ? material->getMaterialType() : MaterialType::PhongMaterial;
+
+		return type == MaterialType::PBRMaterial
+			|| type == MaterialType::PBRCelestialMaterial
+			|| type == MaterialType::PBRInstancedMaterial;
 	}
 
 	bool isTransparentMesh(const std::shared_ptr<Mesh>& mesh)
@@ -34,6 +41,7 @@ void RenderQueue::build(const std::shared_ptr<Scene>& scene, Camera* camera)
 	}
 
 	projectObject(scene);
+
 	sortTransparentObjects(camera, mTransparentObjects);
 	sortTransparentObjects(camera, mLegacyTransparentObjects);
 	sortTransparentObjects(camera, mPbrTransparentObjects);

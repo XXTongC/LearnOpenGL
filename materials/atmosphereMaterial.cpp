@@ -1,4 +1,4 @@
-﻿#include "atmosphereMaterial.h"
+#include "atmosphereMaterial.h"
 
 #include "MaterialTypes.h"
 
@@ -8,6 +8,9 @@ AtmosphereMaterial::AtmosphereMaterial()
 {
 	setMaterialType(MaterialType::AtmosphereMaterial);
 	setDepthWrite(false);
+	// The glow must never be occluded by depth: it is redrawn as a background
+	// layer before the opaque scene, and nearer objects cover it by overdraw.
+	setDepthTest(false);
 	setColorBlendState(true);
 	setSFactor(GL_ONE);
 	setDFactor(GL_ONE);

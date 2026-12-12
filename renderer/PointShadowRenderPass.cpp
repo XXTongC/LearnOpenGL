@@ -51,7 +51,7 @@ ShadowRenderStats PointShadowRenderPass::render(
 	for (size_t i = 0; i < pointLights.size(); ++i)
 	{
 		const auto& pointLight = pointLights[i];
-		if (!pointLight || !pointLight->getShadow())
+		if (!pointLight || !pointLight->getCastShadow() || !pointLight->getShadow())
 		{
 			continue;
 		}

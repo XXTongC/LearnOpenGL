@@ -78,6 +78,16 @@ namespace GL_RUNTIME
 		static float orbitSpacing();
 		static void setOrbitSpacing(float value);
 
+		// Asteroid belt stress case. Enabling it rebuilds the scene (like the
+		// real-scale switch); the density slider maps 1.0 to ~1200 rocks.
+		static bool beltEnabled();
+		static void setBeltEnabled(bool enabled);
+		static float beltDensity();
+		static void setBeltDensity(float value);
+		static bool beltCastShadows();
+		static void setBeltCastShadows(bool enabled);
+		static int asteroidCount();
+
 		// Post-process controls (solar scene only). The solar profile starts
 		// on Reinhard tone mapping so the sun keeps highlight detail, and the
 		// panel can retune exposure without touching the PBR scene defaults.

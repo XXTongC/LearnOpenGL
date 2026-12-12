@@ -24,6 +24,7 @@ namespace GLframework
 		UnlitTexturedMaterial,
 		AtmosphereMaterial,
 		PBRCelestialMaterial,
+		PBRInstancedMaterial,
 	};
 
 	enum class PreStencilType

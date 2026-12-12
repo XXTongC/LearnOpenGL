@@ -21,7 +21,7 @@ ShadowRenderStats DirectionalShadowRenderPass::render(
 ) const
 {
 	ShadowRenderStats stats{};
-	if (ShadowMeshDraw::isPostProcessPass(meshes) || camera == nullptr || !dirLight || !dirLight->getShadow())
+	if (ShadowMeshDraw::isPostProcessPass(meshes) || camera == nullptr || !dirLight || !dirLight->getCastShadow() || !dirLight->getShadow())
 	{
 		return stats;
 	}

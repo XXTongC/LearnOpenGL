@@ -34,6 +34,11 @@ namespace GL_RUNTIME
 		// ISS-009: use the real-scale layout (R = 40 * aAU^0.75, r = 1.2 *
 		// sqrt(rEarth)) instead of the compressed demo layout.
 		bool realScale{ false };
+		// Asteroid belt stress case: thousands of rocks outside the outermost
+		// orbit, used to measure the per-object draw limit.
+		bool beltEnabled{ false };
+		float beltDensity{ 1.0f };
+		bool beltCastShadows{ false };
 	};
 
 	struct RuntimeVerificationConfig

@@ -4,6 +4,7 @@
 
 #include "framework/shader.h"
 #include "materials/material.h"
+#include "MaterialTypes.h"
 #include "mesh/mesh.h"
 #include "renderer/MaterialBinder.h"
 #include "renderer/MaterialBindingContext.h"
@@ -32,10 +33,61 @@ int SceneRenderPass::render(
 
 	for (const auto& mesh : transparentObjects)
 	{
+		// Atmosphere shells are drawn by renderAtmosphereBackground before the
+		// opaque scene so that moons and rings can cover their glow.
+		const auto material = mesh ? mesh->getMaterial() : nullptr;
+		if (material != nullptr && material->getMaterialType() == MaterialType::AtmosphereMaterial)
+		{
+			continue;
+		}
+
 		if (renderObject(mesh, globalMaterial, shaderLibrary, bindingContext))
 		{
 			++drawCalls;
 		}
+	}
+
+	return drawCalls;
+}
+
+int SceneRenderPass::renderAtmosphereBackground(
+	const std::vector<std::shared_ptr<Mesh>>& meshes,
+	const ShaderLibrary& shaderLibrary,
+	const MaterialBindingContext& bindingContext
+) const
+{
+	int drawCalls = 0;
+	for (const auto& mesh : meshes)
+	{
+		if (mesh == nullptr)
+		{
+			continue;
+		}
+
+		const auto material = mesh->getMaterial();
+		if (material == nullptr || material->getMaterialType() != MaterialType::AtmosphereMaterial)
+		{
+			continue;
+		}
+
+		RenderState::applyMaterialState(*material);
+		auto shader = shaderLibrary.get(material->getMaterialType());
+		if (shader == nullptr)
+		{
+			continue;
+		}
+
+		shader->begin();
+		const bool bound = MaterialBinder::bind(shader, material, mesh, bindingContext);
+		if (!bound)
+		{
+			std::cout << "SceneRenderPass: atmosphere binding failed\n";
+		}
+		if (MeshDraw::drawIndexed(mesh))
+		{
+			++drawCalls;
+		}
+		shader->end();
 	}
 
 	return drawCalls;

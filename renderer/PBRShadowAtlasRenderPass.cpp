@@ -129,7 +129,7 @@ int PBRShadowAtlasRenderPass::renderDirectionalAtlas(
 	ShaderLibrary& shaderLibrary
 ) const
 {
-	if (camera == nullptr || !dirLight || !dirLight->getShadow() || targets.getDirectionalDepthTexture() == 0)
+	if (camera == nullptr || !dirLight || !dirLight->getCastShadow() || !dirLight->getShadow() || targets.getDirectionalDepthTexture() == 0)
 	{
 		mCache.directionalValid = false;
 		return 0;
@@ -310,7 +310,7 @@ int PBRShadowAtlasRenderPass::renderPointAtlas(
 	glViewport(0, 0, stats.pointResolution, stats.pointResolution);
 	for (const auto& pointLight : pointLights)
 	{
-		if (!pointLight || !pointLight->getShadow() || atlasPointIndex >= PBRShadowAtlasRenderTargets::maxPointLights())
+		if (!pointLight || !pointLight->getCastShadow() || !pointLight->getShadow() || atlasPointIndex >= PBRShadowAtlasRenderTargets::maxPointLights())
 		{
 			continue;
 		}

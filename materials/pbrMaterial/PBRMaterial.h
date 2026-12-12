@@ -61,7 +61,7 @@ namespace GLframework
 	class PBRMaterial : public Material
 	{
 	public:
-		PBRMaterial();
+		explicit PBRMaterial(MaterialType type = MaterialType::PBRMaterial);
 		void setSurface(PBRSurfaceInput surface);
 		void setTextures(PBRTextureInput textures);
 		void setTextureChannels(PBRTextureChannelInput channels);

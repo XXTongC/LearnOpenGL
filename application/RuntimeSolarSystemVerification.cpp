@@ -79,6 +79,7 @@ namespace
 	{
 		bool active{ false };
 		bool animationLogged{ false };
+	bool beltCullLogged{ false };
 		bool orbitFadeLogged{ false };
 		GL_SOLAR::SolarSystemBuildResult build{};
 		// Post-process settings owned by AppRuntimeContext; the solar panel
@@ -86,6 +87,9 @@ namespace
 		GLframework::PostProcessSettings* postProcess{ nullptr };
 		GLframework::AppRuntimeContext* context{ nullptr };
 		bool realScale{ false };
+		bool beltEnabled{ false };
+		float beltDensity{ 1.0f };
+		bool beltCastShadows{ false };
 	};
 
 	SolarSystemRuntimeState& runtimeState()
@@ -98,6 +102,19 @@ namespace
 	{
 		static SolarCameraRuntime state;
 		return state;
+	}
+
+	// Build options come from the runtime state so every rebuild path (layout
+	// switch, belt density, verification config) uses the same source.
+	GL_SOLAR::SolarSystemBuildOptions buildOptionsFromState()
+	{
+		const auto& state = runtimeState();
+		GL_SOLAR::SolarSystemBuildOptions options{};
+		options.realScale = state.realScale;
+		options.beltEnabled = state.beltEnabled;
+		options.beltDensity = state.beltDensity;
+		options.beltCastShadows = state.beltCastShadows;
+		return options;
 	}
 
 	float wrapDegrees(float degrees)
@@ -328,6 +345,8 @@ namespace
 		if (cameraLights.dirLight)
 		{
 			cameraLights.dirLight->setIntensity(0.0f);
+			// Nothing in this scene is lit by it, so skip its CSM passes as well.
+			cameraLights.dirLight->setCastShadow(false);
 		}
 		if (cameraLights.spotLight)
 		{
@@ -531,6 +550,76 @@ namespace
 
 namespace GL_RUNTIME
 {
+	// Rebuilds the solar scene in place, keeping the simulation phase and the
+	// live tuning values. |resetView| restores the overview pose (used by the
+	// layout switch); otherwise the current orbit pose is kept so a density
+	// change does not yank the camera away from a focused body.
+	static void rebuildSolarScene(bool resetView);
+
+	static void rebuildSolarScene(bool resetView)
+	{
+		auto& state = runtimeState();
+		if (!state.active || state.context == nullptr)
+		{
+			return;
+		}
+
+		GLframework::AppRuntimeContext& context = *state.context;
+		auto renderer = context.renderResources.renderer();
+		if (!renderer)
+		{
+			return;
+		}
+
+		// Keep the simulation phase so a rebuild does not reset the planets.
+		const float simulationTime = state.build.simulationTimeSeconds;
+		const float timeScale = state.build.timeScale;
+		const float orbitRadiusScale = state.build.orbitRadiusScale;
+		const float orbitSpacing = state.build.orbitSpacing;
+
+		auto scene = std::make_shared<GLframework::Scene>();
+		scene->setName("Solar System Scene");
+		context.renderResources.sceneOffScreen() = scene;
+
+		GL_SOLAR::SolarSystemBuildResult build = GL_SOLAR::buildSolarSystem(
+			*renderer,
+			*scene,
+			buildOptionsFromState()
+		);
+		build.simulationTimeSeconds = simulationTime;
+		build.timeScale = timeScale;
+		build.orbitRadiusScale = orbitRadiusScale;
+		build.orbitSpacing = orbitSpacing;
+		state.build = build;
+
+		auto& cameraState = cameraRuntime();
+		cameraState.transitioning = false;
+		cameraState.transitionElapsedSeconds = 0.0f;
+		cameraState.transitionDurationSeconds = 0.0f;
+		if (resetView)
+		{
+			GL_SOLAR::OrbitCameraRig fresh{};
+			fresh.distance = build.overviewDistance;
+			fresh.minDistance = 0.05f;
+			fresh.maxDistance = 20000.0f;
+			cameraState.rig = fresh;
+			cameraState.focusIndex = -1;
+			cameraState.desiredYawDegrees = kOverviewYawDegrees;
+			cameraState.desiredPitchDegrees = kOverviewPitchDegrees;
+		}
+		else if (cameraState.focusIndex > 0)
+		{
+			cameraState.rig.target = bodyPosition(cameraState.focusIndex);
+		}
+		else
+		{
+			cameraState.focusIndex = -1;
+			cameraState.rig.distance = build.overviewDistance;
+		}
+
+		std::cout << GL_SOLAR::formatSolarSystemStats(build) << std::endl;
+	}
+
 	void RuntimeSolarSystemVerification::applySolarSystemScene(
 		GLframework::AppRuntimeContext& context,
 		const RuntimeVerificationConfig& verification
@@ -552,15 +641,20 @@ namespace GL_RUNTIME
 		scene->setName("Solar System Scene");
 		context.renderResources.sceneOffScreen() = scene;
 
+		auto& state = runtimeState();
+		state.realScale = solar.realScale;
+		state.beltEnabled = solar.beltEnabled;
+		state.beltDensity = solar.beltDensity;
+		state.beltCastShadows = solar.beltCastShadows;
+
 		GL_SOLAR::SolarSystemBuildResult build = GL_SOLAR::buildSolarSystem(
 			*renderer,
 			*scene,
-			GL_SOLAR::SolarSystemBuildOptions{ solar.realScale }
+			buildOptionsFromState()
 		);
 
 		configureSunLighting(context);
 
-		auto& state = runtimeState();
 		state.active = true;
 		state.build = build;
 		state.context = &context;
@@ -627,8 +721,14 @@ namespace GL_RUNTIME
 			std::cout << "Solar system animation: advancing with delta=" << deltaSeconds << std::endl;
 		}
 
-		GL_SOLAR::updateSolarSystem(state.build, deltaSeconds);
+		GL_SOLAR::updateSolarSystem(state.build, deltaSeconds, context.cameraLights.camera);
 		updateCamera(context, deltaSeconds);
+		if (!state.beltCullLogged && state.build.asteroidCount > 0)
+		{
+			state.beltCullLogged = true;
+			std::cout << "Belt culling: visible " << state.build.beltVisibleInstances
+				<< " / " << state.build.asteroidCount << " instances" << std::endl;
+		}
 
 		// Up close the orbit tubes sweep across the frame and hide the body, so
 		// they fade out as the camera approaches the system center.
@@ -875,56 +975,67 @@ namespace GL_RUNTIME
 			return;
 		}
 		state.realScale = enabled;
+		rebuildSolarScene(true);
+	}
 
-		if (!state.active || state.context == nullptr)
+	bool RuntimeSolarSystemVerification::beltEnabled()
+	{
+		return runtimeState().beltEnabled;
+	}
+
+	void RuntimeSolarSystemVerification::setBeltEnabled(bool enabled)
+	{
+		auto& state = runtimeState();
+		if (state.beltEnabled == enabled)
 		{
 			return;
 		}
+		state.beltEnabled = enabled;
+		rebuildSolarScene(false);
+	}
 
-		GLframework::AppRuntimeContext& context = *state.context;
-		auto renderer = context.renderResources.renderer();
-		if (!renderer)
+	float RuntimeSolarSystemVerification::beltDensity()
+	{
+		return runtimeState().beltDensity;
+	}
+
+	void RuntimeSolarSystemVerification::setBeltDensity(float value)
+	{
+		auto& state = runtimeState();
+		const float density = std::clamp(value, 0.05f, 5.0f);
+		if (std::abs(state.beltDensity - density) < 1e-4f)
 		{
 			return;
 		}
+		state.beltDensity = density;
+		if (state.beltEnabled)
+		{
+			rebuildSolarScene(false);
+		}
+	}
 
-		// Keep the simulation phase so toggling the layout does not reset the
-		// planets to t = 0; only the spatial scale changes.
-		const float simulationTime = state.build.simulationTimeSeconds;
-		const float timeScale = state.build.timeScale;
-		const float orbitRadiusScale = state.build.orbitRadiusScale;
-		const float orbitSpacing = state.build.orbitSpacing;
+	bool RuntimeSolarSystemVerification::beltCastShadows()
+	{
+		return runtimeState().beltCastShadows;
+	}
 
-		auto scene = std::make_shared<GLframework::Scene>();
-		scene->setName("Solar System Scene");
-		context.renderResources.sceneOffScreen() = scene;
+	void RuntimeSolarSystemVerification::setBeltCastShadows(bool enabled)
+	{
+		auto& state = runtimeState();
+		if (state.beltCastShadows == enabled)
+		{
+			return;
+		}
+		state.beltCastShadows = enabled;
+		if (state.beltEnabled)
+		{
+			rebuildSolarScene(false);
+		}
+	}
 
-		GL_SOLAR::SolarSystemBuildResult build = GL_SOLAR::buildSolarSystem(
-			*renderer,
-			*scene,
-			GL_SOLAR::SolarSystemBuildOptions{ enabled }
-		);
-		build.simulationTimeSeconds = simulationTime;
-		build.timeScale = timeScale;
-		build.orbitRadiusScale = orbitRadiusScale;
-		build.orbitSpacing = orbitSpacing;
-		state.build = build;
-
-		// Reset to the overview pose that frames the new layout.
-		GL_SOLAR::OrbitCameraRig fresh{};
-		fresh.distance = build.overviewDistance;
-		fresh.minDistance = 0.05f;
-		fresh.maxDistance = 20000.0f;
-		auto& cameraState = cameraRuntime();
-		cameraState.rig = fresh;
-		cameraState.focusIndex = -1;
-		cameraState.transitioning = false;
-		cameraState.transitionElapsedSeconds = 0.0f;
-		cameraState.transitionDurationSeconds = 0.0f;
-		cameraState.desiredYawDegrees = kOverviewYawDegrees;
-		cameraState.desiredPitchDegrees = kOverviewPitchDegrees;
-
-		std::cout << GL_SOLAR::formatSolarSystemStats(build) << std::endl;
+	int RuntimeSolarSystemVerification::asteroidCount()
+	{
+		return runtimeState().build.asteroidCount;
 	}
 
 	float RuntimeSolarSystemVerification::orbitSpacing()

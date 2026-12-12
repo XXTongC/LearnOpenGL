@@ -14,6 +14,16 @@ void Light::setShadow(std::shared_ptr<Shadow> value)
 	mShadow = std::move(value);
 }
 
+bool Light::getCastShadow() const
+{
+	return mCastShadow;
+}
+
+void Light::setCastShadow(bool value)
+{
+	mCastShadow = value;
+}
+
 
 glm::vec3 Light::getColor() const
 {

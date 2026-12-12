@@ -5,10 +5,18 @@ layout(location = 2) in vec2 aUV;
 layout(location = 3) in vec3 aNormal;
 layout(location = 4) in vec3 aTangent;
 
-uniform mat4 modelMatrix;
-uniform mat4 viewMatrix;
-uniform mat4 projectionMatrix;
-uniform mat3 normalMatrix;
+layout(std140, binding = 0) uniform PerObjectUniforms
+{
+	mat4 perObjectModelMatrix;
+	mat4 perObjectNormalMatrix4;
+	vec4 perObjectCameraPositionOpacity;
+};
+
+layout(std140, binding = 1) uniform PerFrameUniforms
+{
+	mat4 perFrameViewMatrix;
+	mat4 perFrameProjectionMatrix;
+};
 
 out vec2 uv;
 out vec3 normal;
@@ -17,12 +25,12 @@ out mat3 TBN;
 
 void main()
 {
-	vec4 world = modelMatrix * vec4(aPos, 1.0);
+	vec4 world = perObjectModelMatrix * vec4(aPos, 1.0);
 	worldPosition = world.xyz;
-	normal = normalize(normalMatrix * normalize(aNormal));
-	vec3 tangent = normalize(mat3(modelMatrix) * aTangent);
+	normal = normalize(mat3(perObjectNormalMatrix4) * normalize(aNormal));
+	vec3 tangent = normalize(mat3(perObjectModelMatrix) * aTangent);
 	vec3 bitangent = normalize(cross(normal, tangent));
 	TBN = mat3(tangent, bitangent, normal);
 	uv = aUV;
-	gl_Position = projectionMatrix * viewMatrix * world;
+	gl_Position = perFrameProjectionMatrix * perFrameViewMatrix * world;
 }

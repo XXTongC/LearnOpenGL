@@ -21,6 +21,8 @@ namespace GLframework
 		float getIntensity() const;
 		float* Control_Intensity();
 		std::shared_ptr<Shadow> getShadow() const;
+		bool getCastShadow() const;
+		void setCastShadow(bool value);
 		
 
 		void setIntensity(float value);
@@ -32,5 +34,6 @@ namespace GLframework
 		float mSpecularIntensity{ 1.0f };
 		float mIntensity{ 1.0f };
 		std::shared_ptr<Shadow> mShadow{ nullptr };
+		bool mCastShadow{ true };
 	};
 }

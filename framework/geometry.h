@@ -67,6 +67,18 @@ namespace GLframework
 			int mLatitude = 360,
 			int mLong = 180
 		);
+		// Lumpy boulder used by the asteroid belt: a sphere whose vertices are
+		// pushed along their direction by a deterministic noise field, so the
+		// same (seed, radius) always yields the same rock. Normals stay radial,
+		// which reads as smooth-shaded rubble at belt distances.
+		static std::shared_ptr<Geometry> createIrregularSphere(
+			std::shared_ptr<GLframework::Shader> shader,
+			float radius,
+			int latitude,
+			int longitude,
+			unsigned int seed,
+			float lumpiness = 0.35f
+		);
 		// Flat annulus in the XZ plane (normal +Y), u runs across the radial
 		// direction from the inner to the outer edge and v is constant 0.5, so
 		// a radial strip texture (Saturn's ring alpha) maps straight onto it.

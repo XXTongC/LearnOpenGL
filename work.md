@@ -11417,3 +11417,78 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - 交互：面板 `real scale` 复选框 → `setRealScale()` 就地重建场景、保留仿真时钟、重置全景位姿；命令行 `--solar-system-real-scale`；验证模式 `--verify-solar-system-real-scale`（`SolarSystemBuildOptions` 走 descriptor 新字段，避免 32 位 option 位耗尽）。
 - 验证：新基线 `0BE61307369B3A57…`（real scale，相机 1028）；默认 6 条 solar 基线不变；34 模式 `Result: passed`。
 - 文档：`02` §14.11、`03` 日志行、`05` ISS-009 关闭、`06` 模式表 + 基线行。
+
+## 2026-12-11 小行星带压测（第 583 轮）
+
+- `Geometry::createIrregularSphere`：球体拓扑 + 三组不可通约正弦沿径向下压，10×16 段，seed 决定相位；只建 3 个变体共用。
+- `Object::setCastShadow` + `ShadowMeshDraw::draw` 早退：一次覆盖 CSM / 点光 / PBR 图集三条阴影路径。
+- `SolarSystemBuildOptions` 增加 belt 参数（enabled/density/radiusFactor/widthFactor/seed/castShadows/sizeFactor）；结果带 asteroids 列表与自转表；`count = clamp(round(density*1200),0,6000)`；全景距离外扩到 `beltOuter*1.35`。
+- 接线：`RuntimeSolarSystemVerification` 状态化参数 + 共用 `rebuildSolarScene(bool resetView)`（setRealScale 改用它）；UI 面板 "Asteroid belt" 段（密度松开才重建）；`--solar-system --belt --belt-density=2 --belt-shadows`；验证模式 `--verify-solar-system-belt` / `-belt-timing`（descriptor 新字段 `solarBelt`）。
+- 实测（Debug 1280×720 全景，墙钟 Δ）：0→4.0 ms、600→158 ms、1200→317 ms、3600→939 ms ⇒ ≈0.26 ms/对象；GPU 查询与墙钟同步，瓶颈是每对象 uniform/状态提交 + 矩阵，而非三角形。
+- 验证：默认 7 条 solar 基线不变，34 模式 `Result: passed`，Debug 0 error。
+- 文档：`02` §14.12、`03` 3.7 + 日志行、`06` 模式说明行。
+
+## 2026-12-11 渲染提交阶段一：绑定分层 + uniform 缓存 + 状态缓存（第 584 轮）
+
+- `renderer/PBRMaterialBinder`：拆 `bindPass(shader, context)`（光/阴影/IBL 环境，每 pass 每 shader 一次）与 `bindObject(..., bindMaterialLayer)`（对象层 + 材质层按需），`bind()` 保留为两者组合。
+- `renderer/PBRIBLResourceBinder`：拆 `bindFrame`（prefilter/irradiance/brdf + mip 范围）与 `bindMaterial`（useIBL + 材质 float slots）。
+- `renderer/PBRSceneRenderPass`：按材质类型分组，每组 `begin → bindPass → 逐对象 bindObject/draw → end`；opaque 先按材质指针排序，材质未变时跳过材质层与状态重建。
+- `framework/shader`：float/int/vec3/mat4/mat3 增加"location → 上次值"缓存，值相同直接返回；`framework/profileCounters` 已在上一轮提供 `uniformUploads` 计数。
+- `renderer/RenderState`：增加状态缓存（depth/stencil/blend/cull/polygon-offset），按 pass `invalidateCache()` 失效。
+- 实测（Debug，1200 颗小行星）：350 ms → **134 ms**；每帧 uniform 88,537 → 14,791（≈6/mesh）；每对象状态调用 ~14 → ~2；GPU 仍 11.1 ms。
+- 验证：6 条 solar 基线逐位一致（`C1E18F04…` 等），34 模式 `Result: passed`，Debug 0 error。
+- 文档：新增 `works/Render/docs/08-render-submission-plan.md`（UE 对照 + P0–P5 + 阶段一结果），`03` 4.6 节、`06` 追加基线说明，README 索引与状态更新。
+
+### 2026-12-11 提交侧优化（4.6：P0/P1/P1.5/P3）
+
+- 新增 `docs/08-render-submission-plan.md`：以 UE 5 的 per-material/per-object/实例化/状态缓存/剔除为参照，定出 P0–P5 五层方案与验收口径。
+- P0 绑定分层：`PBRMaterialBinder` 拆 `bindPass`（光/阴影/IBL 每 pass 每 shader 一次）与 `bindObject(..., bindMaterialLayer)`；`PBRSceneRenderPass` 按材质类型分组，opaque 按材质排序。
+- P1 uniform 值缓存：`Shader` 的 float/int/vec3/mat3/mat4 setter 按 location 缓存上次值；`88,537 → 14,791` 次/帧（1200 颗）。
+- P1.5 状态缓存：`RenderState` 缓存 depth/stencil/blend/cull/polygonOffset，pass 开头 `invalidateCache()`。
+- P3 实例化：`PBRInstancedMaterial` + `shaders/pbr/pbr_instanced.vert` + `InstancedMesh` 承载小行星带（3 个变体合批），每帧 `updateMatrices` 一次上传。
+- 踩坑：`InstancedMesh` 默认 `castShadow=true`，1200 实例被 CSM 5 层 + 点光 6 面重复渲染，帧时间 422 ms（shadowMaps 329 ms）；补 `setCastShadow` 后回到 9.5 ms。
+- 结果（Debug，1200 颗）：350 → 134（P0/P1）→ **9.5 ms**（P3），draw 2,422 → 20，GPU 3.35 ms；3600 颗 18.3 ms、6000 颗 28.9 ms。
+- 验证：6 条 solar 基线逐位不变（`C1E18F04…`/`F3347C3D…`/`13DD1301…`/`78898ECA…`/`2CDE5296…`/`CA2A3539…`），带带基线 `0B171AB5…`，34 模式 `Result: passed`。
+
+### 2026-12-11 提交侧优化（4.6：P2 每对象 UBO）
+
+- 新增 `renderer/PerObjectUniformBuffer.{h,cpp}`：binding 0 每对象（model / normal / cameraPosition+opacity）、binding 1 每帧（view / projection），std140 布局。
+- 前向 PBR 五个着色器（`pbr.vert`、`pbr_instanced.vert`、`pbr.frag`、`pbr_celestial.vert/frag`）改用 uniform block；deferred 的 gbuffer 路径保持不变。
+- `PBRMaterialBinder`：`bindPass` 每 pass 上传帧块，`bindObject` 每对象上传对象块（1 次 subData 取代 8 次 glUniform）。
+- 结果（1200 颗）：每帧 uniform 上传 14,791 → 256；6 条 solar 基线逐位一致；34 模式 Result: passed；帧时间 9.49 → 9.39 ms（瓶颈已移到实例矩阵 CPU 重算与 GPU）。
+
+### 2026-12-11 提交侧优化（4.6：P4 剔除，部分落地）
+
+- 新增 `renderer/Frustum.h`：view-projection 六平面提取（Gribb/Hartmann），`intersectsSphere` / `intersectsAabb`，平面归一化。
+- `mesh/instancedMesh.h::uploadMatrices()`：只上传前 N 个实例矩阵，配合 `gl_InstanceID` 做“CPU 先筛、GPU 少画”。
+- 小行星带每实例视锥裁剪：每颗石头记 `bounds`（中心 + `size * 1.8`），每帧筛选后上传 —— 全景 1200 颗可见 948、3600 颗可见 2830；近景 3600 颗可见 1050。
+- 对象级 `RenderQueue` 裁剪**未启用**：队列每帧只在 `RendererFramePassRegistry.cpp:95` 构建一次且被阴影 pass 复用，裁剪会裁掉“屏幕外但投影进画面”的投影者；要启用需拆全量/可见两套列表，已在 08 §5.3 记录为后续项。
+- 踩坑：把 `updateCamera` 调到 `updateSolarSystem` 之前，导致地球等 6 条基线整体漂移 5.3 万像素（首帧相机用了上一帧天体位置）；恢复“先场景后相机”后 6 条基线与 P2 时逐位一致。
+- 踩坑：裁剪“只构建可见实例矩阵”的写法出现重影（与先全建后筛选差 18.8 万像素），已回退为“全量构建 → 视锥筛选 → 上传前 N 个”。
+- 结果：3600 颗全景 GPU 4.68 ms（opaque 2.97、阴影 1.11），每帧 draw 20；CPU 仍被“每帧重建实例矩阵”支配（3600 颗约 4 ms 量级），该成本只有 P3.5 能消除。
+- 测量说明：本轮机器出现降频/杀软扫描，同场景帧时间在 9.4–19 ms 间波动，CPU 数字不作为验收依据；GPU 计时与 draw 计数稳定。
+- 验证：6 条 solar 基线逐位不变（`C1E18F04…`/`F3347C3D…`/`13DD1301…`/`78898ECA…`/`2CDE5296…`/`CA2A3539…`），小行星带基线 `97AC3A22…`（裁剪后重采），34 模式 `Result: passed`。
+- 技术储备：P3.5（GPU 端实例变换）方案已写入 `08-render-submission-plan.md` §5.4，标注“不实施”。
+
+### 2026-12-12 天体阴影策略（3.8）：行星不再给远处天体投假阴影
+
+- 起因：小行星带在 110 单位外出现行星投下的暗带。真实太阳角直径约 0.5°，行星本影在行星际距离上会被半影吞没；而点光近似会把阴影放大成从太阳发散的锥体。
+- 实现：`Light::setCastShadow(bool)`（默认 true）在四处消费 —— legacy CSM、PBR CSM 绑定、PBR 点光阴影图集、legacy 点光阴影。太阳系里 `sun->setCastShadow(false)`、`body.daySphere->setCastShadow(false)`、`moon->setCastShadow(false)`；土星环保持 `castShadow=true`，所以环在土星上的投影保留；方向光强度 0 并关闭其 CSM。
+- 统计：`directionalShadowLayers=0`、`directionalShadowDrawCalls=0`、`pointShadowFacesRendered=6`、`pointShadowDrawCalls=6`（只有环）。
+- 验证：7 条 solar 基线重采（全景 `A7D3FC8E…`、地球 `142CB94D…`、木星 `3B41EF5A…`、过渡 `58238BA6…`、环绕 `326F5E5C…`、土星 `EE9B48B5…`、小行星带 `D457C18E…`、真实尺度 `0279A903…`），34 模式 `Result: passed`。
+- 文档：`02-design.md` §14.14、`03-plan` 3.8 行、`06-verification.md` 基线表。
+
+### 2026-12-12 大气光晕遮挡（3.9）：月球不再“透出”大气光
+
+- 现象：月球落在光晕环带里时，盘面被叠上蓝色光晕，像隔着月球看到大气光。
+- 根因：大气壳在 `LegacyTransparentScene` 最后绘制（在 PBR 不透明月球之后），且深度测试对“月球在壳后方”的物理正确情形无效——用户要的是屏幕空间遮挡。
+- 实现：光晕改为背景层。`AtmosphereMaterial` 关深度测试；`SceneRenderPass::renderAtmosphereBackground()` 单独绘制氛围网格并在普通透明循环里跳过；`renderLegacyOpaqueScene()` 在星空之后、`PBROpaqueScene` 之前调用它。
+- 验证：地球验证图月球盘面干净（A/B 图 `atmo_moon_ab.png`）；交互探针 `moon_probe_*.png` 中月球凌日时盘面无光晕；5 条受影响基线重采（全景 `5F659FFB…`、地球 `36308CC6…`、过渡 `2A36BEE4…`、环绕 `06EEEF46…`、小行星带 `5B3D03BB…`；木星/土星/真实尺度不变），34 模式 `Result: passed`。
+- 文档：`02-design.md` §14.15、`03-plan` 3.9 行、`06-verification.md` 基线表。
+
+### 2026-12-12 月球潮汐锁定（3.10）：自转方向修正
+
+- 用户指出月球并非始终一面朝向地球。核对：`setAngleY(+moonAngle)` 与轨道 `(cos,0,sin)` 的旋转方向相反，局部轴与“指向地球”的夹角按 2θ 循环（0°→180°→0°），相当于每个轨道周期多转一圈。
+- 修正：`setAngleY(-glm::degrees(moonAngle))`，局部 −X 恒指向地球。
+- 验证：数值表修正前 0/90/180/90/0°，修正后恒 0°；earth/overview/focus/orbit/belt/real_scale 6 条基线重采，jupiter/saturn 不变。
+- 文档：`02-design.md` §14.16、`03-plan` 3.10。

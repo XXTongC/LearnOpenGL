@@ -18,13 +18,5 @@ namespace GLframework
 			const ShaderLibrary& shaderLibrary,
 			const MaterialBindingContext& bindingContext
 		) const;
-
-	private:
-		bool renderObject(
-			const std::shared_ptr<Mesh>& mesh,
-			const ShaderLibrary& shaderLibrary,
-			const MaterialBindingContext& bindingContext
-		) const;
-
 	};
 }

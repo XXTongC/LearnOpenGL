@@ -32,8 +32,18 @@ uniform PointLight pointLights[MAX_POINT_LIGHTS];
 uniform int POINT_LIGHT_NUM;
 
 uniform vec3 ambientColor;
-uniform vec3 cameraPosition;
-uniform float opacity;
+layout(std140, binding = 0) uniform PerObjectUniforms
+{
+	mat4 perObjectModelMatrix;
+	mat4 perObjectNormalMatrix4;
+	vec4 perObjectCameraPositionOpacity;
+};
+
+layout(std140, binding = 1) uniform PerFrameUniforms
+{
+	mat4 perFrameViewMatrix;
+	mat4 perFrameProjectionMatrix;
+};
 
 uniform vec3 pbrAlbedo;
 uniform float pbrMetallic;
@@ -107,7 +117,7 @@ void main()
 		n = normalize(TBN * tangentNormal);
 	}
 
-	vec3 v = normalize(cameraPosition - worldPosition);
+	vec3 v = normalize(perObjectCameraPositionOpacity.xyz - worldPosition);
 
 	vec3 albedo = pbrAlbedo;
 	float albedoAlpha = 1.0;
@@ -190,5 +200,5 @@ void main()
 	}
 
 	vec3 result = mix(night, day, dayBlend);
-	FragColor = vec4(result, opacity);
+	FragColor = vec4(result, perObjectCameraPositionOpacity.w);
 }

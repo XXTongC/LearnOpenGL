@@ -788,6 +788,127 @@ std::shared_ptr<Geometry> Geometry::createBox(std::shared_ptr<GLframework::Shade
 	return geometry;
 }
 
+namespace
+{
+	// Deterministic lumpiness for the asteroid boulders: three incommensurate
+	// sine waves keyed by the seed, so (seed, direction) always maps to the
+	// same displacement and every rock variant is reproducible across runs.
+	float asteroidLumpiness(const glm::vec3& direction, unsigned int seed)
+	{
+		const float offset = static_cast<float>(seed & 0xffffu) * 0.0173f;
+		const float a = std::sin(glm::dot(direction, glm::vec3(2.7f, 1.3f, 4.1f)) + offset);
+		const float b = std::sin(glm::dot(direction, glm::vec3(-3.1f, 5.2f, 1.7f)) * 2.3f + offset * 1.7f);
+		const float c = std::sin(glm::dot(direction, glm::vec3(4.3f, -2.2f, 3.3f)) * 4.1f + offset * 2.9f);
+		return 0.55f * a + 0.30f * b + 0.15f * c;
+	}
+}
+
+std::shared_ptr<Geometry> Geometry::createIrregularSphere(
+	std::shared_ptr<GLframework::Shader> shader,
+	float radius,
+	int latitude,
+	int longitude,
+	unsigned int seed,
+	float lumpiness
+)
+{
+	const int lat = std::max(latitude, 3);
+	const int lon = std::max(longitude, 4);
+	auto geometry = std::make_shared<GLframework::Geometry>(shader);
+
+	std::vector<float> vertices;
+	std::vector<float> uvs;
+	std::vector<float> colors;
+	std::vector<float> normals;
+	std::vector<unsigned int> indices;
+
+	for (int i = 0; i <= lat; ++i)
+	{
+		const float phi = glm::pi<float>() * static_cast<float>(i) / static_cast<float>(lat);
+		for (int j = 0; j <= lon; ++j)
+		{
+			const float theta = 2.0f * glm::pi<float>() * static_cast<float>(j) / static_cast<float>(lon);
+			const glm::vec3 direction = glm::normalize(glm::vec3(
+				std::sin(phi) * std::cos(theta),
+				std::cos(phi),
+				std::sin(phi) * std::sin(theta)
+			));
+			// Domain-warp the direction a little before sampling so the lumps
+			// are not symmetric around the poles.
+			const glm::vec3 warped = glm::normalize(direction + 0.35f * asteroidLumpiness(direction * 1.7f, seed + 11u) * direction);
+			const float displaced = radius * (1.0f + lumpiness * asteroidLumpiness(warped, seed));
+			const glm::vec3 position = direction * displaced;
+
+			vertices.push_back(position.x);
+			vertices.push_back(position.y);
+			vertices.push_back(position.z);
+
+			uvs.push_back(1.0f - static_cast<float>(j) / static_cast<float>(lon));
+			uvs.push_back(1.0f - static_cast<float>(i) / static_cast<float>(lat));
+
+			colors.push_back(direction.x * 0.5f + 0.5f);
+			colors.push_back(direction.y * 0.5f + 0.5f);
+			colors.push_back(direction.z * 0.5f + 0.5f);
+			colors.push_back(1.0f);
+
+			// Radial normals keep the rubble smooth-shaded; at belt distances
+			// the lumps read through the silhouette anyway.
+			normals.push_back(direction.x);
+			normals.push_back(direction.y);
+			normals.push_back(direction.z);
+		}
+	}
+
+	for (int i = 0; i < lat; ++i)
+	{
+		for (int j = 0; j < lon; ++j)
+		{
+			const unsigned int p1 = static_cast<unsigned int>(i * (lon + 1) + j);
+			const unsigned int p2 = p1 + static_cast<unsigned int>(lon + 1);
+			const unsigned int p3 = p1 + 1u;
+			const unsigned int p4 = p2 + 1u;
+			indices.push_back(p1);
+			indices.push_back(p2);
+			indices.push_back(p3);
+			indices.push_back(p3);
+			indices.push_back(p2);
+			indices.push_back(p4);
+		}
+	}
+
+	const std::vector<float> tangents = buildTangents(vertices, normals, uvs, indices);
+
+	GLuint& vao = geometry->mVao;
+	GLuint& posVbo = geometry->mPosVbo;
+	GLuint& uvVbo = geometry->mUvVbo;
+	GLuint& colorVbo = geometry->mColorVbo;
+	GLuint& normalVbo = geometry->mNormalVbo;
+	GLuint& tangentVbo = geometry->mTangentVbo;
+	GLuint& ebo = geometry->mEbo;
+
+	const GLint positionLocation = glGetAttribLocation(shader->getProgram(), "aPos");
+	const GLint uvLocation = glGetAttribLocation(shader->getProgram(), "aUV");
+	const GLint colorLocation = glGetAttribLocation(shader->getProgram(), "aColor");
+	const GLint normalLocation = glGetAttribLocation(shader->getProgram(), "aNormal");
+	const GLint tangentLocation = glGetAttribLocation(shader->getProgram(), "aTangent");
+
+	glGenVertexArrays(1, &vao);
+	glBindVertexArray(vao);
+	bindFloatAttribute(posVbo, positionLocation, 3, vertices.data(), static_cast<GLsizeiptr>(vertices.size() * sizeof(float)));
+	bindFloatAttribute(uvVbo, uvLocation, 2, uvs.data(), static_cast<GLsizeiptr>(uvs.size() * sizeof(float)));
+	bindFloatAttribute(colorVbo, colorLocation, 4, colors.data(), static_cast<GLsizeiptr>(colors.size() * sizeof(float)));
+	bindFloatAttribute(normalVbo, normalLocation, 3, normals.data(), static_cast<GLsizeiptr>(normals.size() * sizeof(float)));
+	bindTangentAttribute(tangentVbo, tangentLocation, tangents);
+
+	glGenBuffers(1, &ebo);
+	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
+	glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(indices.size() * sizeof(unsigned int)), indices.data(), GL_STATIC_DRAW);
+	geometry->mIndicesCount = static_cast<GLsizei>(indices.size());
+	geometry->initializeBounds(vertices);
+	glBindVertexArray(0);
+	return geometry;
+}
+
 std::shared_ptr<Geometry> Geometry::createSphere(std::shared_ptr< GLframework::Shader> shader,float radius, int mLatitude, int mLong)
 {
 	auto geometry = std::make_shared<GLframework::Geometry>(shader);

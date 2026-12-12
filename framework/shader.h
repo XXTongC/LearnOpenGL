@@ -1,6 +1,7 @@
 #pragma once
 #include "core.h"
 #include <string>
+#include <unordered_map>
 namespace GLframework
 {
 	class Shader
@@ -24,6 +25,18 @@ namespace GLframework
 		void end();		
 	private:
 		GLuint mProgram{ 0 };
+		GLint uniformLocation(const std::string& name);
+		std::unordered_map<std::string, GLint> mUniformLocations;
+
+		// Last uploaded value per location: re-sending an unchanged uniform is a
+		// driver round trip we can skip (per-object matrices still differ, but
+		// pass-level constants and repeated material knobs do not).
+		std::unordered_map<GLint, float> mFloatValues;
+		std::unordered_map<GLint, int> mIntValues;
+		std::unordered_map<GLint, glm::vec3> mVectorValues;
+		std::unordered_map<GLint, glm::mat4> mMatrix4Values;
+		std::unordered_map<GLint, glm::mat3> mMatrix3Values;
+
 		void checkShaderErrors(GLuint target, const std::string& type, const std::string& context);
 	};
 }

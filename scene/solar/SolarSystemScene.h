@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include <memory>
 #include <string>
@@ -8,9 +8,11 @@
 
 class Camera;
 namespace GLframework { class Object; }
+class Camera;
 
 namespace GLframework
 {
+	class InstancedMesh;
 	class Material;
 	class Mesh;
 	class Renderer;
@@ -56,6 +58,21 @@ namespace GL_SOLAR
 	struct SolarSystemBuildOptions
 	{
 		bool realScale{ false };
+		// Asteroid belt used as a multi-mesh stress case. The belt sits just
+		// outside the outermost orbit and reuses three irregular sphere
+		// geometries, so its cost is per-object draws rather than vertex data.
+		bool beltEnabled{ false };
+		// One density unit is roughly 1200 rocks (clamped to 6000).
+		float beltDensity{ 1.0f };
+		// Belt placement relative to the outermost orbit radius.
+		float beltRadiusFactor{ 1.16f };
+		float beltWidthFactor{ 0.10f };
+		unsigned int beltSeed{ 1337u };
+		// Off by default: thousands of shadow casters would dominate the
+		// frame, which is a different experiment from the draw-call stress.
+		bool beltCastShadows{ false };
+		// Rock radius as a fraction of the outermost orbit radius.
+		float beltSizeFactor{ 0.008f };
 	};
 
 	struct SolarSystemBuildResult
@@ -74,6 +91,32 @@ namespace GL_SOLAR
 		// World-space radius of the sun mesh, used to frame it when focused.
 		float sunRadius{ 8.0f };
 		std::vector<SolarSystemBody> planets{};
+		// Asteroid belt rendered as three instanced meshes (one per rock
+		// variant): a single draw call per variant replaces thousands of
+		// per-object submissions. The parallel arrays mirror each instance's
+		// placement and spin so the update loop can rebuild the matrix buffer
+		// without keeping a full Object per rock.
+		struct AsteroidInstanceGroup
+		{
+			std::shared_ptr<GLframework::InstancedMesh> mesh{};
+			std::vector<glm::vec3> positions{};
+			std::vector<float> sizes{};
+			std::vector<float> tiltX{};
+			std::vector<float> tiltZ{};
+			std::vector<float> spinBase{};
+			std::vector<float> spinRate{};
+			// Per-instance world bounding spheres (xyz centre, w radius) and the
+			// full / compacted matrix scratch lists used by frustum culling.
+			std::vector<glm::vec4> bounds{};
+			std::vector<glm::mat4> matrices{};
+			std::vector<glm::mat4> visibleMatrices{};
+		};
+		std::vector<AsteroidInstanceGroup> asteroidGroups{};
+		// Instances that survived the frustum test on the last update.
+		int beltVisibleInstances{ 0 };
+		int asteroidCount{ 0 };
+		float beltInnerRadius{ 0.0f };
+		float beltOuterRadius{ 0.0f };
 		int meshCount{ 0 };
 		float simulationTimeSeconds{ 0.0f };
 		// Layout that produced this build, plus the derived numbers the runtime
@@ -105,7 +148,11 @@ namespace GL_SOLAR
 	// Advances the orbital and spin animation by |deltaSeconds|. Called once
 	// per frame before rendering so the verification captures stay
 	// deterministic (fixed 1/60 s delta).
-	void updateSolarSystem(SolarSystemBuildResult& build, float deltaSeconds);
+	void updateSolarSystem(
+			SolarSystemBuildResult& build,
+			float deltaSeconds,
+			const Camera* camera = nullptr
+		);
 
 	// Overview camera: whole system visible. The distance comes from the build
 	// (the real-scale layout needs a much wider framing than the demo table).

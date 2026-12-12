@@ -325,6 +325,7 @@
     <ClCompile Include="renderer\PBRGBufferPass.cpp" />
     <ClCompile Include="renderer\PBRGBufferRenderTargets.cpp" />
     <ClCompile Include="renderer\PBRSceneRenderPass.cpp" />
+    <ClCompile Include="renderer\PerObjectUniformBuffer.cpp" />
     <ClCompile Include="renderer\PBRShadowAtlasRenderPass.cpp" />
     <ClCompile Include="renderer\PBRShadowAtlasRenderTargets.cpp" />
     <ClCompile Include="renderer\PointShadowRenderPass.cpp" />
@@ -347,6 +348,7 @@
     <ClCompile Include="framework\scene.cpp" />
     <ClCompile Include="materials\screenMaterial.cpp" />
     <ClCompile Include="framework\shader.cpp" />
+    <ClCompile Include="framework\profileCounters.cpp" />
     <ClCompile Include="main.cpp" />
     <ClCompile Include="wrapper\GL_ERROR_FIND.cpp" />
     <ClCompile Include="light\spotLight.cpp" />
@@ -521,6 +523,7 @@
     <ClInclude Include="renderer\PBRGBufferPass.h" />
     <ClInclude Include="renderer\PBRGBufferRenderTargets.h" />
     <ClInclude Include="renderer\PBRSceneRenderPass.h" />
+    <ClInclude Include="renderer\PerObjectUniformBuffer.h" />
     <ClInclude Include="renderer\PBRShadowAtlasRenderPass.h" />
     <ClInclude Include="renderer\PBRShadowAtlasRenderTargets.h" />
     <ClInclude Include="renderer\PointShadowRenderPass.h" />

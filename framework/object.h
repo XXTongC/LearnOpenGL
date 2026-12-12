@@ -56,6 +56,10 @@ namespace GLframework
 		glm::vec3 getScale() const;
 
 		void setName(const std::string& name);
+		// Shadow casters can opt out individually (the asteroid belt does, its
+		// thousands of boulders would otherwise flood the shadow atlas).
+		void setCastShadow(bool value);
+		bool getCastShadow() const;
 		std::string getName() const;
 
 		glm::mat4 getModelMatrix() const;
@@ -74,6 +78,7 @@ namespace GLframework
 		float mAngleZ{ 0.0f };
 		glm::vec3 mScale{ 1.0f };
 		std::string mName{};
+		bool mCastShadow{ true };
 		std::vector<std::shared_ptr<Object>>	mChildren;
 		std::shared_ptr<Object>					mParent = nullptr;
 		

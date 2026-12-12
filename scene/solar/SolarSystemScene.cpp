@@ -1,9 +1,14 @@
 #include "SolarSystemScene.h"
 
+#include "camera/camera.h"
+#include "renderer/Frustum.h"
+
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <iterator>
 #include <memory>
+#include <random>
 #include <sstream>
 #include <string>
 
@@ -11,6 +16,7 @@
 #include "../../framework/object.h"
 #include "../../framework/geometry.h"
 #include "../../framework/scene.h"
+#include "../../mesh/instancedMesh.h"
 #include "../../framework/texture.h"
 #include "../../materials/MaterialTypes.h"
 #include "../../materials/atmosphereMaterial.h"
@@ -259,6 +265,11 @@ namespace GL_SOLAR
 			);
 			auto sun = std::make_shared<GLframework::Mesh>(sunGeometry, sunMaterial);
 			sun->setName("Sun");
+			// Celestial bodies never cast shadows on each other: the real Sun is an
+			// extended source whose penumbra erases them at planetary distances, and a
+			// point-light approximation would otherwise paint huge diverging umbras on
+			// the belt. Rings still cast (see below).
+			sun->setCastShadow(false);
 			scene.addChild(sun);
 			result.sun = sun;
 			result.sunRadius = sunRadius;
@@ -336,6 +347,7 @@ namespace GL_SOLAR
 			body.daySphere->setName(std::string(entry.name) + " Day");
 			body.daySphere->setAngleX(pole.tiltDegrees);
 			pivot->addChild(body.daySphere);
+			body.daySphere->setCastShadow(false);
 			++result.meshCount;
 
 			if (std::string(entry.name) == "Saturn")
@@ -443,8 +455,125 @@ namespace GL_SOLAR
 			const SolarSystemBody& earth = result.planets[2];
 			moon->setPosition(earth.position + glm::vec3{ result.moonOrbitRadius, 0.0f, 0.0f });
 			scene.addChild(moon);
+		moon->setCastShadow(false);
 			result.moon = moon;
 			++result.meshCount;
+		}
+
+		// Asteroid belt: a ring of boulders just outside the outermost orbit.
+		// Only three shared irregular geometries and three materials are built,
+		// so the cost measured at high density is the per-object draw path.
+		if (options.beltEnabled && options.beltDensity > 0.0f && !result.planets.empty())
+		{
+			float outermost = 0.0f;
+			for (const auto& body : result.planets)
+			{
+				outermost = std::max(outermost, scaledOrbitRadius(result, body.orbitRadius));
+			}
+
+			const float innerRadius = outermost * options.beltRadiusFactor;
+			const float outerRadius = innerRadius + outermost * options.beltWidthFactor;
+			const float halfThickness = outermost * 0.02f;
+			const float baseSize = std::max(0.25f, outermost * options.beltSizeFactor);
+			const int count = std::max(
+				0,
+				std::min(6000, static_cast<int>(std::lround(options.beltDensity * 1200.0f)))
+			);
+
+			const auto rockShader = renderer.getShader(GLframework::MaterialType::PBRInstancedMaterial);
+			std::vector<std::shared_ptr<GLframework::Geometry>> rockGeometries;
+			for (int variant = 0; variant < 3; ++variant)
+			{
+				rockGeometries.push_back(GLframework::Geometry::createIrregularSphere(
+					rockShader,
+					1.0f,
+					10,
+					16,
+					options.beltSeed + static_cast<unsigned int>(variant) * 977u,
+					0.38f
+				));
+			}
+
+			const glm::vec3 rockTones[3] = {
+				{ 0.020f, 0.017f, 0.015f },
+				{ 0.017f, 0.015f, 0.013f },
+				{ 0.013f, 0.014f, 0.018f },
+			};
+			std::vector<std::shared_ptr<GLframework::PBRMaterial>> rockMaterials;
+			for (int variant = 0; variant < 3; ++variant)
+			{
+				auto rockMaterial = std::make_shared<GLframework::PBRMaterial>(GLframework::MaterialType::PBRInstancedMaterial);
+				rockMaterial->setAlbedo(rockTones[variant]);
+				rockMaterial->setMetallic(0.05f);
+				rockMaterial->setRoughness(0.92f);
+				rockMaterial->setAo(1.0f);
+				rockMaterial->setUseIbl(false);
+				rockMaterials.push_back(rockMaterial);
+			}
+
+			// Distribute the rocks over the three variants first so each
+			// InstancedMesh is allocated with its final instance count.
+			std::vector<int> variantCounts(3, 0);
+			for (int index = 0; index < count; ++index)
+			{
+				++variantCounts[static_cast<std::size_t>(index % 3)];
+			}
+
+			result.asteroidGroups.clear();
+			result.asteroidGroups.resize(3);
+			for (int variant = 0; variant < 3; ++variant)
+			{
+				auto& group = result.asteroidGroups[static_cast<std::size_t>(variant)];
+				group.mesh = std::make_shared<GLframework::InstancedMesh>(
+					rockGeometries[static_cast<std::size_t>(variant)],
+					rockMaterials[static_cast<std::size_t>(variant)],
+					static_cast<unsigned int>(variantCounts[static_cast<std::size_t>(variant)])
+				);
+				group.mesh->setName("AsteroidBelt");
+				group.mesh->setCastShadow(options.beltCastShadows);
+				group.positions.reserve(static_cast<std::size_t>(variantCounts[static_cast<std::size_t>(variant)]));
+				group.sizes.reserve(static_cast<std::size_t>(variantCounts[static_cast<std::size_t>(variant)]));
+				group.tiltX.reserve(static_cast<std::size_t>(variantCounts[static_cast<std::size_t>(variant)]));
+				group.tiltZ.reserve(static_cast<std::size_t>(variantCounts[static_cast<std::size_t>(variant)]));
+				group.spinBase.reserve(static_cast<std::size_t>(variantCounts[static_cast<std::size_t>(variant)]));
+				group.spinRate.reserve(static_cast<std::size_t>(variantCounts[static_cast<std::size_t>(variant)]));
+				scene.addChild(group.mesh);
+			}
+
+			std::mt19937 rng(options.beltSeed);
+			std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+			std::vector<int> variantCursor(3, 0);
+			for (int index = 0; index < count; ++index)
+			{
+				const float angle = unit(rng) * 2.0f * glm::pi<float>();
+				const float radius = innerRadius + std::sqrt(unit(rng)) * (outerRadius - innerRadius);
+				const float height = (unit(rng) * 2.0f - 1.0f) * halfThickness;
+				const float size = baseSize * (0.6f + unit(rng) * 1.6f);
+				const float tiltX = glm::degrees(unit(rng) * 360.0f);
+				const float tiltZ = glm::degrees(unit(rng) * 360.0f);
+				const float spinBase = unit(rng) * 360.0f;
+				const float spinRate = 4.0f + unit(rng) * 10.0f;
+
+				auto& group = result.asteroidGroups[static_cast<std::size_t>(index % 3)];
+				group.positions.push_back(glm::vec3{ std::cos(angle) * radius, height, std::sin(angle) * radius });
+				group.sizes.push_back(size);
+				group.tiltX.push_back(tiltX);
+				group.tiltZ.push_back(tiltZ);
+				group.spinBase.push_back(spinBase);
+				group.spinRate.push_back(spinRate);
+				// Rock geometry is a unit sphere of radius ~1.35 after the
+				// lumpiness displacement; the sphere bounds only need to be
+				// conservative for culling.
+				group.bounds.push_back(glm::vec4{
+					glm::vec3{ std::cos(angle) * radius, height, std::sin(angle) * radius },
+					size * 1.8f
+				});
+			}
+
+			result.asteroidCount = count;
+			result.beltInnerRadius = innerRadius;
+			result.beltOuterRadius = outerRadius;
+			result.meshCount += static_cast<int>(result.asteroidGroups.size());
 		}
 
 		// The overview camera has to sit outside the outermost orbit; the
@@ -461,12 +590,17 @@ namespace GL_SOLAR
 			{
 				result.overviewDistance = outermost * 2.0f;
 			}
+			if (result.beltOuterRadius > 0.0f)
+			{
+				// Keep the whole belt inside the framing.
+				result.overviewDistance = std::max(result.overviewDistance, result.beltOuterRadius * 1.35f);
+			}
 		}
 
 		return result;
 	}
 
-	void updateSolarSystem(SolarSystemBuildResult& build, float deltaSeconds)
+	void updateSolarSystem(SolarSystemBuildResult& build, float deltaSeconds, const Camera* camera)
 	{
 		if (deltaSeconds <= 0.0f)
 		{
@@ -522,7 +656,10 @@ namespace GL_SOLAR
 						std::sin(moonAngle) * moonOrbitRadius
 					}
 			);
-			build.moon->setAngleY(glm::degrees(moonAngle));
+			// The orbit runs +X -> +Z, while a Y rotation maps local +X to
+			// (cos, 0, -sin): the spin must be the negative of the orbital angle
+			// so the same hemisphere keeps facing the Earth (1:1 tidal locking).
+			build.moon->setAngleY(-glm::degrees(moonAngle));
 			build.moon->setAngleX(6.0f);
 		}
 
@@ -535,6 +672,65 @@ namespace GL_SOLAR
 			const float baseRadius = build.planets[index].orbitRadius;
 			const float scale = scaledOrbitRadius(build, baseRadius) / baseRadius;
 			build.orbitLines[index]->setScale(glm::vec3{ scale });
+		}
+
+		// The belt only spins in place: orbiting thousands of rocks is much
+		// more CPU work than the render stress case needs, and a static ring
+		// keeps consecutive captures comparable. Each variant is one
+		// InstancedMesh, so the whole belt is three buffer updates instead of
+		// one Object transform per rock.
+		const GLframework::Frustum* beltFrustum = nullptr;
+		GLframework::Frustum beltFrustumStorage;
+		if (camera != nullptr)
+		{
+			beltFrustumStorage = GLframework::Frustum::fromViewProjection(
+				camera->getProjectionMatrix() * camera->getViewMatrix()
+			);
+			beltFrustum = &beltFrustumStorage;
+		}
+		for (auto& group : build.asteroidGroups)
+		{
+			if (!group.mesh)
+			{
+				continue;
+			}
+			const std::size_t instanceCount = std::min(
+				group.positions.size(),
+				std::min(group.sizes.size(), std::min(group.spinBase.size(), group.spinRate.size()))
+			);
+			group.matrices.resize(instanceCount);
+			for (std::size_t index = 0; index < instanceCount; ++index)
+			{
+				const float spin = glm::radians(
+					group.spinBase[index] + group.spinRate[index] * timeSeconds
+				);
+				glm::mat4 matrix = glm::translate(glm::mat4(1.0f), group.positions[index]);
+				matrix = glm::scale(matrix, glm::vec3{ group.sizes[index] });
+				matrix = glm::rotate(matrix, glm::radians(group.tiltX[index]), glm::vec3{ 1.0f, 0.0f, 0.0f });
+				matrix = glm::rotate(matrix, spin, glm::vec3{ 0.0f, 1.0f, 0.0f });
+				matrix = glm::rotate(matrix, glm::radians(group.tiltZ[index]), glm::vec3{ 0.0f, 0.0f, 1.0f });
+				group.matrices[index] = matrix;
+			}
+			if (beltFrustum != nullptr && group.bounds.size() >= instanceCount)
+			{
+				group.visibleMatrices.clear();
+				group.visibleMatrices.reserve(instanceCount);
+				for (std::size_t index = 0; index < instanceCount; ++index)
+				{
+					const glm::vec4& bound = group.bounds[index];
+					if (beltFrustum->intersectsSphere(glm::vec3{ bound }, bound.w))
+					{
+						group.visibleMatrices.push_back(group.matrices[index]);
+					}
+				}
+				group.mesh->uploadMatrices(group.visibleMatrices);
+				build.beltVisibleInstances += static_cast<int>(group.visibleMatrices.size());
+			}
+			else
+			{
+				group.mesh->uploadMatrices(group.matrices);
+				build.beltVisibleInstances += static_cast<int>(group.matrices.size());
+			}
 		}
 	}
 
@@ -596,6 +792,8 @@ namespace GL_SOLAR
 			<< " rings=" << (build.saturnRing ? 1 : 0)
 			<< " moon=" << (build.moon ? "yes" : "no")
 			<< " orbitLines=" << build.orbitLines.size()
+			<< " belt=" << build.asteroidCount
+			<< " beltOuterRadius=" << build.beltOuterRadius
 			<< " pointLights=1"
 			<< " simulationTime=" << build.simulationTimeSeconds;
 		return stream.str();

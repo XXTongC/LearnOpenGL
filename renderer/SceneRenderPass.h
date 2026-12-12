@@ -21,6 +21,16 @@ namespace GLframework
 			const MaterialBindingContext& bindingContext
 		) const;
 
+		// Atmosphere shells are background glows: drawing them before the opaque
+		// scene lets every nearer object (planets, moons, rings) cover them with
+		// plain depth-less overdraw, which is what the eye expects from a glow
+		// that hugs a planet.
+		int renderAtmosphereBackground(
+			const std::vector<std::shared_ptr<Mesh>>& meshes,
+			const ShaderLibrary& shaderLibrary,
+			const MaterialBindingContext& bindingContext
+		) const;
+
 	private:
 		bool renderObject(
 			const std::shared_ptr<Mesh>& mesh,

@@ -146,6 +146,20 @@ void Object::setScale(glm::vec3 scale)
 	markWorldDirty();
 }
 
+void Object::setCastShadow(bool value)
+{
+	if (mCastShadow == value)
+	{
+		return;
+	}
+	mCastShadow = value;
+}
+
+bool Object::getCastShadow() const
+{
+	return mCastShadow;
+}
+
 void Object::setName(const std::string& name)
 {
 	mName = name;

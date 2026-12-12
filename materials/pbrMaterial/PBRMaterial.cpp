@@ -4,9 +4,9 @@
 
 using namespace GLframework;
 
-PBRMaterial::PBRMaterial()
+PBRMaterial::PBRMaterial(MaterialType type)
 {
-	setMaterialType(MaterialType::PBRMaterial);
+	setMaterialType(type);
 }
 
 void PBRMaterial::setSurface(PBRSurfaceInput surface)

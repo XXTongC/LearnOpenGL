@@ -33,7 +33,7 @@ namespace
 
 	std::shared_ptr<DirectionalLightCSMShadow> getCsmShadow(const MaterialBindingContext& context)
 	{
-		if (context.camera == nullptr || !context.dirLight || !context.dirLight->getShadow())
+		if (context.camera == nullptr || !context.dirLight || !context.dirLight->getCastShadow() || !context.dirLight->getShadow())
 		{
 			return nullptr;
 		}
@@ -131,7 +131,7 @@ namespace
 			++uniforms.shaderLightCount;
 
 			const auto pointShadow = std::dynamic_pointer_cast<PointLightShadow>(pointLight->getShadow());
-			if (!pointShadow || !pointShadow->mCamera || atlasPointIndex >= PBRShadowAtlasRenderTargets::maxPointLights())
+			if (!pointShadow || !pointLight->getCastShadow() || !pointShadow->mCamera || atlasPointIndex >= PBRShadowAtlasRenderTargets::maxPointLights())
 			{
 				continue;
 			}

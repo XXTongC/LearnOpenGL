@@ -448,6 +448,16 @@ namespace
 		shader->setFloat("atmospherePlanetRadius", atmosphereMat->getPlanetRadius());
 		shader->setFloat("atmosphereShellRadius", atmosphereMat->getShellRadius());
 		shader->setFloat("atmosphereScaleHeight", atmosphereMat->getScaleHeight());
+		if (camera != nullptr)
+		{
+			const glm::mat4& view = camera->getViewMatrix();
+			const glm::mat4& projection = camera->getProjectionMatrix();
+			const glm::mat4& model = mesh->getModelMatrix();
+			const glm::vec3 center{ model[3][0], model[3][1], model[3][2] };
+			const glm::vec4 centerClip = projection * view * glm::vec4(center, 1.0f);
+			const float centerNdcZ = (centerClip.w != 0.0f) ? (centerClip.z / centerClip.w) : 1.0f;
+			shader->setFloat("atmosphereCenterNdcZ", centerNdcZ);
+		}
 	}
 
 }
@@ -498,6 +508,7 @@ bool MaterialBinder::bind(
 		bindPhongParallaxMaterial(shader, material, mesh, context.camera, context.dirLight, context.spotLight, context.getPointLights(), context.ambient);
 		return true;
 	case MaterialType::PBRMaterial:
+	case MaterialType::PBRInstancedMaterial:
 		bindPBRMaterial(shader, material, mesh, context);
 		return true;
 	case MaterialType::PhongShadowMaterial:

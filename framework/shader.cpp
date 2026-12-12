@@ -1,4 +1,5 @@
 #include "shader.h"
+#include "profileCounters.h"
 #include "GL_ERROR_FIND.h"
 #include <fstream>
 #include <sstream>
@@ -46,61 +47,111 @@ std::string GLframework::Shader::loadShader(const std::string& filePath)
 
 }
 
+
+GLint GLframework::Shader::uniformLocation(const std::string& name)
+{
+	const auto found = mUniformLocations.find(name);
+	if (found != mUniformLocations.end())
+	{
+		return found->second;
+	}
+	const GLint location = glGetUniformLocation(mProgram, name.c_str());
+	mUniformLocations.emplace(name, location);
+	return location;
+}
+
 void GLframework::Shader::setMat4Array(const std::string& name, const glm::mat4 values[], int count)
 {
-	GLuint location = GL_CALL(glGetUniformLocation(mProgram, name.c_str()));
+	GLint location = uniformLocation(name);
+	++ProfileCounters::uniformUploads;
 	GL_CALL(glUniformMatrix4fv(location,count,GL_FALSE,glm::value_ptr(values[0])));
 }
 
 void GLframework::Shader::setFloatArray(const std::string& name, float* value, int count)
 {
-	GLuint location = GL_CALL(glGetUniformLocation(mProgram, name.c_str()));
+	GLint location = uniformLocation(name);
+	++ProfileCounters::uniformUploads;
 	GL_CALL(glUniform1fv(location, count, value));
 }
 
 void GLframework::Shader::setVector3(const std::string& name, glm::vec3 vec)
 {
-	GLuint location = GL_CALL(glGetUniformLocation(mProgram, name.c_str()));
+	const GLint location = uniformLocation(name);
+	const auto found = mVectorValues.find(location);
+	if (found != mVectorValues.end() && found->second == vec)
+	{
+		return;
+	}
+	mVectorValues[location] = vec;
+	++ProfileCounters::uniformUploads;
 	GL_CALL(glUniform3f(location, vec.x,vec.y,vec.z));
 }
 
 void GLframework::Shader::setMat4(const std::string& name, const glm::mat4 values)
 {
-	GLint location = GL_CALL(glGetUniformLocation(mProgram, name.c_str()));
+	const GLint location = uniformLocation(name);
+	const auto found = mMatrix4Values.find(location);
+	if (found != mMatrix4Values.end() && found->second == values)
+	{
+		return;
+	}
+	mMatrix4Values[location] = values;
+	++ProfileCounters::uniformUploads;
 	GL_CALL(glUniformMatrix4fv(location, 1,GL_FALSE, glm::value_ptr(values)));
 }
 
 void GLframework::Shader::setMat3(const std::string& name, const glm::mat3 values)
 {
-	GLint location = GL_CALL(glGetUniformLocation(mProgram, name.c_str()));
+	const GLint location = uniformLocation(name);
+	const auto found = mMatrix3Values.find(location);
+	if (found != mMatrix3Values.end() && found->second == values)
+	{
+		return;
+	}
+	mMatrix3Values[location] = values;
+	++ProfileCounters::uniformUploads;
 	GL_CALL(glUniformMatrix3fv(location, 1, GL_FALSE, glm::value_ptr(values)));
 }
 
 
 void GLframework::Shader::setVector3(const std::string& name, const float* values)
 {
-	GLuint location = GL_CALL(glGetUniformLocation(mProgram, name.c_str()));
+	GLint location = uniformLocation(name);
+	++ProfileCounters::uniformUploads;
 	GL_CALL(glUniform3fv(location, 1,values));
 }
 
 
 void GLframework::Shader::setVector3(const std::string& name, float x, float y, float z)
 {
-	GLuint location = GL_CALL(glGetUniformLocation(mProgram, name.c_str()));
-	GL_CALL(glUniform3f(location,x, y, z));
+	setVector3(name, glm::vec3{ x, y, z });
 }
 
 
 void GLframework::Shader::setInt(const std::string& name, int value)
 {
-	GLuint location = GL_CALL(glGetUniformLocation(mProgram, name.c_str()));
+	const GLint location = uniformLocation(name);
+	const auto found = mIntValues.find(location);
+	if (found != mIntValues.end() && found->second == value)
+	{
+		return;
+	}
+	mIntValues[location] = value;
+	++ProfileCounters::uniformUploads;
 	GL_CALL(glUniform1i(location, value));
 }
 
 
 void GLframework::Shader::setFloat(const std::string& name, float value)
 {
-	GLuint location = GL_CALL(glGetUniformLocation(mProgram, name.c_str()));
+	const GLint location = uniformLocation(name);
+	const auto found = mFloatValues.find(location);
+	if (found != mFloatValues.end() && found->second == value)
+	{
+		return;
+	}
+	mFloatValues[location] = value;
+	++ProfileCounters::uniformUploads;
 	GL_CALL(glUniform1f(location, value));
 	//std::cout << value << std::endl;
 }
@@ -192,6 +243,7 @@ GLframework::Shader::~Shader()
 
 void GLframework::Shader::begin()
 {
+	++ProfileCounters::shaderUses;
 	GL_CALL(glUseProgram(mProgram));
 }
 
