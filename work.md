@@ -11661,3 +11661,17 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - 验证：`--verify-scene-asset-build`/`--verify-scene-asset-roundtrip`/`--verify-world-scene-builder` 均 `passed=yes`；`tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式，8 条 solar 基线未动）。
 - 未做：尚无自动从文档/World 采集引用生成清单的导出入口（清单由验证/调用方构造）；FNV-1a 仅漂移检测；缺失文件仍注册以保留引用可诊断。
 
+### 2026-12-13 P1-8 工程根与 game:/ 场景路径（保存系统）
+
+- 新增 `application/RuntimeProjectPathsSetup.{h,cpp}`：`initializeProjectPathsFromShellConfig` 读 `--project=<dir>` 或环境变量 `TEXT2_PROJECT_ROOT`，有根时 `ProjectPaths::initializeForRoot`（有 `project.ini` 记 MarkerFile、否则 ExecutableDirectory）；`resolveSceneAssetConfiguredPath` 把 `game:/` 场景路径经 `ProjectPaths::resolve` 落到真实文件，未初始化时返回可诊断错误，普通磁盘路径原样透传。
+- 接线：`RuntimeApplicationConfig` 增 `projectRoot`；`RuntimeApplicationEntry::run` 在 runner 前初始化（失败 LogError + 退出码 1）；`RuntimeSceneAssetPreparation` 先解析再 `prepareSceneFromAsset`；新增 `--verify-scene-project-root`（`RuntimeScenePathLayerVerification::reportProjectRoot`）。
+- 验证：`Scene project root stats: argumentParsed=yes, rootInitialized=yes, virtualResolved=yes, missingRootDiagnostic=yes, invalidRootDiagnostic=yes, diskPathUnaffected=yes, passed=yes`（exit=0）；`--verify-scene-asset-build`/`--verify-scene-asset-roundtrip`/`--verify-world-scene-builder` 均 `passed=yes`；34 模式 `Result: passed`，8 条 solar 基线未重采。
+- 未做/观察：AC-1b 的整目录搬迁 PPM 像素比对未做（以路径解析层验收代替）；`--scene=out/scene_asset_build.scene --use-world-scene-builder` 组合渲染阶段崩溃 0xC0000005，属 P2 集成问题，另行上报。
+
+### 2026-12-13 P3-0 文档对象 SceneDocument（保存系统）
+
+- 新增 `engine/serialization/SceneDocument.{h,cpp}`：持有 `SceneAsset` + 当前路径 + `dirty`；`newDocument/open/save/markDirty/isDirty/clearDirty/hasPath/lastError`；`newDocument` 用 v2 默认（`id="0"`），`open`/`save` 成功清脏并更新路径，无 path 的 `save()` 给可诊断错误；与 World 解耦、不接 UI。
+- 新增 `--verify-scene-document`（`RuntimeSceneGeometrySourceVerification::reportSceneDocument`）：新建→改 name/settings→markDirty→save→重开内容 `operator==` 相等；无 path save 被拒；markDirty 后再 open 清脏；输出 `Scene document stats: newClean=yes, noPathSaveRejected=yes, dirtyAfterEdit=yes, savedClean=yes, reopened=yes, contentEqual=yes, reopenClearsDirty=yes, path=out/scene_document_probe.scene, passed=yes`。
+- P3 拆分写入 03：P3-0 文档对象（☑）、P3-1 `EditorDocument`（recent/autosave/撤销日志联动）、P3-2 File 菜单、P3-3 未保存提示+崩溃恢复、P3-4 保存/加载后重建与相机复位（AC-3）、P3-5 文档层回归。
+- 验证：`--verify-scene-document` exit=0 passed=yes；`--verify-scene-asset-build`/`--verify-scene-asset-roundtrip`/`--verify-world-scene-builder`/`--verify-scene-project-root` 全部 `passed=yes`；`tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式，8 条 solar 基线未动）。
+- 未做（后续）：P3-1…P3-5；`SceneDocument` 尚未接 Recent/autosave/撤销日志（编辑器侧仍未接入）。

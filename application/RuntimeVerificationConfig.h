@@ -36,6 +36,9 @@ namespace GL_RUNTIME
 		// P1-8: project root wiring for "game:/" scene paths (--project=<dir>
 		// / TEXT2_PROJECT_ROOT) and the diagnostic when no root is initialized.
 		bool enableProjectRoot{ false };
+		// P3-0: SceneDocument owns one SceneAsset plus its dirty flag and path;
+		// it must stay decoupled from the engine World (no actor building).
+		bool enableSceneDocument{ false };
 		// P2-4: build a SceneAsset into a World and map that World to a render
 		// Scene through WorldSceneBuilder; the mesh/light/camera counts must match
 		// the document declaration.

@@ -63,6 +63,7 @@ namespace
 		bool sceneAssetBuild{ false };
 		bool sceneWorldSceneBuilder{ false };
 		bool sceneProjectRoot{ false };
+		bool sceneDocument{ false };
 	};
 
 	constexpr unsigned int kDeferredPbrOptions =
@@ -110,6 +111,7 @@ namespace
 		{ "--verify-scene-asset-build", "out/scene_asset_build.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, true },
 		{ "--verify-world-scene-builder", "out/world_scene_builder.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, true },
 		{ "--verify-scene-project-root", "out/scene_project_root_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, true },
+		{ "--verify-scene-document", "out/scene_document_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, true },
 		{ "--verify-solar-system", "out/solar_system_verification.ppm", OptionSolarSystemScene },
 		{ "--verify-solar-system-earth", "out/solar_system_earth_verification.ppm", OptionSolarSystemScene | OptionSolarSystemEarthFocus },
 		{ "--verify-solar-system-jupiter", "out/solar_system_jupiter_verification.ppm", OptionSolarSystemScene | OptionSolarSystemJupiterFocus },
@@ -250,6 +252,7 @@ namespace
 		scene.enablePathLayer |= mode.scenePathLayer;
 		scene.enableWorldSceneBuilder |= mode.sceneWorldSceneBuilder;
 		scene.enableProjectRoot |= mode.sceneProjectRoot;
+		scene.enableSceneDocument |= mode.sceneDocument;
 	}
 
 	bool applyRequestedRuntimeVerificationModes(

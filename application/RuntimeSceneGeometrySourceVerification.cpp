@@ -19,6 +19,7 @@
 #include "../engine/serialization/SceneArchive.h"
 #include "../engine/serialization/MaterialFieldRegistry.h"
 #include "../engine/serialization/SceneAsset.h"
+#include "../engine/serialization/SceneDocument.h"
 #include "../engine/serialization/SceneAssetWorldBuilder.h"
 #include "../framework/geometry.h"
 #include "../framework/scene.h"
@@ -1530,6 +1531,81 @@ namespace
 			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
 		}
 	}
+
+	// P3-0: the SceneDocument wrapper tracks new/open/save and the dirty flag for
+	// one SceneAsset. New documents are clean and have no path, edits mark them
+	// dirty, a save clears the flag, and reopening the file reproduces the same
+	// content without the document building or touching an engine World.
+	void reportSceneDocument()
+	{
+		using GLengine::Serialization::SceneAsset;
+		using GLengine::Serialization::SceneDocument;
+
+		std::string error;
+		SceneDocument document{};
+		const bool newOk = document.newDocument("Document Probe", &error)
+			&& !document.isDirty()
+			&& !document.hasPath()
+			&& document.asset().schema == "engine.scene"
+			&& document.asset().version == SceneAsset::kVersion
+			&& document.asset().name == "Document Probe";
+
+		const bool noPathSaveRejectedOk = newOk
+			&& !document.save(&error)
+			&& document.lastError().find("no path") != std::string::npos;
+		error.clear();
+
+		bool dirtyAfterEditOk = false;
+		if (newOk)
+		{
+			document.asset().name = "Document Probe Edited";
+			document.asset().settings.setString("editor.documentProbe", "p3-0");
+			document.markDirty();
+			dirtyAfterEditOk = document.isDirty();
+		}
+
+		const std::string probePath = "out/scene_document_probe.scene";
+		const bool saveOk = dirtyAfterEditOk
+			&& document.save(probePath, &error)
+			&& !document.isDirty()
+			&& document.path() == probePath
+			&& std::filesystem::is_regular_file(probePath);
+
+		SceneDocument reopened{};
+		const bool reopenOk = saveOk && reopened.open(probePath, &error) && !reopened.isDirty();
+		const bool contentEqualOk = reopenOk && reopened.asset() == document.asset();
+		bool reopenClearsDirtyOk = false;
+		if (reopenOk)
+		{
+			reopened.markDirty();
+			reopenClearsDirtyOk = reopened.isDirty()
+				&& reopened.open(probePath, &error)
+				&& !reopened.isDirty()
+				&& reopened.asset() == document.asset();
+		}
+
+		const bool passed = newOk && noPathSaveRejectedOk && dirtyAfterEditOk
+			&& saveOk && reopenOk && contentEqualOk && reopenClearsDirtyOk;
+
+		std::string report = "Scene document stats: newClean=" + std::string(newOk ? "yes" : "no")
+			+ ", noPathSaveRejected=" + (noPathSaveRejectedOk ? "yes" : "no")
+			+ ", dirtyAfterEdit=" + (dirtyAfterEditOk ? "yes" : "no")
+			+ ", savedClean=" + (saveOk ? "yes" : "no")
+			+ ", reopened=" + (reopenOk ? "yes" : "no")
+			+ ", contentEqual=" + (contentEqualOk ? "yes" : "no")
+			+ ", reopenClearsDirty=" + (reopenClearsDirtyOk ? "yes" : "no")
+			+ ", path=" + probePath
+			+ ", passed=" + (passed ? "yes" : "no");
+		if (!passed && !error.empty())
+		{
+			report += ", error=" + error;
+		}
+		reportLine(report);
+		if (!passed)
+		{
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+		}
+	}
 }
 
 namespace GL_RUNTIME
@@ -1552,6 +1628,11 @@ namespace GL_RUNTIME
 		if (config.scene.enableWorldSceneBuilder)
 		{
 			reportWorldSceneBuilder(context);
+		}
+
+		if (config.scene.enableSceneDocument)
+		{
+			reportSceneDocument();
 		}
 
 		if (!config.scene.enableGeometrySource)

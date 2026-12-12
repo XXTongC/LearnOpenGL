@@ -366,6 +366,9 @@
     <ClCompile Include="engine\serialization\SceneAsset.cpp">
       <Filter>cppfile\GLengine</Filter>
     </ClCompile>
+    <ClCompile Include="engine\serialization\SceneDocument.cpp">
+      <Filter>cppfile\GLengine</Filter>
+    </ClCompile>
     <ClCompile Include="engine\serialization\ProjectPaths.cpp">
       <Filter>cppfile\GLengine</Filter>
     </ClCompile>
@@ -1278,6 +1281,9 @@
       <Filter>include\GLengine</Filter>
     </ClInclude>
     <ClInclude Include="engine\serialization\SceneAsset.h">
+      <Filter>include\GLengine</Filter>
+    </ClInclude>
+    <ClInclude Include="engine\serialization\SceneDocument.h">
       <Filter>include\GLengine</Filter>
     </ClInclude>
     <ClInclude Include="engine\serialization\ProjectPaths.h">
