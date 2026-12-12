@@ -157,6 +157,7 @@
 <ClCompile Include="engine\serialization\SceneAsset.cpp" />
 <ClCompile Include="engine\serialization\SceneAssetWorldBuilder.cpp" />
     <ClCompile Include="application\RuntimeSceneAssetPreparation.cpp" />
+    <ClCompile Include="application\RuntimeProjectPathsSetup.cpp" />
     <ClCompile Include="engine\serialization\ProjectPaths.cpp" />
     <ClCompile Include="engine\serialization\ContentHash.cpp" />
     <ClCompile Include="engine\serialization\MaterialFieldRegistry.cpp" />
@@ -465,6 +466,7 @@
 <ClInclude Include="engine\serialization\SceneAsset.h" />
 <ClInclude Include="engine\serialization\SceneAssetWorldBuilder.h" />
     <ClInclude Include="application\RuntimeSceneAssetPreparation.h" />
+    <ClInclude Include="application\RuntimeProjectPathsSetup.h" />
     <ClInclude Include="application\RuntimeVerificationOutcome.h" />
     <ClInclude Include="engine\serialization\ProjectPaths.h" />
     <ClInclude Include="engine\serialization\ContentHash.h" />
@@ -1435,6 +1437,5 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets"></ImportGroup>
 </Project>
-
 
 

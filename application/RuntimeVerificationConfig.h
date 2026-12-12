@@ -33,6 +33,9 @@ namespace GL_RUNTIME
 		// P0.5: project root discovery, "game:/" virtual paths, atomic writes and
 		// content hashed asset references.
 		bool enablePathLayer{ false };
+		// P1-8: project root wiring for "game:/" scene paths (--project=<dir>
+		// / TEXT2_PROJECT_ROOT) and the diagnostic when no root is initialized.
+		bool enableProjectRoot{ false };
 		// P2-4: build a SceneAsset into a World and map that World to a render
 		// Scene through WorldSceneBuilder; the mesh/light/camera counts must match
 		// the document declaration.
@@ -74,4 +77,3 @@ namespace GL_RUNTIME
 		RuntimeSceneVerificationConfig scene{};
 	};
 }
-

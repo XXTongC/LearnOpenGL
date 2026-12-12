@@ -11,6 +11,10 @@
 #include "../engine/serialization/ProjectPaths.h"
 #include "../tools/Logger/LogManager.h"
 #include "AppRuntimeContext.h"
+#include "RuntimeApplicationConfig.h"
+#include "RuntimeProjectPathsSetup.h"
+#include "RuntimeVerificationArgs.h"
+#include "RuntimeVerificationOutcome.h"
 
 namespace GL_RUNTIME
 {
@@ -225,6 +229,106 @@ namespace GL_RUNTIME
 		report += ", hashMismatchDetected=" + std::string(verifiedAfter && mismatchAfter ? "yes" : "no");
 		report += ", passed=" + std::string(passed ? "yes" : "no");
 		reportLine(report);
+
+		(void)context;
+	}
+
+	void RuntimeScenePathLayerVerification::reportProjectRoot(
+		GLframework::AppRuntimeContext& context,
+		const RuntimeVerificationConfig& config
+	)
+	{
+		if (!config.scene.enableProjectRoot)
+		{
+			return;
+		}
+
+		const fs::path probeRoot = fs::absolute(fs::path("out/scene_project_root_probe"));
+		std::error_code errorCode;
+		fs::remove_all(probeRoot, errorCode);
+		fs::create_directories(probeRoot / "Content/Scenes", errorCode);
+
+		const bool markerWritten = writeText(
+			probeRoot / ProjectPaths::kMarkerFileName,
+			"[project]\nname = project-root-probe\n");
+		const bool sceneWritten = writeText(
+			probeRoot / "Content/Scenes/p1_8_probe.scene",
+			"version=2\n");
+
+		// --- argument parsing ------------------------------------------------
+		const std::string projectArgument = "--project=" + probeRoot.string();
+		const std::string sceneArgument = "--scene=game:/Content/Scenes/p1_8_probe.scene";
+		char* probeArguments[] = {
+			const_cast<char*>("text2"),
+			const_cast<char*>(projectArgument.c_str()),
+			const_cast<char*>(sceneArgument.c_str()),
+			const_cast<char*>("--verify-scene-project-root")
+		};
+		const RuntimeApplicationShellConfig parsed =
+			makeShellConfigFromArguments(4, probeArguments);
+		const bool argumentParsed = parsed.projectRoot == probeRoot.string()
+			&& parsed.sceneAssetPath == "game:/Content/Scenes/p1_8_probe.scene";
+
+		// --- project root initialization + virtual resolution ----------------
+		ProjectPaths& paths = ProjectPaths::instance();
+		paths.reset();
+		std::string error;
+		const bool rootInitialized = initializeProjectPathsFromShellConfig(parsed, &error);
+		const std::string expectedRoot = fs::absolute(probeRoot).string();
+		const bool rootMatched = rootInitialized && ProjectPaths::instance().root() == expectedRoot;
+
+		std::string resolved;
+		std::string resolveError;
+		const bool virtualResolved = resolveSceneAssetConfiguredPath(
+			parsed.sceneAssetPath, &resolved, &resolveError)
+			&& fileExists(resolved)
+			&& resolved.compare(0, expectedRoot.size(), expectedRoot) == 0;
+
+		// --- diagnostic when no project root is initialized ------------------
+		paths.reset();
+		std::string missingRootResolved;
+		std::string missingRootError;
+		const bool missingRootRejected = !resolveSceneAssetConfiguredPath(
+			"game:/Content/Scenes/p1_8_probe.scene", &missingRootResolved, &missingRootError)
+			&& missingRootError.find("project root") != std::string::npos;
+
+		// --- diagnostic for an invalid --project root ------------------------
+		RuntimeApplicationShellConfig invalidConfig{};
+		invalidConfig.projectRoot = (probeRoot / "missing_root").string();
+		std::string invalidError;
+		const bool invalidRootRejected = !initializeProjectPathsFromShellConfig(
+			invalidConfig, &invalidError)
+			&& invalidError.find("project root does not exist") != std::string::npos;
+
+		// --- plain file paths stay untouched without a project root ----------
+		paths.reset();
+		std::string diskResolved;
+		std::string diskError;
+		const std::string diskPath = (probeRoot / "Content/Scenes/p1_8_probe.scene").string();
+		const bool diskPathUnaffected = resolveSceneAssetConfiguredPath(
+			diskPath, &diskResolved, &diskError)
+			&& diskResolved == diskPath;
+
+		paths.reset();
+
+		const bool passed = markerWritten && sceneWritten && argumentParsed
+			&& rootInitialized && rootMatched && virtualResolved
+			&& missingRootRejected && invalidRootRejected && diskPathUnaffected;
+
+		std::string report = "Scene project root stats:";
+		report += " argumentParsed=" + std::string(argumentParsed ? "yes" : "no");
+		report += ", rootInitialized=" + std::string(rootMatched ? "yes" : "no");
+		report += ", virtualResolved=" + std::string(virtualResolved ? "yes" : "no");
+		report += ", missingRootDiagnostic=" + std::string(missingRootRejected ? "yes" : "no");
+		report += ", invalidRootDiagnostic=" + std::string(invalidRootRejected ? "yes" : "no");
+		report += ", diskPathUnaffected=" + std::string(diskPathUnaffected ? "yes" : "no");
+		report += ", passed=" + std::string(passed ? "yes" : "no");
+		reportLine(report);
+
+		if (!passed)
+		{
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+		}
 
 		(void)context;
 	}

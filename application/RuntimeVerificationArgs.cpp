@@ -62,6 +62,7 @@ namespace
 		bool sceneAssetRoundTrip{ false };
 		bool sceneAssetBuild{ false };
 		bool sceneWorldSceneBuilder{ false };
+		bool sceneProjectRoot{ false };
 	};
 
 	constexpr unsigned int kDeferredPbrOptions =
@@ -108,6 +109,7 @@ namespace
 		{ "--verify-scene-asset-roundtrip", "out/scene_asset_roundtrip.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, true },
 		{ "--verify-scene-asset-build", "out/scene_asset_build.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, true },
 		{ "--verify-world-scene-builder", "out/world_scene_builder.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, true },
+		{ "--verify-scene-project-root", "out/scene_project_root_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, true },
 		{ "--verify-solar-system", "out/solar_system_verification.ppm", OptionSolarSystemScene },
 		{ "--verify-solar-system-earth", "out/solar_system_earth_verification.ppm", OptionSolarSystemScene | OptionSolarSystemEarthFocus },
 		{ "--verify-solar-system-jupiter", "out/solar_system_jupiter_verification.ppm", OptionSolarSystemScene | OptionSolarSystemJupiterFocus },
@@ -247,6 +249,7 @@ namespace
 		scene.enableAssetBuild |= mode.sceneAssetBuild;
 		scene.enablePathLayer |= mode.scenePathLayer;
 		scene.enableWorldSceneBuilder |= mode.sceneWorldSceneBuilder;
+		scene.enableProjectRoot |= mode.sceneProjectRoot;
 	}
 
 	bool applyRequestedRuntimeVerificationModes(
@@ -357,12 +360,24 @@ namespace
 	void applySceneAssetArguments(GL_RUNTIME::RuntimeApplicationShellConfig& config, int argc, char** argv)
 	{
 		const std::string prefix = "--scene=";
+		const std::string projectPrefix = "--project=";
 		for (int index = 1; index < argc; ++index)
 		{
 			const std::string argument = argv[index];
 			if (argument == "--use-world-scene-builder")
 			{
 				config.useWorldSceneBuilder = true;
+				continue;
+			}
+			if (argument.rfind(projectPrefix, 0) == 0)
+			{
+				// P1-8: explicit project root; "game:/" scene paths resolve
+				// against it. Empty values are ignored.
+				const std::string root = argument.substr(projectPrefix.size());
+				if (!root.empty())
+				{
+					config.projectRoot = root;
+				}
 				continue;
 			}
 			if (argument.rfind(prefix, 0) != 0)
@@ -441,6 +456,5 @@ GL_RUNTIME::RuntimeApplicationShellConfig GL_RUNTIME::makeShellConfigFromArgumen
 	applyVerificationFrameLimit(config, argc, argv);
 	return config;
 }
-
 
 

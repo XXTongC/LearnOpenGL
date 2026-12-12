@@ -11,6 +11,7 @@
 #include "../tools/sceneSetup/WorldSceneBuilder.h"
 #include "AppRuntimeContext.h"
 #include "RuntimeScenePrepareConfig.h"
+#include "RuntimeProjectPathsSetup.h"
 
 namespace
 {
@@ -40,6 +41,18 @@ namespace GL_RUNTIME
 			return;
 		}
 
+		// P1-8: virtual "game:/" paths need the project root; without one the
+		// failure is reported with a diagnostic instead of a silent miss.
+		std::string resolvedScenePath;
+		std::string resolveError;
+		if (!resolveSceneAssetConfiguredPath(config.sceneAssetPath, &resolvedScenePath, &resolveError))
+		{
+			LogError(
+				"Scene asset prepare failed, path=" + config.sceneAssetPath
+				+ ", error=" + resolveError);
+			return;
+		}
+
 		GLengine::World* world = context.engineAttachments.engineWorld;
 		if (world == nullptr)
 		{
@@ -51,7 +64,7 @@ namespace GL_RUNTIME
 		buildContext.renderer = context.renderResources.renderer().get();
 
 		const GLengine::Serialization::SceneAssetPrepareResult result =
-			GLengine::Serialization::prepareSceneFromAsset(config.sceneAssetPath, *world, buildContext);
+			GLengine::Serialization::prepareSceneFromAsset(resolvedScenePath, *world, buildContext);
 		if (!result.ok())
 		{
 			LogError(

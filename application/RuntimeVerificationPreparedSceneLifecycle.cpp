@@ -32,5 +32,6 @@ namespace GL_RUNTIME
 		RuntimeEngineWorldVerification::reportPreparedScene(context, config);
 		RuntimeSceneGeometrySourceVerification::reportPreparedScene(context, config);
 		RuntimeScenePathLayerVerification::reportPreparedScene(context, config);
+		RuntimeScenePathLayerVerification::reportProjectRoot(context, config);
 	}
 }

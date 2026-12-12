@@ -23,6 +23,10 @@ namespace GL_RUNTIME
 		bool coreEditorUiModuleCommandLineOverride{ false };
 		bool sampleEditorUiModuleCommandLineOverride{ false };
 		std::string rendererBackendKey{};
+		// Set by --project=<dir> (P1-8): optional project root that makes
+		// "game:/" virtual scene paths resolvable. Empty unless passed; the
+		// runtime then keeps the pre-P1-8 behaviour (plain file paths only).
+		std::string projectRoot{};
 		// Set by --scene=<path>: a .scene document loaded into the engine world
 		// once the scene setup pipeline has finished (P1-6).
 		std::string sceneAssetPath{};

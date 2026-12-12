@@ -20,5 +20,14 @@ namespace GL_RUNTIME
 			GLframework::AppRuntimeContext& context,
 			const RuntimeVerificationConfig& config
 		);
+
+		// P1-8 acceptance: --project=<dir> wiring for "game:/" scene paths.
+		// Verifies argument parsing, project root initialization, resolution to a
+		// real file, the diagnostic when no root is initialized, the diagnostic
+		// for an invalid root and that plain file paths stay untouched.
+		static void reportProjectRoot(
+			GLframework::AppRuntimeContext& context,
+			const RuntimeVerificationConfig& config
+		);
 	};
 }

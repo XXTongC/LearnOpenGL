@@ -384,6 +384,9 @@
     <ClCompile Include="application\RuntimeSceneAssetPreparation.cpp">
       <Filter>cppfile\application</Filter>
     </ClCompile>
+    <ClCompile Include="application\RuntimeProjectPathsSetup.cpp">
+      <Filter>cppfile\application</Filter>
+    </ClCompile>
     <ClCompile Include="engine\serialization\SceneAssetWorldBuilder.cpp">
       <Filter>cppfile\GLengine</Filter>
     </ClCompile>
@@ -1293,6 +1296,9 @@
       <Filter>include\application</Filter>
     </ClInclude>
     <ClInclude Include="application\RuntimeSceneAssetPreparation.h">
+      <Filter>include\application</Filter>
+    </ClInclude>
+    <ClInclude Include="application\RuntimeProjectPathsSetup.h">
       <Filter>include\application</Filter>
     </ClInclude>
     <ClInclude Include="application\RuntimeVerificationOutcome.h">
@@ -4134,5 +4140,4 @@
     </Object>
   </ItemGroup>
 </Project>
-
 
