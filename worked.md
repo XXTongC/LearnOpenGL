@@ -8577,3 +8577,6 @@
 第 608 轮（2026-12-13）：保存系统 P2-6 —— `SceneAsset` 增 `[scene.asset.N]` 资产清单（id/kind/path/handle + FNV-1a 64 内容 hash）与 `fileHash`，builder `registerManifestAssets` 注册回 `AssetRegistry` 并统计 `assetsRegistered/assetHashMismatches/assetMissingFiles` + 诊断；`--verify-scene-asset-build` 主文档清单 + 篡改负例（临时副本追加字节）出 `assets=3, assetHashMismatches=0, assetMissingFiles=1, assetTamperMismatches=1, assetTamperMissing=1, passed=yes`；`--verify-scene-asset-roundtrip`/`--verify-world-scene-builder` `passed=yes`；34 模式 `Result: passed`、8 条 solar 基线不变。
 
 第 609 轮（2026-12-13）：保存系统 P1-8 与 P3-0 —— P1-8 新增 `--project`/`TEXT2_PROJECT_ROOT` 工程根与 `game:/` 场景路径解析（`--verify-scene-project-root` passed=yes）；P3-0 新增 `engine/serialization/SceneDocument.{h,cpp}`（`SceneAsset`+path+dirty，new/open/save/markDirty/isDirty，与 World 解耦）与 `--verify-scene-document`（新建→改→脏→存→重开相等，passed=yes），P3 拆分 P3-0…P3-5 写入 03；34 模式 `Result: passed`、8 条 solar 基线未动。
+
+
+第 610 轮（2026-12-13）：保存系统 P2 集成崩溃修复 —— `--scene=` + `--use-world-scene-builder` 渲染 `PhongMaterial` 空 diffuse 时 `Texture::getUnit` 空指针（0xCA2DC7 符号化确认）；`renderer/MaterialBinder.cpp::bindTexture` 增空贴图保护，组合/单独/启动三入口 exit=0，scene 四验证 passed，34 模式 `Result: passed`、8 条 solar 基线未动；ISS-S22 与 06 §2.14 登记。

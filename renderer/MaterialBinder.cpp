@@ -56,6 +56,13 @@ namespace
 
 	void bindTexture(const std::shared_ptr<Shader>& shader, const char* samplerName, const std::shared_ptr<Texture>& texture)
 	{
+		// 资产文档只保证声明过的贴图槽存在；Phong 等材质的贴图槽允许为空，
+		// 这里跳过空贴图绑定，避免对空 Texture 解引用（会崩溃），且不影响既有材质渲染。
+		if (!texture)
+		{
+			return;
+		}
+
 		shader->setInt(samplerName, texture->getUnit());
 		texture->Bind();
 	}

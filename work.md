@@ -11675,3 +11675,10 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - P3 拆分写入 03：P3-0 文档对象（☑）、P3-1 `EditorDocument`（recent/autosave/撤销日志联动）、P3-2 File 菜单、P3-3 未保存提示+崩溃恢复、P3-4 保存/加载后重建与相机复位（AC-3）、P3-5 文档层回归。
 - 验证：`--verify-scene-document` exit=0 passed=yes；`--verify-scene-asset-build`/`--verify-scene-asset-roundtrip`/`--verify-world-scene-builder`/`--verify-scene-project-root` 全部 `passed=yes`；`tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式，8 条 solar 基线未动）。
 - 未做（后续）：P3-1…P3-5；`SceneDocument` 尚未接 Recent/autosave/撤销日志（编辑器侧仍未接入）。
+
+### 2026-12-13 P2 集成崩溃修复：Phong 空贴图（保存系统）
+
+- 定位：`--scene=out/scene_asset_build.scene --use-world-scene-builder --verify-world-scene-builder` 0xC0000005；WER fault offset `0xCA2DC7` → `GLframework::Texture::getUnit+0x27`，`bindTexture("samplerGrass", nullptr)`；根因是文档实例化的 `PhongMaterial` 无 diffuse 贴图而 `renderer/MaterialBinder.cpp` 未判空（PBR 通道已判空）。
+- 修复：`renderer/MaterialBinder.cpp` 的 `bindTexture` 空贴图直接跳过绑定；清理调查期临时 fprintf 标记；未加 try/catch、未改基线。
+- 验证：崩溃组合 exit=0；`--scene=... --use-world-scene-builder` 启动 8s 存活；`--verify-world-scene-builder` exit=0 passed=yes；`--verify-scene-asset-build`/`--verify-scene-asset-roundtrip`/`--verify-scene-document` passed=yes；34 模式 `Result: passed`、8 条 solar 基线未动。
+- 登记：`05-issues.md` ISS-S22、`06-verification.md` §2.14。
