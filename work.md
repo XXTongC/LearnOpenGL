@@ -11599,3 +11599,13 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - 修 P1-3 遗留：`postToneMapping` 写 int 读成 Bool 导致 round-trip `settingsEqual=no`；改 bool/int 按数值比较后恢复 `settingsEqual=yes`。
 - 验证：round-trip `passed=yes`；build `passed=yes`；`tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式，8 条 solar 基线未动）。
 - 未做（降级）：其余 20 种材质类型绑定（P2）、`game:/` 虚拟路径的 `--scene=` 解析（P1-8）。
+
+### 2026-12-13 P2 拆分 + P2-0 材质类型字段注册表（保存系统）
+
+- **P2 重新拆分**：拆成 P2-0…P2-6（P2-0 前置；原 P2-1…P2-5 顺延为 P2-3…P2-6），每项给出目标/改动面/验收口径/依赖，写入 `03-plan-and-progress.md` 的 P2 里程碑表与子阶段拆分表。
+- 新增 `engine/serialization/MaterialFieldRegistry.{h,cpp}`：`MaterialType` ↔ 字段描述表；PBRMaterial 37 字段（23 个基类透明/深度/模板/混合/剔除状态 + 14 个 PBR 专属）、PhongMaterial 24 字段（23 基类 + shininess），其余 19 类记 `unsupported`；字段描述含名称、类型（bool/int/float/vec3/string）、默认值、capture/apply 回调。
+- 明确排除：贴图槽引用（`shared_ptr<Texture>`，留给 P2-2 用 `asset:` 接通）、`stencilPreSettingType`（setter 会写模板状态并打日志，有副作用）。
+- `captureFields` 只写与默认值不同的字段且按 schema 顺序写（浮点遍历全用有序容器）；`applyFields` 严格模式拒绝未支持类型/未知字段/类型不符并给诊断。
+- `--verify-scene-asset-build` 增 P2-0 段：PBRMaterial 设 5 个非默认字段 → capture（断言 5 条）→ apply 到新实例 → 逐字段相等 + 未知键负例；输出 `materialTypes=2/21, materialFields=5, materialRoundTrip=yes`，失败则 `passed=no`。
+- 验证：`--verify-scene-asset-build` `passed=yes`；`--verify-scene-asset-roundtrip` `passed=yes`；`tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式，8 条 solar 基线未动）。
+- 未做（后续）：P2-1 材质分派接入场景构建、P2-2 贴图、P2-3 生产几何 resolver、P2-4 WorldSceneBuilder、P2-5 两阶段引用解析、P2-6 资产清单对齐。

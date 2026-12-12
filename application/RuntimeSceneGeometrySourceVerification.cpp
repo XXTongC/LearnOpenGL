@@ -12,11 +12,13 @@
 #include "../engine/World.h"
 #include "../engine/serialization/GeometrySource.h"
 #include "../engine/serialization/SceneArchive.h"
+#include "../engine/serialization/MaterialFieldRegistry.h"
 #include "../engine/serialization/SceneAsset.h"
 #include "../engine/serialization/SceneAssetWorldBuilder.h"
 #include "../framework/geometry.h"
 #include "../light/pointLight.h"
 #include "../materials/MaterialTypes.h"
+#include "../materials/pbrMaterial/PBRMaterial.h"
 #include "../renderer/Renderer.h"
 #include "../tools/Logger/LogManager.h"
 #include "AppRuntimeContext.h"
@@ -311,6 +313,10 @@ namespace
 		using GLengine::Serialization::SceneAssetObject;
 		using GLengine::Serialization::SceneAssetWorldBuilder;
 		using GLengine::Serialization::SceneSettings;
+		using GLengine::Serialization::applyFields;
+		using GLengine::Serialization::captureFields;
+		using GLengine::Serialization::MaterialFieldRegistry;
+		using GLengine::Serialization::PropertyBag;
 
 		const std::string path = "out/scene_asset_build.scene";
 
@@ -538,8 +544,53 @@ namespace
 				&& nearlyEqual(perspectiveCamera->mPosition.z, 6.0f);
 		}
 
+		// P2-0: material type field registry round trip. Capture five non-default
+		// fields of a PBRMaterial, apply them to a fresh instance and compare the
+		// values field by field; no rendering behavior is involved.
+		const MaterialFieldRegistry& materialFieldRegistry = MaterialFieldRegistry::instance();
+		const bool materialTypesOk = materialFieldRegistry.typeCount() == 21u
+			&& materialFieldRegistry.supportedTypeCount() == 2u
+			&& materialFieldRegistry.unsupportedTypeCount() == 19u;
+
+		GLframework::PBRMaterial materialSource;
+		materialSource.setAlbedo(glm::vec3(0.25f, 0.5f, 0.75f));
+		materialSource.setRoughness(0.35f);
+		GLframework::PBRTextureChannelInput sourceChannels;
+		sourceChannels.metallicMapChannel = 2;
+		materialSource.setTextureChannels(sourceChannels);
+		materialSource.setUseAlphaMask(true);
+		materialSource.setAlphaCutoff(0.3f);
+
+		PropertyBag materialFields;
+		const bool materialCaptureOk = captureFields(materialSource, materialFields);
+
+		GLframework::PBRMaterial materialTarget;
+		std::string materialError;
+		const bool materialApplyOk = applyFields(materialTarget, materialFields, &materialError);
+
+		PropertyBag unknownMaterialField;
+		unknownMaterialField.setFloat("notAField", 1.0f);
+		const bool materialUnknownRejected = !applyFields(materialTarget, unknownMaterialField, &materialError);
+
+		const GLframework::PBRSurfaceRuntimeState targetSurface = materialTarget.surfaceState();
+		const GLframework::PBRTextureChannelRuntimeState targetChannels = materialTarget.textureChannelState();
+		const GLframework::PBRAlphaMaskRuntimeState targetAlphaMask = materialTarget.alphaMaskState();
+		const bool materialRoundTripOk = materialTypesOk
+			&& materialCaptureOk
+			&& materialApplyOk
+			&& materialUnknownRejected
+			&& materialFields.size() == 5u
+			&& nearlyEqual(targetSurface.albedo.x, 0.25f)
+			&& nearlyEqual(targetSurface.albedo.y, 0.5f)
+			&& nearlyEqual(targetSurface.albedo.z, 0.75f)
+			&& nearlyEqual(targetSurface.roughness, 0.35f)
+			&& targetChannels.metallicMapChannel == 2
+			&& targetAlphaMask.useAlphaMask
+			&& nearlyEqual(targetAlphaMask.alphaCutoff, 0.3f);
+
 		const bool passed = parseOk && textEqual && fileEqual && writeOk
-			&& statsOk && hierarchyOk && transformsOk && lightFieldsOk && cameraFieldsOk;
+			&& statsOk && hierarchyOk && transformsOk && lightFieldsOk && cameraFieldsOk
+			&& materialRoundTripOk;
 
 		std::string report = "Scene asset build stats: objects="
 			+ std::to_string(asset.objects.size())
@@ -559,6 +610,10 @@ namespace
 			+ ", transforms=" + (transformsOk ? "yes" : "no")
 			+ ", lightFields=" + (lightFieldsOk ? "yes" : "no")
 			+ ", cameraFields=" + (cameraFieldsOk ? "yes" : "no")
+			+ ", materialTypes=" + std::to_string(materialFieldRegistry.supportedTypeCount())
+			+ "/" + std::to_string(materialFieldRegistry.typeCount())
+			+ ", materialFields=" + std::to_string(materialFields.size())
+			+ ", materialRoundTrip=" + (materialRoundTripOk ? "yes" : "no")
 			+ ", path=" + path
 			+ ", passed=" + (passed ? "yes" : "no");
 		if (!passed && !error.empty())

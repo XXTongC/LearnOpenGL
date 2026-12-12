@@ -372,6 +372,9 @@
     <ClCompile Include="engine\serialization\ContentHash.cpp">
       <Filter>cppfile\GLengine</Filter>
     </ClCompile>
+    <ClCompile Include="engine\serialization\MaterialFieldRegistry.cpp">
+      <Filter>cppfile\GLengine</Filter>
+    </ClCompile>
     <ClCompile Include="application\RuntimeScenePathLayerVerification.cpp">
       <Filter>cppfile\application</Filter>
     </ClCompile>
@@ -1275,6 +1278,9 @@
       <Filter>include\GLengine</Filter>
     </ClInclude>
     <ClInclude Include="engine\serialization\ContentHash.h">
+      <Filter>include\GLengine</Filter>
+    </ClInclude>
+    <ClInclude Include="engine\serialization\MaterialFieldRegistry.h">
       <Filter>include\GLengine</Filter>
     </ClInclude>
     <ClInclude Include="application\RuntimeScenePathLayerVerification.h">

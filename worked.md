@@ -8561,3 +8561,5 @@
 
 第 600 轮（2026-12-12）：保存系统 P1-3 —— 场景设置 typed 段 + round-trip settingsEqual/floatsExact；修 range 顺序导致的浮点书写不稳定。
 第 601 轮（2026-12-12）：保存系统 P1-2c/P1-5/P1-6 —— 新增灯光/相机段（parent 挂到对象节点）、`SceneAssetWorldBuilder` 按 class 建 Object/Actor/Mesh/PointLight/DirectionalLight/Camera、`prepareSceneFromAsset` + `--scene=`、`--verify-scene-asset-build`；修 settings bool/int 往返误判；34 模式与 8 条 solar 基线不变。
+
+第 602 轮（2026-12-13）：保存系统 P2 拆分 + P2-0 —— 新增 `engine/serialization/MaterialFieldRegistry.{h,cpp}`（PBR 37 / Phong 24 字段，其余 19 类 unsupported，capture/apply + 严格诊断）；`--verify-scene-asset-build` 增材质字段往返（materialTypes=2/21, materialFields=5, materialRoundTrip=yes）；P2 拆成 P2-0…P2-6 写入 03；34 模式 `Result: passed`、8 条 solar 基线不变。
