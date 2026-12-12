@@ -227,6 +227,10 @@ namespace
 		pbrMaterial.id = 1;
 		pbrMaterial.className = "PBR";
 		pbrMaterial.name = "Rock";
+		pbrMaterial.parameters.setVec3("albedo", GLengine::Vector3(0.42f, 0.38f, 0.33f));
+		pbrMaterial.parameters.setFloat("metallic", 0.05f);
+		pbrMaterial.parameters.setFloat("roughness", 0.92f);
+		pbrMaterial.parameters.setBool("useIbl", false);
 		asset.materials.push_back(pbrMaterial);
 
 		SceneAssetMaterial phongMaterial;

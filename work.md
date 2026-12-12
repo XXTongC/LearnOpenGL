@@ -11576,3 +11576,9 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - 对象的 `geometry`/`material` 改写为 `geo:N` / `mat:N` 引用；解析兼容裸整数。
 - `--verify-scene-asset-roundtrip` 扩为 2 对象 + 2 几何 + 2 材质 + 4 设置 + 1 未知段，全部逐字段相等（`passed=yes`）。
 - 待续（P1-2b）：材质参数表（按类型）、灯光段、相机段。
+
+### 2026-12-12 P1-2b 材质参数箱（保存系统）
+
+- `SceneAssetMaterial` 增 `PropertyBag parameters`，以 `param.<key>=<value>` 落盘，值类型沿用 settings 的推断规则（bool/int/float/vec3/string）。
+- 序列化层保持“类型无关”：21 种材质的字段映射在 P1-5 实例化材质时做，避免双重维护。
+- `--verify-scene-asset-roundtrip` 增 PBR 的 albedo/metallic/roughness/useIbl，`passed=yes`。

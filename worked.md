@@ -8556,3 +8556,5 @@
 第 597 轮（2026-12-12）：保存系统 P1-1 世界图 —— SceneAsset v2（头/settings/按 id 排序的对象段/未知段保留/9 位浮点无损往返）+ `--verify-scene-asset-roundtrip`；34 模式通过。
 
 第 598 轮（2026-12-12）：保存系统 P1-2a —— `[scene.geometry.N]` 全类型段、`[scene.material.N]` 身份段、对象 `geo:`/`mat:` 引用；round-trip 验证扩到 2 几何 + 2 材质，passed。
+
+第 599 轮（2026-12-12）：保存系统 P1-2b —— 材质 `param.*` 参数箱（类型无关 PropertyBag）+ round-trip 覆盖 PBR 四项参数。

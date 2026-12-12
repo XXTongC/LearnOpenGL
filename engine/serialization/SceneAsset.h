@@ -48,6 +48,10 @@ namespace GLengine
 			int id{ 0 };
 			std::string className;
 			std::string name;
+			// Type specific parameters travel as a bag so this layer never has to
+			// know all 21 material classes; binding to concrete fields happens
+			// where the material is instantiated (P1-5).
+			PropertyBag parameters;
 
 			bool operator==(const SceneAssetMaterial& other) const;
 			bool operator!=(const SceneAssetMaterial& other) const { return !(*this == other); }

@@ -475,7 +475,8 @@ namespace GLengine
 		{
 			return id == other.id
 				&& className == other.className
-				&& name == other.name;
+				&& name == other.name
+				&& sameProperties(parameters, other.parameters);
 		}
 
 		bool SceneAssetObject::operator==(const SceneAssetObject& other) const
@@ -549,6 +550,12 @@ namespace GLengine
 				stream << "[scene.material." << material.id << "]\n";
 				stream << "class=" << material.className << '\n';
 				stream << "name=" << stringText(material.name) << '\n';
+				for (const std::pair<std::string, PropertyValue>& entry : material.parameters.entries())
+				{
+					stream << "param." << entry.first << '=';
+					writeSetting(stream, entry.second);
+					stream << '\n';
+				}
 				stream << '\n';
 			}
 
@@ -762,6 +769,10 @@ namespace GLengine
 				{
 					if (key == "class") { currentMaterial->className = value; }
 					else if (key == "name") { currentMaterial->name = valueText(value); }
+					else if (startsWith(key, "param."))
+					{
+						readSetting(key.substr(std::string("param.").size()), value, currentMaterial->parameters);
+					}
 					continue;
 				}
 
