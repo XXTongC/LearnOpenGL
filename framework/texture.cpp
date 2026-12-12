@@ -237,6 +237,7 @@ GLframework::Texture::Texture(const std::string& path, unsigned int unit, unsign
 	//反转y轴
 	stbi_set_flip_vertically_on_load(true);
 	//读取图片数据
+	mSourcePath = path;
 	unsigned char* data = stbi_load(path.c_str(), &mWidth, &mHeight, &channels, STBI_rgb_alpha);
 
 	//生成纹理
@@ -380,6 +381,16 @@ std::shared_ptr<Texture> Texture::createDepthAttachmentCSMArray(
 	return dTex;
 }
 
+
+void Texture::setSourcePath(const std::string& value)
+{
+	mSourcePath = value;
+}
+
+const std::string& Texture::getSourcePath() const
+{
+	return mSourcePath;
+}
 
 GLframework::Texture::~Texture()
 {

@@ -74,6 +74,10 @@ namespace GLframework
 		~Texture();
 		void Bind();
 		void setUnit(unsigned int unit);
+		// Source path when the texture was loaded from disk (empty for
+		// procedural / render-target textures). Persisted by the scene archive.
+		void setSourcePath(const std::string& value);
+		const std::string& getSourcePath() const;
 		GLuint getTexture() const { return mTexture; }
 		void setTexture(GLuint value);
 		void setWidth(GLuint value);
@@ -98,6 +102,7 @@ namespace GLframework
 		int mWidth{ 0 };
 		int mHeight{ 0 };
 		unsigned int mUnit{ 0 };
+		std::string mSourcePath{};
 		int mTextureTarget{ GL_TEXTURE_2D };
 		unsigned int mLayers{ 1 };
 		//添加静态成员变量

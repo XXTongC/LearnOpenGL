@@ -2,6 +2,16 @@
 
 using namespace GLframework;
 
+void Material::setName(const std::string& value)
+{
+	mName = value;
+}
+
+const std::string& Material::getName() const
+{
+	return mName;
+}
+
 unsigned Material::getCullFace() const
 {
 	return mCullFace;

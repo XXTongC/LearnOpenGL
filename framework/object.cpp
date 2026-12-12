@@ -160,6 +160,22 @@ bool Object::getCastShadow() const
 	return mCastShadow;
 }
 
+void Object::setSerialId(std::uint64_t value)
+{
+	mSerialId = value;
+}
+
+std::uint64_t Object::getSerialId() const
+{
+	return mSerialId;
+}
+
+std::uint64_t Object::allocateSerialId()
+{
+	static std::uint64_t counter = 0;
+	return ++counter;
+}
+
 void Object::setName(const std::string& name)
 {
 	mName = name;

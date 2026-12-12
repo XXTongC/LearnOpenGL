@@ -11547,3 +11547,12 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - 新增 `tools/verify_scene.ps1`：跑 `--verify-scene-geometry-source` 与 `--verify-scene-path-layer`，逐条断言 `passed=yes`，任一缺失退出码 1（渲染 34 模式仍由 `verify_pbr.ps1` 负责）。
 - 文档对齐：`01/02/03/04` 的“6 条基线”改 8 条（7 严格 + belt 容差）、“材质 20 类”改 21 类、`02 §6.4` 升为 v2 唯一场景格式、示例路径改 `game:/`、`§3.2/§6.3` 标明各自边界；补 ADR-014（Scene-only v1）、ADR-015（双注册表）、ADR-016（唯一格式 v2）、ADR-017（三层验收与确定性边界）；`05` 登记 ISS-S20/S21。
 - 验证：`tools/verify_scene.ps1 -SkipBuild` → `Scene verification: passed`；`tools/verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式）。
+
+
+### 2026-12-12 P1-0 元数据（保存系统）
+
+- `GLframework::Object`：新增 `setSerialId/getSerialId/allocateSerialId`（稳定 id，0=未分配，由后续存档 bridge 赋值），成员 `mSerialId`。
+- `GLframework::Material`：新增 `setName/getName`，成员 `mName`。
+- `GLframework::Texture`：新增 `setSourcePath/getSourcePath`，`Texture(path,...)` 构造时自动记录来源路径（`texture.h` 为 GBK 编码，按字节插入未破坏原注释）。
+- `GLframework::Geometry`：新增 `setSourceRecipe/getSourceRecipe`；七个工厂（box/sphere/irregularSphere/torus/ring/plane/screenPlane）在创建后写入规范配方串（如 `sphere(1.2;64x32)`），`GeometrySource::rebuild()` 重建后回写 `describe()`，并在 `--verify-scene-geometry-source` 中新增 `recipesMatched` 断言（`kinds=7 … recipesMatched=7, passed=yes`）。
+- 验证：`tools/verify_scene.ps1 -SkipBuild` → `Scene verification: passed`；`tools/verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式）。

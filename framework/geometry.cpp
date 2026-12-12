@@ -1,5 +1,7 @@
 #include "geometry.h"
 
+#include <sstream>
+
 using namespace GLframework;
 
 namespace
@@ -133,6 +135,16 @@ namespace
 std::shared_ptr<Shader> Geometry::getShader()
 {
     return mShader;
+}
+
+void Geometry::setSourceRecipe(const std::string& value)
+{
+	mSourceRecipe = value;
+}
+
+const std::string& Geometry::getSourceRecipe() const
+{
+	return mSourceRecipe;
 }
 
 void Geometry::initializeBounds(const std::vector<float>& positions)
@@ -272,6 +284,16 @@ void Geometry::setShader(std::shared_ptr<GLframework::Shader>shader)
     mShader = shader;
 }
 
+namespace
+{
+	std::string recipeNumber(float value)
+	{
+		std::ostringstream stream;
+		stream << value;
+		return stream.str();
+	}
+}
+
 std::shared_ptr<Geometry> Geometry::createTorus(
 	std::shared_ptr<GLframework::Shader> shader,
 	float ringRadius,
@@ -326,7 +348,9 @@ std::shared_ptr<Geometry> Geometry::createTorus(
 		}
 	}
 
-	return std::make_shared<Geometry>(shader, positions, normals, uvs, indices);
+	auto geometry = std::make_shared<Geometry>(shader, positions, normals, uvs, indices);
+	geometry->setSourceRecipe("torus(" + recipeNumber(ringRadius) + "," + recipeNumber(tubeRadius) + ";" + std::to_string(ringSegments) + "x" + std::to_string(tubeSegments) + ")");
+	return geometry;
 }
 
 std::shared_ptr<Geometry> Geometry::createRing(
@@ -374,13 +398,16 @@ std::shared_ptr<Geometry> Geometry::createRing(
 		indices.insert(indices.end(), { inner1, outer1, outer0 });
 	}
 
-	return std::make_shared<Geometry>(shader, positions, normals, uvs, indices);
+	auto geometry = std::make_shared<Geometry>(shader, positions, normals, uvs, indices);
+	geometry->setSourceRecipe("ring(" + recipeNumber(inner) + "," + recipeNumber(outer) + ";seg=" + std::to_string(segments) + ")");
+	return geometry;
 }
 
 //need checck
 std::shared_ptr<Geometry> Geometry::createPlane(std::shared_ptr<GLframework::Shader> shader,float width, float height)
 {
 	auto geometry = std::make_shared<GLframework::Geometry>(shader);
+	geometry->setSourceRecipe("plane(" + recipeNumber(width) + "," + recipeNumber(height) + ")");
     std::vector<float> tangents;
 	geometry->mIndicesCount = 6;
 
@@ -524,6 +551,7 @@ std::shared_ptr<Geometry> Geometry::createPlane(std::shared_ptr<GLframework::Sha
 std::shared_ptr<Geometry> Geometry::createBox(std::shared_ptr<GLframework::Shader> shader,float length, float width, float height)
 {
     auto geometry = std::make_shared<GLframework::Geometry>(shader);
+	geometry->setSourceRecipe("box(" + recipeNumber(length) + "," + recipeNumber(width) + "," + recipeNumber(height) + ")");
     geometry->mIndicesCount = 36;
     std::vector<float> tangents;
 	float position[]
@@ -815,6 +843,7 @@ std::shared_ptr<Geometry> Geometry::createIrregularSphere(
 	const int lat = std::max(latitude, 3);
 	const int lon = std::max(longitude, 4);
 	auto geometry = std::make_shared<GLframework::Geometry>(shader);
+	geometry->setSourceRecipe("irregularSphere(" + recipeNumber(radius) + ";" + std::to_string(lat) + "x" + std::to_string(lon) + ";seed=" + std::to_string(seed) + ";lump=" + recipeNumber(lumpiness) + ")");
 
 	std::vector<float> vertices;
 	std::vector<float> uvs;
@@ -912,6 +941,7 @@ std::shared_ptr<Geometry> Geometry::createIrregularSphere(
 std::shared_ptr<Geometry> Geometry::createSphere(std::shared_ptr< GLframework::Shader> shader,float radius, int mLatitude, int mLong)
 {
 	auto geometry = std::make_shared<GLframework::Geometry>(shader);
+	geometry->setSourceRecipe("sphere(" + recipeNumber(radius) + ";" + std::to_string(mLatitude) + "x" + std::to_string(mLong) + ")");
     std::vector<float>vertices;
     std::vector<float>uvs;
     std::vector<float>colors;
@@ -1110,6 +1140,7 @@ Geometry::Geometry(
 std::shared_ptr<Geometry> Geometry::createScreenPlane(std::shared_ptr<GLframework::Shader> shader)
 {
     std::shared_ptr<Geometry> geometry = std::make_shared<Geometry>(shader);
+	geometry->setSourceRecipe("screenPlane()");
     geometry->mIndicesCount = 6;
 
     // ����positions uv

@@ -62,6 +62,12 @@ namespace GLframework
 		bool getCastShadow() const;
 		std::string getName() const;
 
+		// Stable identity used by the scene archive. 0 means "not assigned yet";
+		// the editor/scene builder assigns ids once and the archive persists them.
+		void setSerialId(std::uint64_t value);
+		std::uint64_t getSerialId() const;
+		static std::uint64_t allocateSerialId();
+
 		glm::mat4 getModelMatrix() const;
 		const glm::mat3& getNormalMatrix() const;
 		glm::vec3 getDirection() const;
@@ -78,6 +84,7 @@ namespace GLframework
 		float mAngleZ{ 0.0f };
 		glm::vec3 mScale{ 1.0f };
 		std::string mName{};
+		std::uint64_t mSerialId{ 0 };
 		bool mCastShadow{ true };
 		std::vector<std::shared_ptr<Object>>	mChildren;
 		std::shared_ptr<Object>					mParent = nullptr;

@@ -10,6 +10,8 @@ namespace GLframework
 		Material(){}
 		virtual ~Material(){}
 		MaterialType getMaterialType() const;
+		void setName(const std::string& value);
+		const std::string& getName() const;
 		void setMaterialType(MaterialType type);
 		void setDepthTest(bool value);
 		void setDepthWrite(bool value);
@@ -76,6 +78,7 @@ namespace GLframework
 
 	private:
 		MaterialType	mType{ MaterialType::PhongMaterial };
+		std::string		mName{};
 		//	DEPTH TEST relative
 		bool			mDepthTest{ true };
 		GLenum			mDepthFunc{ GL_LEQUAL };

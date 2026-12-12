@@ -132,14 +132,17 @@ namespace GLengine
 				return nullptr;
 			}
 
+			std::shared_ptr<GLframework::Geometry> geometry;
 			switch (kind)
 			{
 			case GeometryKind::Box:
-				return GLframework::Geometry::createBox(shader, a, b, c);
+				geometry = GLframework::Geometry::createBox(shader, a, b, c);
+				break;
 			case GeometryKind::Sphere:
-				return GLframework::Geometry::createSphere(shader, a, intA, intB);
+				geometry = GLframework::Geometry::createSphere(shader, a, intA, intB);
+				break;
 			case GeometryKind::IrregularSphere:
-				return GLframework::Geometry::createIrregularSphere(
+				geometry = GLframework::Geometry::createIrregularSphere(
 					shader,
 					a,
 					intA,
@@ -147,20 +150,33 @@ namespace GLengine
 					seed,
 					lumpiness
 				);
+				break;
 			case GeometryKind::Torus:
-				return GLframework::Geometry::createTorus(shader, a, b, intA, intB);
+				geometry = GLframework::Geometry::createTorus(shader, a, b, intA, intB);
+				break;
 			case GeometryKind::Ring:
-				return GLframework::Geometry::createRing(shader, a, b, intA);
+				geometry = GLframework::Geometry::createRing(shader, a, b, intA);
+				break;
 			case GeometryKind::Plane:
-				return GLframework::Geometry::createPlane(shader, a, b);
+				geometry = GLframework::Geometry::createPlane(shader, a, b);
+				break;
 			case GeometryKind::ScreenPlane:
-				return GLframework::Geometry::createScreenPlane(shader);
+				geometry = GLframework::Geometry::createScreenPlane(shader);
+				break;
 			case GeometryKind::Loaded:
 			default:
 				// Loaded meshes are re-created by the asset resolver (assimp), not
 				// by a procedural factory; the archive keeps the asset path only.
 				return nullptr;
 			}
+
+			// Back-reference so a rebuilt geometry can describe its own source
+			// without a lookup table (the scene archive writes it verbatim).
+			if (geometry)
+			{
+				geometry->setSourceRecipe(describe());
+			}
+			return geometry;
 		}
 
 		std::string GeometrySource::describe() const

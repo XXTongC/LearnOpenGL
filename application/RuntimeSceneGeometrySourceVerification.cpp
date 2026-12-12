@@ -225,6 +225,7 @@ namespace GL_RUNTIME
 		int indicesMatched = 0;
 		int boundsMatched = 0;
 		int kindNamesMatched = 0;
+		int recipesMatched = 0;
 		std::string firstFailure;
 
 		for (const Case& item : cases)
@@ -259,6 +260,16 @@ namespace GL_RUNTIME
 				firstFailure = std::string("bounds-mismatch:") + item.name;
 			}
 
+			if (rebuiltGeometry
+				&& rebuiltGeometry->getSourceRecipe() == item.source.describe())
+			{
+				++recipesMatched;
+			}
+			else if (firstFailure.empty())
+			{
+				firstFailure = std::string("recipe-mismatch:") + item.name;
+			}
+
 			const auto parsed = GLengine::Serialization::GeometrySource::kindFromName(
 				item.source.kindName());
 			if (parsed == item.source.kind)
@@ -275,13 +286,15 @@ namespace GL_RUNTIME
 		const bool passed = rebuilt == total
 			&& indicesMatched == total
 			&& boundsMatched == total
-			&& kindNamesMatched == total;
+			&& kindNamesMatched == total
+			&& recipesMatched == total;
 
 		std::string report = "Scene geometry source stats: kinds=" + std::to_string(total)
 			+ ", rebuilt=" + std::to_string(rebuilt)
 			+ ", indicesMatched=" + std::to_string(indicesMatched)
 			+ ", boundsMatched=" + std::to_string(boundsMatched)
 			+ ", kindNamesMatched=" + std::to_string(kindNamesMatched)
+			+ ", recipesMatched=" + std::to_string(recipesMatched)
 			+ ", passed=" + (passed ? "yes" : "no");
 		if (!firstFailure.empty())
 		{

@@ -8549,3 +8549,6 @@
 第 594 轮（2026-12-12）：保存系统 P0.5 —— ProjectPaths（根发现/虚拟路径/原子写/备份轮转）+ ContentHash（sha1-16）+ `--verify-scene-path-layer`；34 模式通过。
 
 第 595 轮（2026-12-12）：保存系统 P0 收尾 —— 归档 4 缺陷修复 + 5 个负例 + `verify_scene.ps1`；文档对齐 8 基线/21 材质/v2 格式，补 ADR-014…017；34 模式与存档验证均通过。
+
+
+第 596 轮（2026-12-12）：保存系统 P1-0 元数据 —— Object serialId、Material name、Texture sourcePath、Geometry sourceRecipe（7 工厂自动写入 + rebuild 回链 + recipesMatched 断言）；存档验证与 34 模式通过。

@@ -19,6 +19,7 @@ namespace GLframework
 		GLuint mEbo{ 0 };
 		GLsizei mIndicesCount{ 0 };
 		std::shared_ptr<GLframework::Shader> mShader = nullptr;
+		std::string mSourceRecipe{};
 
 		void ensureBounds() const;
 		void initializeBounds(const std::vector<float>& positions);
@@ -111,6 +112,12 @@ namespace GLframework
 		std::shared_ptr<Shader> getShader();
 		GLuint getVao() const { return mVao; }
 		GLuint getIndicesCount() const { return mIndicesCount; }
+
+		// Canonical description of the factory call that produced this geometry
+		// (empty when it was created outside a known factory). The scene archive
+		// uses it to write the geometry section without a global side table.
+		void setSourceRecipe(const std::string& value);
+		const std::string& getSourceRecipe() const;
 
 		// Local-space (model-space) bounds of the position buffer. Computed lazily
 		// once from the VBO and cached, so culling can use a stable AABB without
