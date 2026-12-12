@@ -11582,3 +11582,9 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - `SceneAssetMaterial` 增 `PropertyBag parameters`，以 `param.<key>=<value>` 落盘，值类型沿用 settings 的推断规则（bool/int/float/vec3/string）。
 - 序列化层保持“类型无关”：21 种材质的字段映射在 P1-5 实例化材质时做，避免双重维护。
 - `--verify-scene-asset-roundtrip` 增 PBR 的 albedo/metallic/roughness/useIbl，`passed=yes`。
+
+### 2026-12-12 P1-3 场景设置段（保存系统）
+
+- `SceneSettings` typed 视图（ambientColor/ambientIntensity/environment/postExposure/postToneMapping/background）+ `writeTo/readFrom`，序列化仍走 `PropertyBag` 以保留未知键。
+- `--verify-scene-asset-roundtrip` 增 `settingsEqual`、`floatsExact` 检查，`passed=yes`。
+- 修 `SceneAsset` range 由 `unordered_set` 迭代导致的浮点书写顺序不稳定问题，6 条 solar 基线重采。

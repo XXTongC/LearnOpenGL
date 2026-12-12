@@ -57,6 +57,24 @@ namespace GLengine
 			bool operator!=(const SceneAssetMaterial& other) const { return !(*this == other); }
 		};
 
+		// Typed view of [scene.settings] (save-system design 6.8). The document
+		// keeps a PropertyBag so unknown keys survive; this struct is the typed
+		// contract the renderer reads.
+		struct SceneSettings
+		{
+			Vector3 ambientColor{ 0.32f, 0.32f, 0.36f };
+			float ambientIntensity{ 1.0f };
+			std::string environment{ "default" };
+			float postExposure{ 1.0f };
+			int postToneMapping{ 0 };
+			std::string background{ "starfield" };
+
+			void writeTo(PropertyBag& bag) const;
+			static SceneSettings readFrom(const PropertyBag& bag);
+			bool operator==(const SceneSettings& other) const;
+			bool operator!=(const SceneSettings& other) const { return !(*this == other); }
+		};
+
 		// SceneAsset v2 (save-system design 6.4): one text format for authored and
 		// saved scenes. Sections this build does not model yet (camera, generator,
 		// material, geometry, ...) are preserved verbatim so a build never drops

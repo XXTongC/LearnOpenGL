@@ -187,10 +187,16 @@ namespace
 		asset.name = "Round Trip";
 		asset.generator = "verification";
 		asset.generatorVersion = "1";
-		asset.settings.setBool("realScale", false);
+		GLengine::Serialization::SceneSettings settings;
+		settings.ambientColor = GLengine::Vector3(0.32f, 0.32f, 0.36f);
+		settings.ambientIntensity = 1.0f;
+		settings.environment = "default";
+		settings.postExposure = 1.0f;
+		settings.postToneMapping = 1;
+		settings.background = "starfield";
+		settings.writeTo(asset.settings);
 		asset.settings.setFloat("timeScale", 1.0f);
-		asset.settings.setVec3("ambientColor", GLengine::Vector3(0.32f, 0.32f, 0.36f));
-		asset.settings.setString("background", "starfield");
+		asset.settings.setBool("realScale", false);
 
 		SceneAssetObject root;
 		root.id = 1001;
@@ -260,7 +266,10 @@ namespace
 			fileEqual = readOk && reloaded == asset;
 		}
 
-		const bool passed = parseOk && textEqual && fileEqual && unknownPreserved;
+		const GLengine::Serialization::SceneSettings parsedSettings =
+			parseOk ? GLengine::Serialization::SceneSettings::readFrom(parsed.settings) : GLengine::Serialization::SceneSettings{};
+		const bool settingsEqual = parseOk && parsedSettings == settings;
+		const bool passed = parseOk && textEqual && fileEqual && unknownPreserved && settingsEqual;
 		std::string report = "Scene asset round trip stats: objects="
 			+ std::to_string(asset.objects.size())
 			+ ", geometries=" + std::to_string(asset.geometries.size())
@@ -270,6 +279,7 @@ namespace
 			+ ", textEqual=" + (textEqual ? "yes" : "no")
 			+ ", fileEqual=" + (fileEqual ? "yes" : "no")
 			+ ", unknownPreserved=" + (unknownPreserved ? "yes" : "no")
+			+ ", settingsEqual=" + (settingsEqual ? "yes" : "no")
 			+ ", path=" + path
 			+ ", passed=" + (passed ? "yes" : "no");
 		if (!passed && !error.empty())

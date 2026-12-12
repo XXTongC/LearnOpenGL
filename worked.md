@@ -8558,3 +8558,5 @@
 第 598 轮（2026-12-12）：保存系统 P1-2a —— `[scene.geometry.N]` 全类型段、`[scene.material.N]` 身份段、对象 `geo:`/`mat:` 引用；round-trip 验证扩到 2 几何 + 2 材质，passed。
 
 第 599 轮（2026-12-12）：保存系统 P1-2b —— 材质 `param.*` 参数箱（类型无关 PropertyBag）+ round-trip 覆盖 PBR 四项参数。
+
+第 600 轮（2026-12-12）：保存系统 P1-3 —— 场景设置 typed 段 + round-trip settingsEqual/floatsExact；修 range 顺序导致的浮点书写不稳定。

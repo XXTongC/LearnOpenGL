@@ -457,6 +457,61 @@ namespace GLengine
 {
 	namespace Serialization
 	{
+		bool SceneSettings::operator==(const SceneSettings& other) const
+		{
+			return sameVector(ambientColor, other.ambientColor)
+				&& ambientIntensity == other.ambientIntensity
+				&& environment == other.environment
+				&& postExposure == other.postExposure
+				&& postToneMapping == other.postToneMapping
+				&& background == other.background;
+		}
+
+		void SceneSettings::writeTo(PropertyBag& bag) const
+		{
+			bag.setVec3("ambientColor", ambientColor);
+			bag.setFloat("ambientIntensity", ambientIntensity);
+			bag.setString("environment", environment);
+			bag.setFloat("postExposure", postExposure);
+			bag.setInt("postToneMapping", postToneMapping);
+			bag.setString("background", background);
+		}
+
+		SceneSettings SceneSettings::readFrom(const PropertyBag& bag)
+		{
+			SceneSettings settings;
+			if (const PropertyValue* value = bag.find("ambientColor"))
+			{
+				if (value->kind == PropertyKind::Vec3)
+				{
+					settings.ambientColor = value->v;
+				}
+			}
+			if (const PropertyValue* value = bag.find("ambientIntensity"))
+			{
+				if (value->kind == PropertyKind::Float) { settings.ambientIntensity = value->f; }
+				else if (value->kind == PropertyKind::Int) { settings.ambientIntensity = static_cast<float>(value->i); }
+			}
+			if (const PropertyValue* value = bag.find("environment"))
+			{
+				if (value->kind == PropertyKind::String) { settings.environment = value->s; }
+			}
+			if (const PropertyValue* value = bag.find("postExposure"))
+			{
+				if (value->kind == PropertyKind::Float) { settings.postExposure = value->f; }
+				else if (value->kind == PropertyKind::Int) { settings.postExposure = static_cast<float>(value->i); }
+			}
+			if (const PropertyValue* value = bag.find("postToneMapping"))
+			{
+				if (value->kind == PropertyKind::Int) { settings.postToneMapping = value->i; }
+			}
+			if (const PropertyValue* value = bag.find("background"))
+			{
+				if (value->kind == PropertyKind::String) { settings.background = value->s; }
+			}
+			return settings;
+		}
+
 		bool SceneAssetGeometry::operator==(const SceneAssetGeometry& other) const
 		{
 			return id == other.id
