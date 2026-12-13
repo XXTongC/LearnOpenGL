@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -44,6 +45,17 @@ namespace GL_EDITOR
 		std::string field{};
 		glm::vec3 beforeValue{};
 		glm::vec3 afterValue{};
+		// F1: identity bookkeeping. stateRevision is the editable-state identity
+		// that undo/redo restore verbatim (never reminted); operationSerial is a
+		// monotonic "when did this command happen" counter that never takes part
+		// in the dirty identity comparison.
+		std::uint64_t stateRevisionBefore{ 0 };
+		std::uint64_t stateRevisionAfter{ 0 };
+		std::uint64_t operationSerial{ 0 };
+		// F1: minimal real writeback so undo/redo restore the edited value
+		// instead of only moving stacks. Empty for records that never bound a
+		// live target (probe/verification records).
+		std::function<void(const glm::vec3&)> writeback{};
 	};
 
 	class EditTransactionLog
@@ -57,7 +69,8 @@ namespace GL_EDITOR
 			GLengine::SceneComponent* sceneComponent,
 			std::string field,
 			glm::vec3 beforeValue,
-			glm::vec3 afterValue
+			glm::vec3 afterValue,
+			std::function<void(const glm::vec3&)> writeback = {}
 		)
 		{
 			EditTransactionRecord record{};
@@ -71,6 +84,11 @@ namespace GL_EDITOR
 			record.field = std::move(field);
 			record.beforeValue = beforeValue;
 			record.afterValue = afterValue;
+			record.stateRevisionBefore = mStateRevision;
+			record.stateRevisionAfter = mStateRevision + 1;
+			mStateRevision = record.stateRevisionAfter;
+			record.operationSerial = mOperationSerial++;
+			record.writeback = std::move(writeback);
 			mRedoRecords.clear();
 			mRecords.push_back(std::move(record));
 			mDirty = true;
@@ -92,6 +110,10 @@ namespace GL_EDITOR
 			record.targetObjectId = targetObjectId;
 			record.targetAddress = targetAddress;
 			record.field = std::move(field);
+			record.stateRevisionBefore = mStateRevision;
+			record.stateRevisionAfter = mStateRevision + 1;
+			mStateRevision = record.stateRevisionAfter;
+			record.operationSerial = mOperationSerial++;
 			mRedoRecords.clear();
 			mRecords.push_back(std::move(record));
 			mDirty = true;
@@ -115,6 +137,9 @@ namespace GL_EDITOR
 				return false;
 			}
 			record.afterValue = afterValue;
+			record.stateRevisionAfter = mStateRevision + 1;
+			mStateRevision = record.stateRevisionAfter;
+			record.operationSerial = mOperationSerial++;
 			mDirty = true;
 			return true;
 		}
@@ -163,6 +188,20 @@ namespace GL_EDITOR
 			record = mRecords.back();
 			mRecords.pop_back();
 			mRedoRecords.push_back(record);
+			// F1: undo restores the historical state identity; it must never
+			// mint a new revision (that would make "undo back to the save point"
+			// dirty again).
+			mStateRevision = record.stateRevisionBefore;
+			if (record.writeback)
+			{
+				try
+				{
+					record.writeback(record.beforeValue);
+				}
+				catch (...)
+				{
+				}
+			}
 			mDirty = !mRecords.empty();
 			return record;
 		}
@@ -178,6 +217,17 @@ namespace GL_EDITOR
 			record = mRedoRecords.back();
 			mRedoRecords.pop_back();
 			mRecords.push_back(record);
+			mStateRevision = record.stateRevisionAfter;
+			if (record.writeback)
+			{
+				try
+				{
+					record.writeback(record.afterValue);
+				}
+				catch (...)
+				{
+				}
+			}
 			mDirty = true;
 			return record;
 		}
@@ -187,14 +237,21 @@ namespace GL_EDITOR
 			return undoLatest();
 		}
 
+		// F1: a direct mutation that cannot go through a command still has to
+		// change the dirty identity, so it mints a fresh state revision.
 		void markDirty()
 		{
 			mDirty = true;
+			mStateRevision += 1;
 		}
 
+		// F1: saving only captures the current state identity as the clean
+		// baseline; the undo/redo history (and therefore the user's ability to
+		// undo across a save) is deliberately kept.
 		void markSaved()
 		{
 			mDirty = false;
+			mSavedStateRevision = mStateRevision;
 		}
 
 		void clear()
@@ -202,17 +259,40 @@ namespace GL_EDITOR
 			mRecords.clear();
 			mRedoRecords.clear();
 			mDirty = false;
+			mStateRevision = 1;
+			mSavedStateRevision = 1;
 		}
 
+		// F1: dirty is an identity comparison, not a stack-depth comparison, so
+		// it survives command merges and never depends on how the stack is
+		// shaped. operationSerial is not consulted here on purpose.
 		bool isDirty() const
 		{
-			return mDirty;
+			return mStateRevision != mSavedStateRevision;
+		}
+
+		std::uint64_t getStateRevision() const
+		{
+			return mStateRevision;
+		}
+
+		std::uint64_t getSavedStateRevision() const
+		{
+			return mSavedStateRevision;
+		}
+
+		std::uint64_t getOperationSerial() const
+		{
+			return mOperationSerial;
 		}
 
 	private:
 		std::vector<EditTransactionRecord> mRecords{};
 		std::vector<EditTransactionRecord> mRedoRecords{};
 		std::uint64_t mNextSequence{ 1 };
+		std::uint64_t mStateRevision{ 1 };
+		std::uint64_t mSavedStateRevision{ 1 };
+		std::uint64_t mOperationSerial{ 1 };
 		bool mDirty{ false };
 	};
 

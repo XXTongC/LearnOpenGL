@@ -87,9 +87,12 @@ namespace GL_EDITOR
 
 	bool EditorDocument::isDirty() const
 	{
+		// F1: dirty is the transaction log's state-identity comparison. The
+		// saved stack depth is still tracked for the existing probes, but it is
+		// no longer the source of truth.
 		if (mTransactions != nullptr)
 		{
-			return mTransactions->getDepth() != mSavedDepth;
+			return mTransactions->isDirty();
 		}
 
 		return mSceneDocument.isDirty();

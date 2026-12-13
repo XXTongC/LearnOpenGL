@@ -1,0 +1,252 @@
+#include "EditCommand.h"
+
+#include <utility>
+
+namespace GL_EDITOR
+{
+	SetVec3Command::SetVec3Command(
+		std::string label,
+		Resolver resolver,
+		Writer writer,
+		glm::vec3 beforeValue,
+		glm::vec3 afterValue)
+		: mLabel(std::move(label))
+		, mResolver(std::move(resolver))
+		, mWriter(std::move(writer))
+		, mBeforeValue(beforeValue)
+		, mAfterValue(afterValue)
+	{
+	}
+
+	bool SetVec3Command::write(const glm::vec3& value) const
+	{
+		if (!mWriter)
+		{
+			return false;
+		}
+		try
+		{
+			mWriter(value);
+			return true;
+		}
+		catch (...)
+		{
+			return false;
+		}
+	}
+
+	CommandApplyResult SetVec3Command::apply()
+	{
+		CommandApplyResult result{};
+		// Resolve at apply time: a command must not write through a handle that
+		// died between begin and commit.
+		if (mResolver && mResolver() == nullptr)
+		{
+			result.reason = "target-unavailable";
+			return result;
+		}
+		if (!write(mAfterValue))
+		{
+			result.reason = "write-failed";
+			return result;
+		}
+		result.ok = true;
+		return result;
+	}
+
+	void SetVec3Command::undo()
+	{
+		if (!mResolver || mResolver() != nullptr)
+		{
+			write(mBeforeValue);
+		}
+	}
+
+	std::size_t SetVec3Command::byteSize() const
+	{
+		return sizeof(*this) + mLabel.size();
+	}
+
+	void CompositeCommand::add(std::unique_ptr<EditCommand> command)
+	{
+		if (command)
+		{
+			mCommands.push_back(std::move(command));
+		}
+	}
+
+	CommandApplyResult CompositeCommand::apply()
+	{
+		CommandApplyResult result{};
+		for (std::size_t index = 0; index < mCommands.size(); ++index)
+		{
+			if (!mCommands[index])
+			{
+				continue;
+			}
+			const CommandApplyResult child = mCommands[index]->apply();
+			if (!child.ok)
+			{
+				result.ok = false;
+				result.failedIndex = index;
+				result.reason = child.reason;
+				// Reverse rollback of everything that did go through. The
+				// composite is "not rolled back" only when nothing was applied.
+				for (std::size_t undoIndex = index; undoIndex > 0; --undoIndex)
+				{
+					mCommands[undoIndex - 1]->undo();
+				}
+				result.rolledBack = index > 0;
+				return result;
+			}
+		}
+		result.ok = true;
+		return result;
+	}
+
+	void CompositeCommand::undo()
+	{
+		for (std::size_t index = mCommands.size(); index > 0; --index)
+		{
+			if (mCommands[index - 1])
+			{
+				mCommands[index - 1]->undo();
+			}
+		}
+	}
+
+	std::size_t CompositeCommand::byteSize() const
+	{
+		std::size_t bytes = sizeof(*this);
+		for (const std::unique_ptr<EditCommand>& command : mCommands)
+		{
+			if (command)
+			{
+				bytes += command->byteSize();
+			}
+		}
+		return bytes;
+	}
+
+	CommandApplyResult EditCommandStack::push(std::unique_ptr<EditCommand> command)
+	{
+		if (!command)
+		{
+			CommandApplyResult rejected{};
+			rejected.reason = "null-command";
+			return rejected;
+		}
+		// While a reload/structural transaction owns the scene, new commands are
+		// refused instead of interleaving with the transaction.
+		if (isTransacting())
+		{
+			++mBlockedWhileTransacting;
+			CommandApplyResult rejected{};
+			rejected.reason = "transacting";
+			return rejected;
+		}
+
+		const CommandApplyResult result = command->apply();
+		if (!result.ok)
+		{
+			return result;
+		}
+
+		StackEntry entry{};
+		entry.beforeRevision = mStateRevision;
+		entry.command = std::move(command);
+		mStateRevision += 1;
+		entry.afterRevision = mStateRevision;
+		mOperationSerial += 1;
+		mRedoCommands.clear();
+		mCommands.push_back(std::move(entry));
+		trim();
+		return result;
+	}
+
+	bool EditCommandStack::undo()
+	{
+		if (mCommands.empty())
+		{
+			return false;
+		}
+		StackEntry entry = std::move(mCommands.back());
+		mCommands.pop_back();
+		if (entry.command)
+		{
+			entry.command->undo();
+		}
+		// Restore the historical identity verbatim; minting a new revision here
+		// would make "undo back to the save point" dirty again.
+		mStateRevision = entry.beforeRevision;
+		mOperationSerial += 1;
+		mRedoCommands.push_back(std::move(entry));
+		return true;
+	}
+
+	bool EditCommandStack::redo()
+	{
+		if (mRedoCommands.empty())
+		{
+			return false;
+		}
+		StackEntry entry = std::move(mRedoCommands.back());
+		mRedoCommands.pop_back();
+		const CommandApplyResult result = entry.command ? entry.command->apply() : CommandApplyResult{};
+		if (!result.ok)
+		{
+			mRedoCommands.push_back(std::move(entry));
+			return false;
+		}
+		if (mStateRevision < entry.beforeRevision)
+		{
+			mStateRevision = entry.beforeRevision;
+		}
+		mStateRevision = entry.afterRevision;
+		mOperationSerial += 1;
+		mCommands.push_back(std::move(entry));
+		trim();
+		return true;
+	}
+
+	void EditCommandStack::clear()
+	{
+		mCommands.clear();
+		mRedoCommands.clear();
+		mStateRevision = 1;
+		mSavedStateRevision = 1;
+		mTrimmedCount = 0;
+	}
+
+	std::size_t EditCommandStack::recordBytes(const std::vector<StackEntry>& entries) const
+	{
+		std::size_t bytes = 0;
+		for (const StackEntry& entry : entries)
+		{
+			if (entry.command)
+			{
+				bytes += entry.command->byteSize();
+			}
+		}
+		return bytes;
+	}
+
+	std::size_t EditCommandStack::byteBudget() const
+	{
+		return recordBytes(mCommands);
+	}
+
+	void EditCommandStack::trim()
+	{
+		// Retention policy (F1-8): drop the oldest commands once the stack is
+		// over either limit. Dropping history never makes the document clean:
+		// the state identity only moves forward, so a trimmed session stays
+		// dirty until it is saved again.
+		while (mCommands.size() > kMaxCommands
+			|| (mCommands.size() > 1 && byteBudget() > kMaxBytes))
+		{
+			mCommands.erase(mCommands.begin());
+			++mTrimmedCount;
+		}
+	}
+}

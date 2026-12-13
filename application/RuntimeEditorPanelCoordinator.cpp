@@ -1,5 +1,7 @@
 #include "RuntimeEditorPanelCoordinator.h"
 
+#include <functional>
+
 #include "AppRuntimeContext.h"
 #include "RuntimeEditorLifecycleState.h"
 #include "RuntimeEditorRenderResourceAdapter.h"
@@ -111,6 +113,24 @@ namespace GL_RUNTIME
 				&& depth > 0;
 			const std::uintptr_t cameraAddress =
 				reinterpret_cast<std::uintptr_t>(context.cameraLights.camera);
+			// F1: bind a real writeback so undo/redo restore the viewport camera
+			// (and the document camera) instead of only moving stack entries. The
+			// targets outlive the record: the log is cleared on new/open before
+			// the camera pointer or the asset storage can be replaced.
+			auto* writebackCamera = context.cameraLights.camera;
+			GLengine::Serialization::SceneAsset* writebackAsset = &asset;
+			std::function<void(const glm::vec3&)> cameraWriteback =
+				[writebackCamera, writebackAsset](const glm::vec3& value)
+				{
+					if (writebackCamera != nullptr)
+					{
+						writebackCamera->mPosition = value;
+					}
+					if (writebackAsset != nullptr && !writebackAsset->cameras.empty())
+					{
+						writebackAsset->cameras.front().position = GLengine::Vector3{ value.x, value.y, value.z };
+					}
+				};
 			const bool amended = canAmend
 				&& editorState.editTransactions().amendLatestVec3(
 					cameraAddress, "camera.position",
@@ -123,7 +143,8 @@ namespace GL_RUNTIME
 					cameraAddress,
 					nullptr, "camera.position",
 					glm::vec3(documentCamera.position.x, documentCamera.position.y, documentCamera.position.z),
-					glm::vec3(probe.position.x, probe.position.y, probe.position.z)
+					glm::vec3(probe.position.x, probe.position.y, probe.position.z),
+					cameraWriteback
 				);
 			}
 			sLastCameraEditFrame = sFrameCounter;

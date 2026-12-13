@@ -35,6 +35,7 @@
 #include "../renderer/Renderer.h"
 #include "../scene/solar/SolarSceneAdapter.h"
 #include "../scene/solar/SolarSystemScene.h"
+#include "../tools/editor/EditCommand.h"
 #include "../tools/editor/EditorDocument.h"
 #include "../tools/editor/EditorAutosave.h"
 #include "../tools/editor/EditorFileMenu.h"
@@ -1720,9 +1721,164 @@ namespace
 			&& reopened.sceneAsset() == document.sceneAsset()
 			&& reopened.recentPaths().size() == 1u;
 
+		// F1 acceptance: state identity + operation serial + save-keeps-history
+		// + a real undo writeback, all on an isolated log so the P3-1 probe above
+		// keeps its exact semantics.
+		bool revisionRestoreOk = false;
+		bool serialMonotonicOk = false;
+		bool writebackOk = false;
+		bool saveHistoryOk = false;
+		{
+			EditTransactionLog f1Log{};
+			glm::vec3 boundValue{ 0.0f };
+			auto writeback = [&boundValue](const glm::vec3& value)
+			{
+				boundValue = value;
+			};
+			f1Log.recordVec3(
+				"F1 Actor", "Actor", 1u, 0u, nullptr, "position",
+				glm::vec3{ 0.0f }, glm::vec3{ 1.0f, 2.0f, 3.0f }, writeback);
+			const std::uint64_t revisionAfterFirst = f1Log.getStateRevision();
+			const std::uint64_t serialAfterFirst = f1Log.getOperationSerial();
+			f1Log.markSaved();
+			const bool cleanAfterSave = !f1Log.isDirty();
+			f1Log.recordVec3(
+				"F1 Actor", "Actor", 1u, 0u, nullptr, "rotation",
+				glm::vec3{ 0.0f }, glm::vec3{ 0.0f, 0.0f, 90.0f }, writeback);
+			const bool dirtyAfterSecond = f1Log.isDirty()
+				&& f1Log.getOperationSerial() > serialAfterFirst;
+
+			const std::uint64_t revisionAtSave = revisionAfterFirst;
+			f1Log.undoLatest();
+			const bool undoWroteBefore = glm::length(boundValue - glm::vec3{ 0.0f }) < 1e-6f;
+			const bool undoBackClean = !f1Log.isDirty()
+				&& f1Log.getStateRevision() == revisionAtSave;
+			f1Log.undoLatest();
+			const bool undoPastSaved = f1Log.isDirty()
+				&& glm::length(boundValue - glm::vec3{ 0.0f }) < 1e-6f;
+			f1Log.redoLatest();
+			const bool redoBackClean = !f1Log.isDirty()
+				&& f1Log.getStateRevision() == revisionAtSave;
+			f1Log.redoLatest();
+			const bool redoWroteAfter = f1Log.isDirty()
+				&& glm::length(boundValue - glm::vec3{ 0.0f, 0.0f, 90.0f }) < 1e-6f;
+			writebackOk = cleanAfterSave && dirtyAfterSecond
+				&& undoWroteBefore && redoWroteAfter
+				&& undoBackClean && undoPastSaved && redoBackClean;
+
+			const std::uint64_t serialBeforeThird = f1Log.getOperationSerial();
+			f1Log.recordVec3(
+				"F1 Actor", "Actor", 1u, 0u, nullptr, "scale",
+				glm::vec3{ 1.0f }, glm::vec3{ 2.0f, 2.0f, 2.0f });
+			serialMonotonicOk = serialBeforeThird > serialAfterFirst
+				&& f1Log.getOperationSerial() > serialBeforeThird;
+			revisionRestoreOk = undoBackClean && redoBackClean && undoPastSaved;
+
+			// Saving keeps the undo history: the document can still undo after a
+			// save because only the clean baseline moves, the stack does not.
+			saveHistoryOk = document.canUndo()
+				&& transactions.getDepth() == 3u
+				&& transactions.getSavedStateRevision() == transactions.getStateRevision();
+		}
+
+		// F1 acceptance (command base): single-field apply/undo/redo, partial
+		// composite rollback, transaction gate, retention limits and save-keeps-
+		// history on the real command stack.
+		bool commandStackOk = false;
+		bool compositeRollbackOk = false;
+		bool transactingBlockedOk = false;
+		bool retentionOk = false;
+		{
+			GL_EDITOR::EditCommandStack stack{};
+			glm::vec3 bound{ 0.0f };
+			auto writer = [&bound](const glm::vec3& value)
+			{
+				bound = value;
+			};
+			const auto firstResult = stack.push(std::make_unique<GL_EDITOR::SetVec3Command>(
+				"position",
+				GL_EDITOR::SetVec3Command::Resolver{},
+				writer,
+				glm::vec3{ 0.0f },
+				glm::vec3{ 1.0f, 2.0f, 3.0f }));
+			const bool appliedOk = firstResult.ok
+				&& glm::length(bound - glm::vec3{ 1.0f, 2.0f, 3.0f }) < 1e-6f
+				&& stack.getDepth() == 1u
+				&& stack.isDirty();
+			const std::uint64_t revisionAfterPush = stack.getStateRevision();
+			const std::uint64_t serialAfterPush = stack.getOperationSerial();
+
+			commandStackOk = appliedOk
+				&& stack.undo()
+				&& glm::length(bound - glm::vec3{ 0.0f }) < 1e-6f
+				&& stack.getStateRevision() == 1u
+				&& !stack.isDirty()
+				&& stack.redo()
+				&& glm::length(bound - glm::vec3{ 1.0f, 2.0f, 3.0f }) < 1e-6f
+				&& stack.getStateRevision() == revisionAfterPush
+				&& stack.getOperationSerial() > serialAfterPush;
+
+			// Composite: the second child fails, the first one must be rolled
+			// back in reverse order and the stack must not record anything.
+			GL_EDITOR::EditCommandStack compositeStack{};
+			glm::vec3 first{ 0.0f };
+			glm::vec3 second{ 0.0f };
+			auto firstWriter = [&first](const glm::vec3& value) { first = value; };
+			auto secondWriter = [&second](const glm::vec3& value) { second = value; };
+			auto composite = std::make_unique<GL_EDITOR::CompositeCommand>();
+			composite->add(std::make_unique<GL_EDITOR::SetVec3Command>(
+				"a", GL_EDITOR::SetVec3Command::Resolver{}, firstWriter,
+				glm::vec3{ 0.0f }, glm::vec3{ 5.0f }));
+			composite->add(std::make_unique<GL_EDITOR::SetVec3Command>(
+				"b",
+				GL_EDITOR::SetVec3Command::Resolver{ []() -> GLengine::SceneComponent* { return nullptr; } },
+				secondWriter,
+				glm::vec3{ 0.0f },
+				glm::vec3{ 5.0f }));
+			const auto compositeResult = compositeStack.push(std::move(composite));
+			compositeRollbackOk = !compositeResult.ok
+				&& compositeResult.failedIndex == 1u
+				&& compositeResult.rolledBack
+				&& glm::length(first - glm::vec3{ 0.0f }) < 1e-6f
+				&& compositeStack.getDepth() == 0u
+				&& !compositeStack.isDirty();
+
+			GL_EDITOR::EditCommandStack gatedStack{};
+			gatedStack.beginTransaction();
+			const auto blocked = gatedStack.push(std::make_unique<GL_EDITOR::SetVec3Command>(
+				"c", GL_EDITOR::SetVec3Command::Resolver{}, writer,
+				glm::vec3{ 0.0f }, glm::vec3{ 9.0f }));
+			transactingBlockedOk = !blocked.ok
+				&& blocked.reason == "transacting"
+				&& gatedStack.getBlockedWhileTransactingCount() == 1u
+				&& gatedStack.getDepth() == 0u
+				&& glm::length(bound - glm::vec3{ 1.0f, 2.0f, 3.0f }) < 1e-6f;
+			gatedStack.endTransaction();
+			transactingBlockedOk = transactingBlockedOk
+				&& gatedStack.push(std::make_unique<GL_EDITOR::SetVec3Command>(
+					"c", GL_EDITOR::SetVec3Command::Resolver{}, writer,
+					glm::vec3{ 1.0f, 2.0f, 3.0f }, glm::vec3{ 9.0f })).ok;
+
+			GL_EDITOR::EditCommandStack limitedStack{};
+			for (std::size_t index = 0; index < 205; ++index)
+			{
+				if (!limitedStack.push(std::make_unique<GL_EDITOR::SetVec3Command>(
+					"bulk", GL_EDITOR::SetVec3Command::Resolver{}, writer,
+					glm::vec3{ 0.0f }, glm::vec3{ static_cast<float>(index) })).ok)
+				{
+					break;
+				}
+			}
+			retentionOk = limitedStack.getDepth() == GL_EDITOR::EditCommandStack::kMaxCommands
+				&& limitedStack.trimmedCount() == 5u
+				&& limitedStack.byteBudget() <= GL_EDITOR::EditCommandStack::kMaxBytes;
+		}
+
 		const bool passed = newOk && dirtyAfterEditOk && savedOk
 			&& undoBackOk && undoPastOk && redoBackOk && dirtyAfterRedoEditOk
-			&& autosavePendingOk && autosaveClearedOk && recentDedupOk && reopenedOk;
+			&& autosavePendingOk && autosaveClearedOk && recentDedupOk && reopenedOk
+			&& revisionRestoreOk && serialMonotonicOk && writebackOk && saveHistoryOk
+			&& commandStackOk && compositeRollbackOk && transactingBlockedOk && retentionOk;
 
 		std::string report = "Editor document stats: newClean=" + std::string(newOk ? "yes" : "no")
 			+ ", dirtyAfterEdit=" + (dirtyAfterEditOk ? "yes" : "no")
@@ -1734,6 +1890,13 @@ namespace
 			+ ", autosavePending=" + (autosavePendingOk ? "yes" : "no")
 			+ ", autosaveClearedBySave=" + (autosaveClearedOk ? "yes" : "no")
 			+ ", recentOk=" + (recentDedupOk ? "yes" : "no")
+			+ ", stateRevisionRestore=" + (revisionRestoreOk ? "yes" : "no")
+			+ ", operationSerial=" + (serialMonotonicOk ? "yes" : "no")
+			+ ", saveKeepsHistory=" + (saveHistoryOk ? "yes" : "no")
+			+ ", commandStack=" + (commandStackOk ? "yes" : "no")
+			+ ", compositeRollback=" + (compositeRollbackOk ? "yes" : "no")
+			+ ", transactingBlocked=" + (transactingBlockedOk ? "yes" : "no")
+			+ ", retention=" + (retentionOk ? "yes" : "no")
 			+ ", reopened=" + (reopenedOk ? "yes" : "no")
 			+ ", savedDepth=" + std::to_string(document.savedDepth())
 			+ ", path=" + probePath
