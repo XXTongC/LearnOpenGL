@@ -11,6 +11,7 @@ namespace GLengine
 	struct EngineContext;
 	struct EngineDesc;
 	struct EngineLifecycleSnapshot;
+	struct PreparedWorld;
 	class EngineSubsystem;
 	class World;
 
@@ -35,6 +36,15 @@ namespace GLengine
 
 		World& createWorld(std::string name = "Untitled World");
 		World* getActiveWorld() const;
+
+		// Explicit alias used by the editor reload transaction (design 02 §9.1):
+		// the tick source is always the adopted world, never a caller-held pointer.
+		World* activeWorld() const { return mActiveWorld.get(); }
+
+		// Commit zone of the two-zone reload (02 §9.1 B): adopts the prepared
+		// world and hands the previous world back to the caller for its endPlay.
+		// noexcept: the operation is a unique_ptr swap, it cannot fail.
+		void adoptPreparedWorld(PreparedWorld&& prepared) noexcept;
 
 		template <class T, class... Args>
 		T& addSubsystem(Args&&... args)

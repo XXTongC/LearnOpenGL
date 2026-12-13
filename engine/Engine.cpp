@@ -6,6 +6,7 @@
 #include "engine/EngineLifecycleSnapshot.h"
 #include "engine/EngineSubsystem.h"
 #include "engine/Level.h"
+#include "engine/PreparedWorld.h"
 #include "engine/World.h"
 
 using namespace GLengine;
@@ -186,4 +187,14 @@ World& Engine::createWorld(std::string name)
 World* Engine::getActiveWorld() const
 {
 	return mActiveWorld.get();
+}
+
+void Engine::adoptPreparedWorld(PreparedWorld&& prepared) noexcept
+{
+	// Commit zone (02 §9.1 B): only swaps. The caller owns the previous world
+	// after this returns and runs its endPlay in the post-commit zone (C), so a
+	// failed endPlay can be logged without rolling back the adopted document.
+	prepared.previousWorld = std::move(mActiveWorld);
+	mActiveWorld = std::move(prepared.world);
+	prepared.adopted = (mActiveWorld != nullptr);
 }

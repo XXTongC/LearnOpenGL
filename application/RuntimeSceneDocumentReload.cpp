@@ -10,6 +10,7 @@
 #include "../framework/scene.h"
 #include "../tools/sceneSetup/WorldSceneBuilder.h"
 #include "AppRuntimeContext.h"
+#include "RuntimeReloadTransaction.h"
 
 namespace
 {
@@ -180,49 +181,30 @@ GL_RUNTIME::SceneDocumentReloadStats GL_RUNTIME::reloadSceneFromDocument(
 		return stats;
 	}
 
-	GLframework::Renderer* renderer = context.renderResources.renderer().get();
-	if (renderer == nullptr)
+	// Two-zone reload: everything that can fail happens in the transaction's
+	// staging World/Scene/registry; the live document is replaced by a single
+	// non-failing commit (02 §9.1). A preparation failure leaves the previous
+	// scene fully intact and reports the error.
+	ReloadTransaction transaction(context);
+	if (!transaction.prepare(asset, replaceRenderScene))
 	{
-		stats.error = "renderer is not available";
+		stats.error = transaction.stats().error;
+		return stats;
+	}
+	if (!transaction.commit())
+	{
+		stats.error = transaction.stats().error;
 		return stats;
 	}
 
-	GLengine::Serialization::SceneAssetBuildContext buildContext{};
-	buildContext.renderer = renderer;
-	if (context.engineAttachments.assetSubsystem != nullptr)
-	{
-		buildContext.assets = &context.engineAttachments.assetSubsystem->getRegistry();
-	}
-
-	GLengine::Serialization::SceneAssetBuildStats buildStats{};
-	std::string error;
-	if (!GLengine::Serialization::SceneAssetWorldBuilder::build(
-		asset,
-		*world,
-		buildContext,
-		&buildStats,
-		&error))
-	{
-		stats.error = error.empty() ? std::string("scene document build failed") : error;
-		return stats;
-	}
-
-	stats.actors = buildStats.actorsCreated;
-	stats.worldMeshes = buildStats.meshesCreated;
-	stats.worldLights = buildStats.lightsCreated;
-	stats.worldCameras = buildStats.camerasCreated;
-
-	if (replaceRenderScene)
-	{
-		std::shared_ptr<GLframework::Scene> scene = std::make_shared<GLframework::Scene>();
-		scene->setName("World Scene (SceneDocumentReload)");
-		const GL_SCENE::WorldSceneBuildStats sceneStats =
-			GL_SCENE::WorldSceneBuilder::build(*world, scene);
-		context.renderResources.sceneOffScreen() = scene;
-		stats.sceneObjects = sceneStats.sceneObjects;
-		stats.sceneRoots = sceneStats.rootObjects;
-		stats.renderSceneRebuilt = true;
-	}
+	const ReloadTransactionStats& transactionStats = transaction.stats();
+	stats.actors = transactionStats.actors;
+	stats.worldMeshes = transactionStats.meshes;
+	stats.worldLights = transactionStats.lights;
+	stats.worldCameras = transactionStats.cameras;
+	stats.sceneObjects = transactionStats.sceneObjects;
+	stats.sceneRoots = transactionStats.sceneRoots;
+	stats.renderSceneRebuilt = transactionStats.renderSceneRebuilt;
 
 	stats.cameraApplied = applyDocumentCamera(asset, context);
 	stats.ok = true;

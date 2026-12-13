@@ -1,6 +1,7 @@
 #pragma once
 #include "core.h"
 #include <cstdint>
+#include <memory>
 #include <string>
 
 namespace GLframework
@@ -87,7 +88,10 @@ namespace GLframework
 		std::uint64_t mSerialId{ 0 };
 		bool mCastShadow{ true };
 		std::vector<std::shared_ptr<Object>>	mChildren;
-		std::shared_ptr<Object>					mParent = nullptr;
+		// F2-6 (ADR-E011): the parent link is a non-owning observer. Children are
+		// owned by mChildren (Scene roots own their trees), so a strong parent
+		// reference here would close an ownership cycle and leak every hierarchy.
+		std::weak_ptr<Object>					mParent{};
 		
 		ObjectType mType;
 

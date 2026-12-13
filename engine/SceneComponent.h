@@ -23,6 +23,9 @@ namespace GLengine
 
 	private:
 		Transform mRelativeTransform{};
+		// F2-6: component hierarchy is non-owning. Actor (via its component
+		// vector) owns every component; a parent only observes its children and
+		// a child only observes its parent, so the graph can never own itself.
 		SceneComponent* mParent{ nullptr };
 		std::vector<SceneComponent*> mChildren{};
 	};

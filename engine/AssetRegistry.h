@@ -50,6 +50,14 @@ namespace GLengine
 		int countByKind(AssetKind kind) const;
 		void clear();
 
+		// Staged registry (design 02 §9.2): the reload transaction builds every
+		// asset registration/reference into a copy, and only swaps the staging
+		// map into the live registry once the whole preparation succeeded. The
+		// commit is a noexcept unordered_map swap, so a failed preparation can
+		// never touch the descriptors the running scene still references.
+		AssetRegistry cloneForStaging() const;
+		void commitStaged(AssetRegistry&& staging) noexcept;
+
 	private:
 		std::unordered_map<std::string, AssetDescriptor> mAssets{};
 	};

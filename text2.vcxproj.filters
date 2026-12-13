@@ -393,6 +393,9 @@
     <ClCompile Include="application\RuntimeSceneAssetPreparation.cpp">
       <Filter>cppfile\application</Filter>
     </ClCompile>
+    <ClCompile Include="application\RuntimeReloadTransaction.cpp">
+      <Filter>cppfile\application</Filter>
+    </ClCompile>
     <ClCompile Include="application\RuntimeSceneDocumentReload.cpp">
       <Filter>cppfile\application</Filter>
     </ClCompile>
@@ -1262,6 +1265,9 @@
     <ClInclude Include="engine\Level.h">
       <Filter>include\GLengine</Filter>
     </ClInclude>
+    <ClInclude Include="engine\PreparedWorld.h">
+      <Filter>include\engine</Filter>
+    </ClInclude>
     <ClInclude Include="engine\PersistentIdPolicy.h">
       <Filter>include\GLengine</Filter>
     </ClInclude>
@@ -1335,6 +1341,9 @@
       <Filter>include\application</Filter>
     </ClInclude>
     <ClInclude Include="application\RuntimeSceneAssetPreparation.h">
+      <Filter>include\application</Filter>
+    </ClInclude>
+    <ClInclude Include="application\RuntimeReloadTransaction.h">
       <Filter>include\application</Filter>
     </ClInclude>
     <ClInclude Include="application\RuntimeSceneDocumentReload.h">
@@ -3219,6 +3228,9 @@
       <Filter>include\GLframework\tools</Filter>
     </ClInclude>
     <ClInclude Include="tools\editor\EditorSelectionState.h">
+      <Filter>include\GLframework\tools</Filter>
+    </ClInclude>
+    <ClInclude Include="tools\editor\DocumentGeneration.h">
       <Filter>include\GLframework\tools</Filter>
     </ClInclude>
     <ClInclude Include="tools\editor\EditCommand.h">

@@ -67,6 +67,12 @@ namespace GL_RUNTIME
 		// P1-4: [scene.generator.solar] + [scene.camera] rig round-trip and
 		// document-driven solar rebuild (AC-3).
 		bool enableGeneratorSolar{ false };
+		// F2-6: ownership graph of the render mirror (weak parent link, strong
+		// children, Scene-owned roots) and the non-owning component hierarchy.
+		bool enableSceneOwnership{ false };
+		// F2-4: document generation protocol and selection handle invalidation
+		// (AC-E2, old-generation handles must fail) for --verify-editor-selection.
+		bool enableEditorSelection{ false };
 	};
 
 	struct RuntimeSolarSystemVerificationConfig

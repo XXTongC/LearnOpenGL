@@ -160,6 +160,7 @@
     <ClCompile Include="engine\serialization\SceneDocument.cpp" />
 <ClCompile Include="engine\serialization\SceneAssetWorldBuilder.cpp" />
     <ClCompile Include="application\RuntimeSceneAssetPreparation.cpp" />
+    <ClCompile Include="application\RuntimeReloadTransaction.cpp" />
     <ClCompile Include="application\RuntimeSceneDocumentReload.cpp" />
     <ClCompile Include="application\RuntimeProjectPathsSetup.cpp" />
     <ClCompile Include="engine\serialization\ProjectPaths.cpp" />
@@ -449,6 +450,7 @@
     <ClInclude Include="engine\AssetRegistry.h" />
     <ClInclude Include="engine\AssetSubsystem.h" />
     <ClInclude Include="engine\Engine.h" />
+    <ClInclude Include="engine\PreparedWorld.h" />
     <ClInclude Include="engine\EngineContext.h" />
     <ClInclude Include="engine\EngineDesc.h" />
     <ClInclude Include="engine\EngineLifecycleSnapshot.h" />
@@ -479,6 +481,7 @@
     <ClInclude Include="engine\serialization\SceneDocument.h" />
 <ClInclude Include="engine\serialization\SceneAssetWorldBuilder.h" />
     <ClInclude Include="application\RuntimeSceneAssetPreparation.h" />
+    <ClInclude Include="application\RuntimeReloadTransaction.h" />
     <ClInclude Include="application\RuntimeSceneDocumentReload.h" />
     <ClInclude Include="application\RuntimeProjectPathsSetup.h" />
     <ClInclude Include="application\RuntimeVerificationOutcome.h" />
@@ -1098,6 +1101,7 @@
     <ClInclude Include="tools\editor\EditCommand.h" />
     <ClInclude Include="tools\editor\EditGesture.h" />
     <ClInclude Include="tools\editor\EditorSelectionState.h" />
+    <ClInclude Include="tools\editor\DocumentGeneration.h" />
     <ClInclude Include="tools\editor\EditorSettingsPanel.h" />
     <ClInclude Include="tools\editor\EditorSettingsSectionRegistry.h" />
     <ClInclude Include="tools\editor\EditorUiModuleComposition.h" />

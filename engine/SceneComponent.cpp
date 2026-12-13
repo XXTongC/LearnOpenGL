@@ -12,6 +12,8 @@ SceneComponent::SceneComponent(std::string name)
 
 SceneComponent::~SceneComponent()
 {
+	// Detach first so the parent's child list never keeps a dangling pointer,
+	// then orphan the children (they are owned by the Actor, not by us).
 	detachFromParent();
 	for (SceneComponent* child : mChildren)
 	{
@@ -47,6 +49,21 @@ void SceneComponent::attachTo(SceneComponent* parent)
 	if (mParent == parent)
 	{
 		return;
+	}
+
+	if (parent == this)
+	{
+		return;
+	}
+
+	// F2-6: reject cycles (parent being one of our descendants) so the
+	// hierarchy stays a tree even though the links are non-owning.
+	for (const SceneComponent* ancestor = parent; ancestor; ancestor = ancestor->mParent)
+	{
+		if (ancestor == this)
+		{
+			return;
+		}
 	}
 
 	detachFromParent();

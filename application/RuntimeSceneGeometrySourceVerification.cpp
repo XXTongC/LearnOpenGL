@@ -40,6 +40,7 @@
 #include "../tools/editor/EditorDocument.h"
 #include "../tools/editor/EditorAutosave.h"
 #include "../tools/editor/EditorFileMenu.h"
+#include "../tools/editor/EditorSelectionState.h"
 #include "../tools/Logger/LogManager.h"
 #include "../tools/sceneSetup/WorldSceneBuilder.h"
 #include "AppRuntimeContext.h"
@@ -2328,6 +2329,158 @@ namespace
 		}
 	}
 
+	// F2-4: document generation protocol and selection handle invalidation. The
+	// failure cases AC-E2 cares about are exercised here: a handle minted in the
+	// previous generation, a handle whose live target was destroyed, and a
+	// handle whose stored pointer no longer matches the live object. Only
+	// current generation + matching pointer + live target may resolve; every
+	// other path must report stale and prune the selection.
+	void reportEditorSelectionGeneration()
+	{
+		using GL_EDITOR::DocumentGeneration;
+		using GL_EDITOR::DocumentGenerationTracker;
+		using GL_EDITOR::ResolvedTarget;
+		using GL_EDITOR::SelectionContext;
+		using GL_EDITOR::SelectionHandle;
+		using GL_EDITOR::SelectionKind;
+		using GL_EDITOR::SelectionModel;
+
+		const bool generationInitial = GL_EDITOR::kInitialDocumentGeneration == 1u;
+
+		DocumentGenerationTracker tracker{};
+		const DocumentGeneration first = tracker.current();
+		const DocumentGeneration second = tracker.advance();
+		const DocumentGeneration third = tracker.advance();
+		const bool generationMonotonic = first == GL_EDITOR::kInitialDocumentGeneration
+			&& second == first + 1u
+			&& third == second + 1u
+			&& GL_EDITOR::nextDocumentGeneration(0u) == GL_EDITOR::kInitialDocumentGeneration;
+
+		const std::shared_ptr<GLframework::Object> objectA =
+			std::make_shared<GLframework::Object>(glm::vec3{ 0.0f });
+		const std::shared_ptr<GLframework::Object> objectB =
+			std::make_shared<GLframework::Object>(glm::vec3{ 1.0f });
+
+		SelectionModel model{};
+		model.setGeneration(first);
+		model.selectObject(objectA);
+		const bool selectedOnce = model.selectionCount() == 1u;
+		ResolvedTarget resolved{};
+		const bool sameGenerationResolve =
+			model.resolve(model.makeHandle(objectA), resolved)
+			&& resolved.isValid()
+			&& resolved.kind == SelectionKind::Object
+			&& resolved.pointer == objectA.get();
+		const SelectionHandle currentHandle = model.makeHandle(objectA);
+
+		// Committing the next generation (new/open/reload) invalidates the old
+		// handle and clears the selection.
+		const DocumentGeneration committed = model.advanceGeneration();
+		ResolvedTarget staleResolved{};
+		const bool oldGenerationRejected =
+			committed == first + 1u
+			&& !model.resolve(currentHandle, staleResolved)
+			&& !staleResolved.isValid();
+		const bool staleSelectionCleared = model.selectionCount() == 0u;
+
+		// Same current generation, but the stored pointer disagrees with the live
+		// object: the pointer leg of the three-way comparison must fail.
+		SelectionHandle mismatchedHandle{};
+		mismatchedHandle.target = objectB.get();
+		mismatchedHandle.targetRef = objectA;
+		mismatchedHandle.documentGeneration = committed;
+		ResolvedTarget mismatchResolved{};
+		const bool pointerMismatchRejected =
+			committed == model.generation()
+			&& !model.resolve(mismatchedHandle, mismatchResolved)
+			&& !mismatchResolved.isValid();
+
+		// Destroyed target: the weak ref expires, so even a same-generation
+		// handle fails and pruneExpired drops it from the selection.
+		SelectionModel expiredModel{};
+		expiredModel.setGeneration(third);
+		SelectionHandle expiredHandle{};
+		{
+			const std::shared_ptr<GLframework::Object> doomed =
+				std::make_shared<GLframework::Object>(glm::vec3{ 2.0f });
+			expiredHandle = expiredModel.makeHandle(doomed);
+			expiredModel.selectObject(doomed);
+		}
+		ResolvedTarget expiredResolved{};
+		const bool expiredTargetRejected =
+			!expiredModel.resolve(expiredHandle, expiredResolved)
+			&& !expiredResolved.isValid();
+		const bool expiredPruned =
+			expiredModel.pruneExpired() == 1u
+			&& expiredModel.selectionCount() == 0u;
+
+		// resolveAndPrune: a selection handle from the previous generation is
+		// removed from the selection instead of staying as a dead entry.
+		SelectionModel pruneModel{};
+		pruneModel.setGeneration(committed);
+		pruneModel.selectObject(objectA);
+		SelectionHandle pruneHandle = pruneModel.makeHandle(objectA);
+		pruneHandle.documentGeneration = third;
+		ResolvedTarget pruneResolved{};
+		const bool resolveAndPruneOk =
+			pruneModel.selectionCount() == 1u
+			&& !pruneModel.resolveAndPrune(pruneHandle, pruneResolved)
+			&& pruneModel.selectionCount() == 0u;
+
+		// The legacy SelectionContext carries the same generation and must reject
+		// (and clear) a selection made in an older document generation.
+		SelectionContext selection{};
+		GL_EDITOR::setSelectionGeneration(selection, second);
+		GL_EDITOR::selectObject(selection, objectA);
+		const bool contextMintedAtGeneration = GL_EDITOR::selectionGeneration(selection) == second;
+		ResolvedTarget contextResolved{};
+		const bool contextSameGeneration =
+			contextMintedAtGeneration
+			&& GL_EDITOR::resolveSelection(selection, second, contextResolved)
+			&& contextResolved.isValid()
+			&& contextResolved.pointer == objectA.get();
+		GL_EDITOR::setSelectionGeneration(selection, third);
+		ResolvedTarget contextStale{};
+		const bool contextStaleRejected =
+			selection.kind == SelectionKind::None
+			&& GL_EDITOR::selectionGeneration(selection) == third
+			&& !GL_EDITOR::resolveSelection(selection, third, contextStale);
+
+		const bool passed = generationInitial
+			&& generationMonotonic
+			&& selectedOnce
+			&& sameGenerationResolve
+			&& oldGenerationRejected
+			&& staleSelectionCleared
+			&& pointerMismatchRejected
+			&& expiredTargetRejected
+			&& expiredPruned
+			&& resolveAndPruneOk
+			&& contextMintedAtGeneration
+			&& contextSameGeneration
+			&& contextStaleRejected;
+
+		const std::string report = "Editor selection stats: generationInitial=" + yesNo(generationInitial)
+			+ ", generationMonotonic=" + yesNo(generationMonotonic)
+			+ ", selectedOnce=" + yesNo(selectedOnce)
+			+ ", sameGenerationResolve=" + yesNo(sameGenerationResolve)
+			+ ", oldGenerationRejected=" + yesNo(oldGenerationRejected)
+			+ ", staleSelectionCleared=" + yesNo(staleSelectionCleared)
+			+ ", pointerMismatchRejected=" + yesNo(pointerMismatchRejected)
+			+ ", expiredTargetRejected=" + yesNo(expiredTargetRejected)
+			+ ", expiredPruned=" + yesNo(expiredPruned)
+			+ ", resolveAndPrune=" + yesNo(resolveAndPruneOk)
+			+ ", contextMintedAtGeneration=" + yesNo(contextMintedAtGeneration)
+			+ ", contextSameGeneration=" + yesNo(contextSameGeneration)
+			+ ", contextStaleRejected=" + yesNo(contextStaleRejected)
+			+ ", passed=" + yesNo(passed);
+		reportLine(report);
+		if (!passed)
+		{
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+		}
+	}
+
 	void reportEditorAutosave()
 	{
 		using GL_EDITOR::EditTransactionLog;
@@ -3457,6 +3610,149 @@ namespace
 	}
 }
 
+namespace
+{
+	// F2-6 (ADR-E011 / 02-design §9.3): the render mirror must not own itself.
+	// Object parents are weak observers, children own their subtrees, Scene owns
+	// its roots, and engine components only observe each other. This probe keeps
+	// the assertion self-contained (no renderer, no World build) so it can run on
+	// any backend.
+	void reportSceneOwnership()
+	{
+		using GLframework::Object;
+		using GLframework::ObjectType;
+		using GLframework::Scene;
+
+		bool objectParentWeak = false;
+		bool childOwnedByParent = false;
+		bool orphanAfterParentReset = false;
+		bool sceneOwnsChain = false;
+		bool sceneReleaseFreesChain = false;
+		bool componentHierarchyAttached = false;
+		bool componentChildDestructionDetaches = false;
+		bool componentCycleRejected = false;
+		bool componentReparentMovesChild = false;
+		bool worldReleaseFreesMirror = false;
+
+		{
+			std::shared_ptr<Object> parent = std::make_shared<Object>();
+			std::shared_ptr<Object> child = std::make_shared<Object>();
+			parent->addChild(child);
+			const std::weak_ptr<Object> parentWeak = parent;
+
+			// The weak parent link must not raise the parent's strong count, and
+			// the parent's child list must own the child.
+			objectParentWeak = parent.use_count() == 1
+				&& child.use_count() == 2
+				&& child->getParent() == parent;
+			childOwnedByParent = parent->getChildren().size() == 1
+				&& parent->getChildren().front() == child;
+
+			parent.reset();
+			orphanAfterParentReset = parentWeak.expired()
+				&& child.use_count() == 1
+				&& child->getParent() == nullptr;
+		}
+
+		{
+			std::shared_ptr<Scene> scene = std::make_shared<Scene>();
+			std::shared_ptr<Object> root = std::make_shared<Object>();
+			root->setType(ObjectType::Object);
+			std::shared_ptr<Object> leaf = std::make_shared<Object>();
+			leaf->setType(ObjectType::Object);
+			scene->addChild(root);
+			root->addChild(leaf);
+			const std::weak_ptr<Object> rootWeak = root;
+			const std::weak_ptr<Object> leafWeak = leaf;
+
+			sceneOwnsChain = scene.use_count() == 1
+				&& root.use_count() == 2
+				&& leaf.use_count() == 2
+				&& root->getParent() == scene
+				&& leaf->getParent() == root;
+
+			// Drop the external handles: only the Scene owns the chain now.
+			root.reset();
+			leaf.reset();
+			scene.reset();
+			sceneReleaseFreesChain = rootWeak.expired() && leafWeak.expired();
+		}
+
+		{
+			auto parentComponent = std::make_unique<GLengine::SceneComponent>("parent");
+			auto childComponent = std::make_unique<GLengine::SceneComponent>("child");
+			auto siblingComponent = std::make_unique<GLengine::SceneComponent>("sibling");
+
+			childComponent->attachTo(parentComponent.get());
+			componentHierarchyAttached = childComponent->getParent() == parentComponent.get()
+				&& parentComponent->getChildren().size() == 1
+				&& parentComponent->getChildren().front() == childComponent.get();
+
+			childComponent->attachTo(siblingComponent.get());
+			componentReparentMovesChild = parentComponent->getChildren().empty()
+				&& siblingComponent->getChildren().size() == 1
+				&& childComponent->getParent() == siblingComponent.get();
+
+			// Self and descendant attachment must be rejected; the hierarchy has
+			// to stay a tree even though the links are non-owning.
+			childComponent->attachTo(childComponent.get());
+			childComponent->attachTo(parentComponent.get());
+			parentComponent->attachTo(childComponent.get());
+			componentCycleRejected = childComponent->getParent() == parentComponent.get()
+				&& childComponent->getChildren().empty()
+				&& parentComponent->getParent() == nullptr;
+
+			// Destroying a child detaches it from the parent's raw child list.
+			childComponent.reset();
+			componentChildDestructionDetaches = parentComponent->getChildren().empty();
+		}
+
+		{
+			std::shared_ptr<Object> mirror = std::make_shared<Object>();
+			mirror->setType(ObjectType::Object);
+			const std::weak_ptr<Object> mirrorWeak = mirror;
+			std::unique_ptr<GLengine::World> world =
+				std::make_unique<GLengine::World>("Ownership Probe");
+			GLengine::Level* level = world->getPersistentLevel();
+			if (level != nullptr)
+			{
+				GLengine::Actor& actor = level->spawnActor<GLengine::Actor>("Ownership Actor");
+				actor.createComponent<GLengine::LegacyObjectComponent>(mirror, "Mirror");
+				mirror.reset();
+				const bool ownedByComponentOnly = !mirrorWeak.expired();
+				world.reset();
+				worldReleaseFreesMirror = ownedByComponentOnly && mirrorWeak.expired();
+			}
+		}
+
+		const bool passed = objectParentWeak
+			&& childOwnedByParent
+			&& orphanAfterParentReset
+			&& sceneOwnsChain
+			&& sceneReleaseFreesChain
+			&& componentHierarchyAttached
+			&& componentChildDestructionDetaches
+			&& componentCycleRejected
+			&& componentReparentMovesChild
+			&& worldReleaseFreesMirror;
+		reportLine("Scene ownership stats: objectParentWeak=" + yesNo(objectParentWeak)
+			+ ", childOwnedByParent=" + yesNo(childOwnedByParent)
+			+ ", orphanAfterParentReset=" + yesNo(orphanAfterParentReset)
+			+ ", sceneOwnsChain=" + yesNo(sceneOwnsChain)
+			+ ", sceneReleaseFreesChain=" + yesNo(sceneReleaseFreesChain)
+			+ ", componentHierarchyAttached=" + yesNo(componentHierarchyAttached)
+			+ ", componentChildDestructionDetaches=" + yesNo(componentChildDestructionDetaches)
+			+ ", componentCycleRejected=" + yesNo(componentCycleRejected)
+			+ ", componentReparentMovesChild=" + yesNo(componentReparentMovesChild)
+			+ ", worldReleaseFreesMirror=" + yesNo(worldReleaseFreesMirror)
+			+ ", passed=" + yesNo(passed));
+		if (!passed)
+		{
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+		}
+	}
+}
+
 namespace GL_RUNTIME
 {
 	void RuntimeSceneGeometrySourceVerification::reportPreparedScene(
@@ -3499,6 +3795,11 @@ namespace GL_RUNTIME
 			reportEditorAutosave();
 		}
 
+		if (config.scene.enableEditorSelection)
+		{
+			reportEditorSelectionGeneration();
+		}
+
 		if (config.scene.enableSceneDocumentReload)
 		{
 			reportSceneDocumentReload(context);
@@ -3517,6 +3818,11 @@ namespace GL_RUNTIME
 		if (config.scene.enableAssetBinary)
 		{
 			reportSceneAssetBinary();
+		}
+
+		if (config.scene.enableSceneOwnership)
+		{
+			reportSceneOwnership();
 		}
 
 		if (config.scene.enableGeneratorSolar)

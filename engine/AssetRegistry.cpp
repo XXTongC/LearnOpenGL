@@ -83,6 +83,16 @@ void AssetRegistry::clear()
 	mAssets.clear();
 }
 
+AssetRegistry AssetRegistry::cloneForStaging() const
+{
+	return *this;
+}
+
+void AssetRegistry::commitStaged(AssetRegistry&& staging) noexcept
+{
+	mAssets.swap(staging.mAssets);
+}
+
 std::string_view GLengine::assetKindToken(AssetKind kind)
 {
 	switch (kind)

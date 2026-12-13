@@ -11781,3 +11781,22 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - 验证：`--verify-editor-document` → `Editor document stats: … passed=yes`（exit 0）；`--verify-editor-file-menu` → `Editor file menu stats: … passed=yes`（exit 0）；`tools\verify_scene.ps1 -SkipBuild` → `Scene verification: passed`（15/15）；`tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式，8 条 solar 基线未重采）。
 - 已知遗留：连续多次撤销/重做、未保存关窗确认未逐个手测；工具栏按钮与重做历史列表未做；autosave 恢复弹窗会在会话中途被新写的 autosave 触发并阻塞快捷键（ISS-E29，不在本轮修）。
 - 改动文件：`application/RuntimeEditorLifecycleState.h`、`application/RuntimeEditorLifecycleState.cpp`、`application/RuntimeEditorPanelCoordinator.cpp`、`tools/editor/EditorFileMenu.h`、`tools/editor/EditorFileMenu.cpp`。按 lead 要求本轮不提交 git。
+
+
+### 2026-12-13 F2-1/F2-2 两区重载事务（编辑系统）
+
+- 新增 `engine/PreparedWorld.h`：`struct PreparedWorld { std::unique_ptr<World> world; std::unique_ptr<World> previousWorld; std::string name; bool adopted; }`；`Engine` 增 `World* activeWorld() const` 与 `void adoptPreparedWorld(PreparedWorld&&) noexcept`（提交区只 move 指针，旧 World 交收尾区 endPlay）。
+- 新增 `application/RuntimeReloadTransaction.{h,cpp}`：A 区 `prepare()`（新 World + `AssetRegistry::cloneForStaging()` + `SceneAssetWorldBuilder::build` + 可选临时渲染 Scene，失败只写 `stats.error`）；B 区 `commit()`（`adoptPreparedWorld` → `context.engineAttachments.engineWorld=activeWorld()` → swap `sceneOffScreen` → `commitStaged` → generation++ → `beginPlay` 失败仅回滚本事务 → 旧 World endPlay/释放）；`abort()` 丢弃 staging；`nextDocumentGeneration()` 单调计数。
+- `RuntimeSceneDocumentReload::reloadSceneFromDocument` 改为走 `ReloadTransaction`（prepare/commit），`SceneAssetWorldBuilder::build` 的临时 Scene 参数按 `const std::shared_ptr<Scene>&` 修正（C2664）。
+- `AssetRegistry` 增 `cloneForStaging()/commitStaged(&&) noexcept`；`text2.vcxproj`/`.filters` 登记 `PreparedWorld.h`、`RuntimeReloadTransaction.{h,cpp}`（无 BOM）。
+- 验证：`--verify-scene-document-reload` → `Scene document reload stats: … rebuilt=yes, defaultCamera=yes, passed=yes`（exit 0）；`--verify-editor-document`（含手势 7 项）、`--verify-editor-file-menu`、`--verify-editor-autosave`、`--verify-scene-document`、`--verify-scene-asset-build/roundtrip/binary/migration`、`--verify-world-scene-builder`、`--verify-scene-project-root`、`--verify-scene-path-layer`、`--verify-scene-generator-solar` 全 passed=yes。
+- 未过项归因：`--verify-scene-geometry-source`、`--verify-scene-asset-negative`（stats 行缺失，源文件正被 F2-4/F2-6 agent 改动）、`--verify-editor-selection`（旧 exe，save-p2 源码已修待链接）；待 agent 收尾后复跑 15/15 与 34 模式。
+- 教训：并发构建替换 `text2.exe` 会伪造出 `exit=-1`/2 行日志；所有构建统一 `audit\build_locked.ps1`，验证前确认 exe 时间戳且无占用。
+
+### 2026-12-13 F2-4/F2-6 代际协议与镜像所有权（编辑系统）
+
+- F2-4（save-p2）：`tools/editor/DocumentGeneration.h`（generation uint64、单调 +1、`DocumentGenerationTracker`，lead 补 `sharedDocumentGeneration()/advanceSharedDocumentGeneration()` 作为进程级唯一分配源）；`EditorSelectionState.h` 增 `SelectionHandle{target,documentGeneration}`、`SelectionContext::documentGeneration`、`SelectionModel`（resolve(handle,generation) 三元组比较、resolveAndPrune/removeStale/touch/批量通知/setGeneration）、`DocumentGenerationGuard`、`SelectionResolver`（帧级失效清理 + 失效实体从 Scene 删除）；`--verify-editor-selection` 13 项断言 passed=yes。
+- F2-4 接线（lead）：`RuntimeReloadTransaction::commit()` 提交成功时 `advanceSharedDocumentGeneration()` 推进 generation 并写入 `stats.generation`，失败不推进（旧句柄保持有效），满足 ADR-E016 与 02 §9.4。
+- F2-6（save-p1）：`framework/object.h/.cpp` 的 `mParent` 改 `std::weak_ptr<Object>`（`getParent()` lock 兼容），`addChild/addParent` 拒绝空/自身/后代成环；`ensureWorldMatrix` 用 `lock()`；`SceneComponent::attachTo` 拒绝 self/祖先环；新增 `--verify-scene-ownership` 10 项断言 passed=yes。
+- 构建：`audit\build_locked.ps1` exit 0；`tools\verify_scene.ps1 -SkipBuild` → `Scene verification: passed`（17/17）；`verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式）。
+- 遗留：ISS-E31（ActorAdapters/CameraActor 强引用未收拢）、ISS-E32（generation 面板接线与 reload 端到端断言，计划 F5）。

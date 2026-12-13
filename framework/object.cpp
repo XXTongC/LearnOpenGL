@@ -59,8 +59,11 @@ const glm::mat4& Object::ensureWorldMatrix() const
 {
 	if (mWorldDirty)
 	{
-		const glm::mat4 parentModelMatrix = (mParent != nullptr)
-			? mParent->ensureWorldMatrix()
+		// F2-6: the parent link is weak, so lock it for the duration of the
+		// query instead of dereferencing it directly.
+		const std::shared_ptr<Object> parent = mParent.lock();
+		const glm::mat4 parentModelMatrix = parent
+			? parent->ensureWorldMatrix()
 			: glm::mat4(1.0f);
 
 		mWorldMatrix = parentModelMatrix
@@ -188,6 +191,24 @@ std::string Object::getName() const
 
 void Object::addChild(std::shared_ptr<Object> obj)
 {
+	if (!obj || obj.get() == this)
+	{
+		std::cout << "obj cannot be added as its own child. \n";
+		return;
+	}
+
+	// F2-6: reject cycles (obj being one of our ancestors). A weak parent link
+	// no longer leaks in this case, but the hierarchy walk would still recurse
+	// forever.
+	for (std::shared_ptr<Object> ancestor = getParent(); ancestor; ancestor = ancestor->getParent())
+	{
+		if (ancestor == obj)
+		{
+			std::cout << "obj cannot be added as a child of its descendant. \n";
+			return;
+		}
+	}
+
 	// 1. ����Ƿ�����������������
 	if(std::find(mChildren.begin(), mChildren.end(), obj) !=mChildren.end())
 	{
@@ -209,11 +230,17 @@ std::vector<std::shared_ptr<Object>> Object::getChildren()
 
 std::shared_ptr<Object> Object::getParent()
 {
-	return mParent;
+	return mParent.lock();
 }
 
 void Object::addParent(std::shared_ptr<Object> obj)
 {
+	if (obj.get() == this)
+	{
+		std::cout << "obj cannot be its own parent. \n";
+		return;
+	}
+
 	mParent = obj;
 	markWorldDirty();
 }
@@ -248,4 +275,3 @@ void Object::setAngleZ(float angle)
 	mLocalDirty = true;
 	markWorldDirty();
 }
-
