@@ -12,10 +12,18 @@ public:
 	void update() override;
 	void onCursor(double xpos, double ypos) override;
 	void setMoveSpeed(float speed) { mMoveSpeed = speed; }
+	// True when user input moved or rotated the camera since the last call.
+	bool consumeEdited()
+	{
+		const bool edited = mEdited;
+		mEdited = false;
+		return edited;
+	}
 private:
 	void pitch(float angle);
 	void yaw(float angle);
 private:
 	float mPicth{ 0.0f };
 	float mMoveSpeed{ 0.01f };
+	bool mEdited{ false };
 };

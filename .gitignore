@@ -368,3 +368,4 @@ config/*.local.ini
 # Analysis scratch (profilers, captures, build variants)
 audit/
 
+config/autosave/

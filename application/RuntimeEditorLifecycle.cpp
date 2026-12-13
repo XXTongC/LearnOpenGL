@@ -9,6 +9,24 @@
 #include "RuntimeGuiHost.h"
 #include "RuntimeGuiHostTypes.h"
 
+#include "../third_party/GLFW/glfw3.h"
+
+namespace
+{
+	GL_RUNTIME::RuntimeEditorLifecycleState* gCloseRequestState = nullptr;
+
+	void editorWindowCloseCallback(GLFWwindow* window)
+	{
+		// Defer the decision to the editor UI: keep the window alive until the
+		// File menu has resolved unsaved changes.
+		glfwSetWindowShouldClose(window, GLFW_FALSE);
+		if (gCloseRequestState != nullptr)
+		{
+			gCloseRequestState->setCloseRequested(true);
+		}
+	}
+}
+
 namespace GL_RUNTIME
 {
 	void RuntimeEditorLifecycle::initialize(
@@ -25,6 +43,13 @@ namespace GL_RUNTIME
 
 		RuntimeGuiHost::initialize({ config.window });
 		state.markEditorSessionActive();
+
+		if (config.window != nullptr)
+		{
+			state.attachCloseWindow(config.window);
+			gCloseRequestState = &state;
+			glfwSetWindowCloseCallback(config.window, editorWindowCloseCallback);
+		}
 	}
 
 	RuntimeFrameCallbacks RuntimeEditorLifecycle::makeFrameCallbacks(
@@ -64,4 +89,3 @@ namespace GL_RUNTIME
 		return callbacks;
 	}
 }
-

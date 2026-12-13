@@ -110,6 +110,20 @@ bool GL_RUNTIME::captureCameraIntoDocument(
 	return true;
 }
 
+bool GL_RUNTIME::describeRuntimeCamera(
+	const GLframework::AppRuntimeContext& context,
+	GLengine::Serialization::SceneAssetCamera& out
+)
+{
+	const Camera* camera = context.cameraLights.camera;
+	if (camera == nullptr)
+	{
+		return false;
+	}
+	out = describeCamera(*camera);
+	return true;
+}
+
 bool GL_RUNTIME::applyDocumentCamera(
 	const GLengine::Serialization::SceneAsset& asset,
 	GLframework::AppRuntimeContext& context

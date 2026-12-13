@@ -90,6 +90,8 @@ namespace GL_EDITOR
 		EditorRecentFiles& recents,
 		EditorAutosave* autosave = nullptr,
 		const std::function<void(EditorDocument&)>& beforeSave = {},
-		const std::function<void(EditorDocument&)>& afterOpen = {}
+		const std::function<void(EditorDocument&)>& afterOpen = {},
+		const std::function<bool()>& consumeCloseRequest = {},
+		const std::function<void()>& requestWindowClose = {}
 	);
 }

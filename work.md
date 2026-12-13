@@ -11735,3 +11735,14 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - 新增 `--verify-scene-generator-solar`（AC-3 程序化支路）：文本/文件往返、无段文档不变、apply→capture 全等、focusedBody=3、asteroids=720 与直接 build 一致、连续重建 deterministic，输出 `passed=yes`；`--scene=` 冒烟日志 `simulationTime=42.5 belt=720` 证明走生成器路径。
 - 顺带登记 `ISS-S24`（默认 id 空串写出 `0`、读回 `"0"` 的既有不对称，未改）并把资产往返样例的未知段由 `[scene.camera]` 改为 `[scene.future.rig]`。
 - 回归：`tools\verify_scene.ps1 -SkipBuild` → 15/15 `Scene verification: passed`；34 模式 `verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（8 条 solar 基线未重采）。
+
+### 2026-12-13 P3-6 GUI 手测与手测缺陷修复（保存系统）
+
+- 手测方式：真实鼠标/键盘注入脚本 `audit/gui_input.ps1`（SetCursorPos + mouse_event/keybd_event，需同权限进程），对 `x64\Debug\text2.exe` 直接操作；每步截图核对。
+- 修 File 菜单弹窗（ISS-S28）：`ImGui::OpenPopup` 在 `BeginMenu` 内绑到菜单窗口 ID，顶层 `BeginPopupModal` 永远不匹配 → Open/Save As/未保存/恢复四个弹窗全部不显示。`EditorFileMenu.cpp` 增 `FileMenuUiState::pendingPopup`，菜单项只置位、菜单栏外统一 OpenPopup。
+- 修窗口关闭提示（ISS-S29）：`RuntimeEditorLifecycleState` 增 `requestClose/consumeCloseRequest/editorDocument`，`RuntimeEditorLifecycle::initialize` 注册 `glfwSetWindowCloseCallback` 先取消关闭，脏文档复用未保存三选弹窗（`pendingKind=4`）。
+- 相机编辑置脏：`RuntimeSceneDocumentReload` 增 `describeRuntimeCamera`；`RuntimeEditorPanelCoordinator` 增 `cameraFieldsDiffer`（position/up/right/fov/near/far）与 `syncRuntimeCameraIntoDocument`，`drawPanels` 开头比较并记录 vec3 事务，从而让手测能产生真实编辑。
+- 修“打开即脏/启动即脏”（ISS-S30）：afterOpen 里 reload 成功后补 `captureCameraIntoDocument`；`camera/GameCameraControl` 增 `mEdited/consumeEdited()`（WASD/右拖才置位），coordinator 只在用户输入后比较相机，忽略 aspect/fov 漂移。
+- 手测结论：8 条清单 1/2/4/5/6/8 通过；3 仅当次会话（Recent 未落盘，ISS-S31）；7 AC-3 不通过（无对象/材质编辑写回 SceneAsset 的通道，ISS-S32）；另登记 BOM 场景文件被拒（ISS-S33）。
+- 验证：`--verify-editor-file-menu` `passed=yes`；`tools\verify_scene.ps1 -SkipBuild` 15/15 `passed=yes`；`tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` 34 模式 `Result: passed`；日志/调试代码已清理，Debug 构建干净。
+- 文档：`03` 增 P3-6 行与进度条目；`05` 增 ISS-S28…S33；`06` §6 手工清单改为实测结论 + 证据。

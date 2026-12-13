@@ -36,6 +36,12 @@ namespace GL_RUNTIME
 		GLengine::Serialization::SceneAsset& asset
 	);
 
+	// 读取运行时相机到 scene camera 值（不改文档）；运行时无相机时返回 false。
+	bool describeRuntimeCamera(
+		const GLframework::AppRuntimeContext& context,
+		GLengine::Serialization::SceneAssetCamera& out
+	);
+
 	// 把文档里的相机姿态应用到运行时相机；文档没有相机时复位到默认 overview 姿态。
 	bool applyDocumentCamera(
 		const GLengine::Serialization::SceneAsset& asset,

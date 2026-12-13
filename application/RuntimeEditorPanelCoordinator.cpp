@@ -10,10 +10,91 @@
 #include "../tools/editor/EditorPanelContext.h"
 #include "../tools/editor/EditorPanelFacades.h"
 #include "../tools/editor/EditorFileMenu.h"
+#include "../tools/editor/EditorDocument.h"
+#include "../camera/gamecameracontrol.h"
 #include "../tools/Logger/LogManager.h"
+
+#include "../third_party/GLFW/glfw3.h"
+
+#include <cmath>
 
 namespace GL_RUNTIME
 {
+	namespace
+	{
+		bool cameraFieldsDiffer(
+			const GLengine::Serialization::SceneAssetCamera& a,
+			const GLengine::Serialization::SceneAssetCamera& b
+		)
+		{
+			constexpr float kEpsilon = 1.0e-4f;
+			return std::fabs(a.position.x - b.position.x) > kEpsilon
+				|| std::fabs(a.position.y - b.position.y) > kEpsilon
+				|| std::fabs(a.position.z - b.position.z) > kEpsilon
+				|| std::fabs(a.up.x - b.up.x) > kEpsilon
+				|| std::fabs(a.up.y - b.up.y) > kEpsilon
+				|| std::fabs(a.up.z - b.up.z) > kEpsilon
+				|| std::fabs(a.right.x - b.right.x) > kEpsilon
+				|| std::fabs(a.right.y - b.right.y) > kEpsilon
+				|| std::fabs(a.right.z - b.right.z) > kEpsilon
+				|| std::fabs(a.fov - b.fov) > kEpsilon
+				|| std::fabs(a.nearClip - b.nearClip) > kEpsilon
+				|| std::fabs(a.farClip - b.farClip) > kEpsilon;
+		}
+
+		// The camera section belongs to the document, so a viewport camera change
+		// is a document edit: record one transaction (dirty marker + undo depth)
+		// and refresh the document camera so Save writes the current view.
+		void syncRuntimeCameraIntoDocument(
+			GLframework::AppRuntimeContext& context,
+			RuntimeEditorLifecycleState& editorState
+		)
+		{
+			GLengine::Serialization::SceneAssetCamera probe{};
+			if (!GL_RUNTIME::describeRuntimeCamera(context, probe))
+			{
+				return;
+			}
+
+			GL_EDITOR::EditorDocument& document = editorState.editorDocument();
+			GLengine::Serialization::SceneAsset& asset = document.sceneAsset();
+
+			if (asset.cameras.empty())
+			{
+				GL_RUNTIME::captureCameraIntoDocument(context, asset);
+				return;
+			}
+
+			// Only input-driven camera changes count as edits; the camera also
+			// drifts on framebuffer/aspect updates during startup, and those must
+			// not mark a freshly opened document dirty.
+			auto* gameControl = dynamic_cast<GameCameraControl*>(context.cameraLights.cameracontrol);
+			const bool editedByInput = (gameControl != nullptr) && gameControl->consumeEdited();
+			if (!editedByInput)
+			{
+				return;
+			}
+
+			const GLengine::Serialization::SceneAssetCamera& documentCamera = asset.cameras.front();
+			if (!cameraFieldsDiffer(documentCamera, probe))
+			{
+				return;
+			}
+
+			editorState.editTransactions().recordVec3(
+				"Main Camera",
+				"PerspectiveCamera",
+				0,
+				reinterpret_cast<std::uintptr_t>(context.cameraLights.camera),
+				nullptr,
+				"position",
+				glm::vec3(documentCamera.position.x, documentCamera.position.y, documentCamera.position.z),
+				glm::vec3(probe.position.x, probe.position.y, probe.position.z)
+			);
+			GL_RUNTIME::captureCameraIntoDocument(context, asset);
+		}
+	}
+
 	GL_EDITOR::DebugControllerContext RuntimeEditorPanelCoordinator::makeDebugControllerContext(
 		GLframework::AppRuntimeContext& context,
 		RuntimeEditorLifecycleState& editorState,
@@ -81,6 +162,8 @@ namespace GL_RUNTIME
 		float* orbitAngle
 	)
 	{
+		syncRuntimeCameraIntoDocument(context, editorState);
+
 		GL_EDITOR::drawEditorFileMenu(
 			editorState.editorDocument(),
 			editorState.editorRecentFiles(),
@@ -96,6 +179,23 @@ namespace GL_RUNTIME
 				if (!reload.ok)
 				{
 					LogError("Editor scene reload failed: " + reload.error);
+					return;
+				}
+				// reloadSceneFromDocument restores the document camera (or the
+				// default overview camera when the document has none). Mirror that
+				// final camera back into the document so the per-frame camera edit
+				// detector does not report the load itself as an unsaved edit.
+				GL_RUNTIME::captureCameraIntoDocument(context, document.sceneAsset());
+			},
+			[&editorState]()
+			{
+				return editorState.consumeCloseRequest();
+			},
+			[&editorState]()
+			{
+				if (auto* window = static_cast<GLFWwindow*>(editorState.closeWindow()))
+				{
+					glfwSetWindowShouldClose(window, GLFW_TRUE);
 				}
 			}
 		);

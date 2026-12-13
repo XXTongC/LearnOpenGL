@@ -71,6 +71,8 @@ namespace GL_RUNTIME
 		GL_EDITOR::EditorRecentFiles editorRecentFiles{};
 		GL_EDITOR::EditorAutosave editorAutosave{};
 		bool editorSessionActive{ false };
+		void* closeWindow{ nullptr };
+		bool closeRequested{ false };
 		GL_EDITOR::EditorUiModuleCompositionPolicy editorUiModulePolicy{ GL_EDITOR::defaultEditorUiModuleCompositionPolicy() };
 		GL_EDITOR::EditorUiModuleRegistries editorUiModules{ buildEditorUiModuleRegistries(editorUiModulePolicy) };
 		bool hasPendingEditorUiModulePolicy{ false };
@@ -149,6 +151,28 @@ namespace GL_RUNTIME
 	{
 		mImpl->editorSessionActive = true;
 		mImpl->editorAutosave.beginSession();
+	}
+
+	void RuntimeEditorLifecycleState::attachCloseWindow(void* window)
+	{
+		mImpl->closeWindow = window;
+	}
+
+	void* RuntimeEditorLifecycleState::closeWindow() const
+	{
+		return mImpl->closeWindow;
+	}
+
+	void RuntimeEditorLifecycleState::setCloseRequested(bool requested)
+	{
+		mImpl->closeRequested = requested;
+	}
+
+	bool RuntimeEditorLifecycleState::consumeCloseRequest()
+	{
+		const bool requested = mImpl->closeRequested;
+		mImpl->closeRequested = false;
+		return requested;
 	}
 
 	bool RuntimeEditorLifecycleState::configureEditorUiModules(

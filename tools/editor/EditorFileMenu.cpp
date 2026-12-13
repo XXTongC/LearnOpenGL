@@ -307,6 +307,7 @@ namespace
 	struct FileMenuUiState
 	{
 		int pendingKind{ 0 }; // 1 = new, 2 = open
+		int pendingPopup{ 0 }; // 1 = open scene, 2 = save as, 3 = unsaved changes
 		std::string pendingName{};
 		std::string pendingPath{};
 		char newName[256]{ "Untitled" };
@@ -383,7 +384,7 @@ namespace
 		state.pendingPath.clear();
 		if (document.isDirty())
 		{
-			ImGui::OpenPopup("Unsaved Changes##editor_file_menu");
+			state.pendingPopup = 3;
 			return;
 		}
 		applyPendingAction(
@@ -410,7 +411,7 @@ namespace
 		state.pendingName.clear();
 		if (document.isDirty())
 		{
-			ImGui::OpenPopup("Unsaved Changes##editor_file_menu");
+			state.pendingPopup = 3;
 			return;
 		}
 		applyPendingAction(
@@ -429,7 +430,9 @@ void GL_EDITOR::drawEditorFileMenu(
 	EditorRecentFiles& recents,
 	EditorAutosave* autosave,
 	const std::function<void(EditorDocument&)>& beforeSave,
-	const std::function<void(EditorDocument&)>& afterOpen
+	const std::function<void(EditorDocument&)>& afterOpen,
+	const std::function<bool()>& consumeCloseRequest,
+	const std::function<void()>& requestWindowClose
 )
 {
 	FileMenuUiState& state = fileMenuUiState();
@@ -437,6 +440,21 @@ void GL_EDITOR::drawEditorFileMenu(
 	if (autosave != nullptr)
 	{
 		autosave->tick(document, *document.transactions(), ImGui::GetTime());
+	}
+
+	// P3 close flow: the window close callback only latches a request; the
+	// decision is made here where the document state is available.
+	if (consumeCloseRequest && consumeCloseRequest())
+	{
+		if (document.isDirty())
+		{
+			state.pendingKind = 3; // close
+			state.pendingPopup = 3;
+		}
+		else if (requestWindowClose)
+		{
+			requestWindowClose();
+		}
 	}
 
 	if (ImGui::BeginMainMenuBar())
@@ -455,7 +473,7 @@ void GL_EDITOR::drawEditorFileMenu(
 					"%s",
 					document.hasPath() ? document.path().c_str() : "out/scene_asset_build.scene"
 				);
-				ImGui::OpenPopup("Open Scene##editor_file_menu");
+				state.pendingPopup = 1;
 			}
 			if (ImGui::MenuItem("Save", nullptr, false, document.hasPath()))
 			{
@@ -474,7 +492,7 @@ void GL_EDITOR::drawEditorFileMenu(
 					"%s",
 					document.hasPath() ? document.path().c_str() : "out/untitled.scene"
 				);
-				ImGui::OpenPopup("Save Scene As##editor_file_menu");
+				state.pendingPopup = 2;
 			}
 			if (ImGui::BeginMenu("Recent"))
 			{
@@ -501,6 +519,26 @@ void GL_EDITOR::drawEditorFileMenu(
 			ImGui::TextDisabled("  %s", state.status.c_str());
 		}
 		ImGui::EndMainMenuBar();
+	}
+
+	// OpenPopup records the ID against the current window. Calling it from inside
+	// the File menu would bind the popup to the menu window and make the modal
+	// below unreachable, so menu actions only latch a request and the popup is
+	// opened here, outside the menu, at the same level as BeginPopupModal.
+	if (state.pendingPopup == 1)
+	{
+		state.pendingPopup = 0;
+		ImGui::OpenPopup("Open Scene##editor_file_menu");
+	}
+	else if (state.pendingPopup == 2)
+	{
+		state.pendingPopup = 0;
+		ImGui::OpenPopup("Save Scene As##editor_file_menu");
+	}
+	else if (state.pendingPopup == 3)
+	{
+		state.pendingPopup = 0;
+		ImGui::OpenPopup("Unsaved Changes##editor_file_menu");
 	}
 
 	if (ImGui::BeginPopupModal(
@@ -553,6 +591,41 @@ void GL_EDITOR::drawEditorFileMenu(
 		ImGui::EndPopup();
 	}
 
+	const auto resolveUnsavedAction = [&](UnsavedDecision decision)
+	{
+		if (state.pendingKind != 3)
+		{
+			applyPendingAction(document, recents, state, decision, beforeSave, afterOpen);
+			return;
+		}
+
+		// Close-window request: only a successful save (or an explicit discard)
+		// lets the window close; Cancel keeps the editor open and the document
+		// untouched.
+		if (decision == UnsavedDecision::Cancel)
+		{
+			state.status = "Cancelled";
+			return;
+		}
+		if (decision == UnsavedDecision::SaveAndContinue)
+		{
+			if (beforeSave)
+			{
+				beforeSave(document);
+			}
+			const GL_EDITOR::EditorFileActionResult result = performSave(document, &recents);
+			state.status = result.ok ? "Saved" : result.error;
+			if (!result.ok)
+			{
+				return;
+			}
+		}
+		if (requestWindowClose)
+		{
+			requestWindowClose();
+		}
+	};
+
 	if (ImGui::BeginPopupModal(
 		"Unsaved Changes##editor_file_menu",
 		nullptr,
@@ -562,26 +635,19 @@ void GL_EDITOR::drawEditorFileMenu(
 		ImGui::TextUnformatted("The current scene has unsaved changes.");
 		if (ImGui::Button("Save and Continue"))
 		{
-			applyPendingAction(
-				document,
-				recents,
-				state,
-				UnsavedDecision::SaveAndContinue,
-				beforeSave,
-				afterOpen
-			);
+			resolveUnsavedAction(UnsavedDecision::SaveAndContinue);
 			ImGui::CloseCurrentPopup();
 		}
 		ImGui::SameLine();
 		if (ImGui::Button("Discard"))
 		{
-			applyPendingAction(document, recents, state, UnsavedDecision::Discard, beforeSave, afterOpen);
+			resolveUnsavedAction(UnsavedDecision::Discard);
 			ImGui::CloseCurrentPopup();
 		}
 		ImGui::SameLine();
 		if (ImGui::Button("Cancel"))
 		{
-			applyPendingAction(document, recents, state, UnsavedDecision::Cancel, beforeSave, afterOpen);
+			resolveUnsavedAction(UnsavedDecision::Cancel);
 			ImGui::CloseCurrentPopup();
 		}
 		ImGui::EndPopup();

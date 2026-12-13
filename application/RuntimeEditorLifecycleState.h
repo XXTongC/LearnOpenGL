@@ -45,6 +45,13 @@ namespace GL_RUNTIME
 		// marks a clean shutdown so the next start can distinguish a crash.
 		void markEditorSessionActive();
 
+		// P3 close flow: a GLFW close request is latched here, then consumed by
+		// the File menu UI which asks about unsaved changes before closing.
+		void attachCloseWindow(void* window);
+		void* closeWindow() const;
+		void setCloseRequested(bool requested);
+		bool consumeCloseRequest();
+
 		bool configureEditorUiModules(const GL_EDITOR::EditorUiModuleCompositionPolicy& policy);
 		bool requestEditorUiModuleReconfiguration(const GL_EDITOR::EditorUiModuleProfile& profile);
 		bool applyPendingEditorUiModuleReconfiguration();

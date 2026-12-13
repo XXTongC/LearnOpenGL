@@ -28,6 +28,7 @@ void GameCameraControl::update()
 	{
 		direction = glm::normalize(direction);
 		mCamera->mPosition += direction * mMoveSpeed;
+		mEdited = true;
 	}
 }
 
@@ -65,6 +66,7 @@ void GameCameraControl::onCursor(double xpos, double ypos)
 	{
 		pitch(-deltaY);
 		yaw(-deltaX);
+		mEdited = true;
 	}
 	
 
