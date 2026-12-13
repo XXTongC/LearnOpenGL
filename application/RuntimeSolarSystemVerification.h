@@ -9,6 +9,19 @@ namespace GLframework
 	struct PostProcessSettings;
 }
 
+namespace GLengine
+{
+	namespace Serialization
+	{
+		struct SceneAsset;
+	}
+}
+
+namespace GL_SOLAR
+{
+	struct SolarSystemBuildResult;
+}
+
 namespace GL_RUNTIME
 {
 	struct RuntimeVerificationConfig;
@@ -98,6 +111,26 @@ namespace GL_RUNTIME
 		static void setExposure(float value);
 		static int toneMappingMode();
 		static void setToneMappingMode(int value);
+
+		// P1-4: [scene.generator.solar] + [scene.camera] persistence.
+		// captureSceneState writes the live generator parameters (options, belt
+		// seed, layout factors), the simulation clock and the orbit rig into
+		// |document|. applySceneState rebuilds the off-screen scene from the
+		// document's generator section and restores the camera rig; it works for
+		// a cold load (no solar scene built yet) as well as a reload.
+		// loadSolarSceneDocument reads a SceneAsset file and applies it, so the
+		// editor open path and the --scene= path share one implementation.
+		static bool captureSceneState(
+			GLengine::Serialization::SceneAsset& document,
+			std::string* error);
+		static bool applySceneState(
+			const GLengine::Serialization::SceneAsset& document,
+			GLframework::AppRuntimeContext& context,
+			std::string* error);
+		static bool loadSolarSceneDocument(
+			GLframework::AppRuntimeContext& context,
+			const std::string& path,
+			GL_SOLAR::SolarSystemBuildResult* build,
+			std::string* error);
 	};
 }
-

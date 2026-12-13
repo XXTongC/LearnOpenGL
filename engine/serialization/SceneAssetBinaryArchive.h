@@ -18,7 +18,11 @@ namespace GLengine
 		class SceneAssetBinaryArchive
 		{
 		public:
-			static constexpr uint32_t kFormatVersion = 1u;
+			// v2 (P1-4) appends the [scene.generator.solar] and [scene.camera]
+			// rig blocks after the unknown-section payload. Older archives are
+			// rejected by the version check below; the text format stays the
+			// durable, forward-compatible record.
+			static constexpr uint32_t kFormatVersion = 2u;
 			static constexpr std::size_t kMagicSize = 8u;
 
 			static bool isBinaryHeader(const uint8_t* data, std::size_t size);

@@ -71,6 +71,7 @@ namespace
 		bool sceneAssetMigration{ false };
 		bool sceneAssetNegative{ false };
 		bool sceneAssetBinary{ false };
+		bool sceneGeneratorSolar{ false };
 	};
 
 	constexpr unsigned int kDeferredPbrOptions =
@@ -126,6 +127,7 @@ namespace
 		{ "--verify-scene-asset-migration", "out/scene_asset_migration_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true },
 		{ "--verify-scene-asset-negative", "out/scene_asset_negative_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true },
 		{ "--verify-scene-asset-binary", "out/scene_asset_binary_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true },
+		{ "--verify-scene-generator-solar", "out/scene_generator_solar_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true },
 		{ "--verify-solar-system", "out/solar_system_verification.ppm", OptionSolarSystemScene },
 		{ "--verify-solar-system-earth", "out/solar_system_earth_verification.ppm", OptionSolarSystemScene | OptionSolarSystemEarthFocus },
 		{ "--verify-solar-system-jupiter", "out/solar_system_jupiter_verification.ppm", OptionSolarSystemScene | OptionSolarSystemJupiterFocus },
@@ -274,6 +276,7 @@ scene.enableEditorAutosave |= mode.sceneEditorAutosave;
 		scene.enableAssetMigration |= mode.sceneAssetMigration;
 		scene.enableAssetNegative |= mode.sceneAssetNegative;
 		scene.enableAssetBinary |= mode.sceneAssetBinary;
+		scene.enableGeneratorSolar |= mode.sceneGeneratorSolar;
 	}
 
 	bool applyRequestedRuntimeVerificationModes(

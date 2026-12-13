@@ -251,6 +251,7 @@
     <ClCompile Include="application\RuntimeSolarSystemVerification.cpp" />
     <ClCompile Include="scene\solar\OrbitCameraRig.cpp" />
     <ClCompile Include="scene\solar\SolarSystemScene.cpp" />
+    <ClCompile Include="scene\solar\SolarSceneAdapter.cpp" />
     <ClCompile Include="application\RuntimeProbeSceneResourceAdapter.cpp" />
     <ClCompile Include="application\RuntimePBRStatsResourceAdapter.cpp" />
     <ClCompile Include="application\RuntimePBRStartupProfileVerification.cpp" />
@@ -687,6 +688,7 @@
     <ClInclude Include="application\RuntimeSolarSystemVerification.h" />
     <ClInclude Include="scene\solar\OrbitCameraRig.h" />
     <ClInclude Include="scene\solar\SolarSystemScene.h" />
+    <ClInclude Include="scene\solar\SolarSceneAdapter.h" />
     <ClInclude Include="application\RuntimeProbeSceneResourceAdapter.h" />
     <ClInclude Include="application\RuntimePBRStatsResourceAdapter.h" />
     <ClInclude Include="application\RuntimePBRStartupProfileVerification.h" />

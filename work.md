@@ -11725,3 +11725,13 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - P4-2（AC-5）：加强 `engine/serialization/SceneAsset.cpp::fromText` 严格校验（必填 `[scene]` 头、schema/version 校验、正整数且不重复的段 id、非法 `geo:`/`mat:` 引用行号诊断）；新增 `--verify-scene-asset-negative` 覆盖 10 类负向场景；并借此暴露修复 `application/RuntimeSceneDocumentReload.cpp::captureCameraIntoDocument` 覆盖相机 `id`/`parent`/`name` 写出 `[scene.camera.0]` 的缺陷（ISS-S23）。
 - P4-3：新增无第三方依赖 `engine/serialization/SceneAssetBinaryArchive.{h,cpp}`（36B 头 `TX2SBIN\0` + FNV-1a 64 校验和，完整编码 `SceneAsset` 与 `unknownSections`）；新增 `--verify-scene-asset-binary` 验证往返、损坏拒绝与 1,000 对象大场景基准（bin 75,960B / 写 4ms 读 7ms vs text 165,317B / 写 64ms 读 91ms）。
 - 接线与回归：`text2.vcxproj`/`.filters` 登记新文件；`tools/verify_scene.ps1` 扩展至全部 14 个 scene 模式并全绿（`Scene verification: passed`）；34 模式 `tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`，8 条 solar 基线未重采。
+
+### 2026-12-13 P1-4 程序化生成器参数与相机 rig（保存系统）
+
+- `SceneAsset` 增 `[scene.generator.solar]`（12 键：realScale/timeScale/orbitSpacing/orbitRadiusScale/simTime/beltEnabled/beltDensity/beltRadiusFactor/beltWidthFactor/beltSeed/beltSizeFactor/beltCastShadows）与 `[scene.camera]` 无 id rig 段（mode/targetNode/focus/focusYawOffset/yaw/pitch/distance/fov/near/far）；`hasSolarGenerator`/`hasCameraRig` 保证不用这两段的文档文本不变；`operator==` 纳入四项。
+- 新增 `scene/solar/SolarSceneAdapter.{h,cpp}`：`buildOptionsFromDocument`/`generatorFromBuildOptions`/`cameraRigFromOrbit`/`orbitFromCameraRig`（mode 校验、finite、distance>=0）。
+- `RuntimeSolarSystemVerification` 增 `captureSceneState`/`applySceneState`/`loadSolarSceneDocument`；保存记录实际使用的 `SolarSystemBuildOptions`（含 belt seed/布局因子）与相机 rig，`--scene=<solar 文档>` 经生成器重建并直接替换渲染 Scene（不进 World 构建）。
+- `SceneAssetBinaryArchive` 格式升 v2（生成器 + rig 块），旧 v1 二进制被版本检查拒绝（持久格式仍是文本）。
+- 新增 `--verify-scene-generator-solar`（AC-3 程序化支路）：文本/文件往返、无段文档不变、apply→capture 全等、focusedBody=3、asteroids=720 与直接 build 一致、连续重建 deterministic，输出 `passed=yes`；`--scene=` 冒烟日志 `simulationTime=42.5 belt=720` 证明走生成器路径。
+- 顺带登记 `ISS-S24`（默认 id 空串写出 `0`、读回 `"0"` 的既有不对称，未改）并把资产往返样例的未知段由 `[scene.camera]` 改为 `[scene.future.rig]`。
+- 回归：`tools\verify_scene.ps1 -SkipBuild` → 15/15 `Scene verification: passed`；34 模式 `verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（8 条 solar 基线未重采）。

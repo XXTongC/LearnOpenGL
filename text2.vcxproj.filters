@@ -660,6 +660,9 @@
     <ClCompile Include="scene\solar\SolarSystemScene.cpp">
       <Filter>cppfile\GLframework</Filter>
     </ClCompile>
+    <ClCompile Include="scene\solar\SolarSceneAdapter.cpp">
+      <Filter>cppfile\GLframework</Filter>
+    </ClCompile>
     <ClCompile Include="application\RuntimeProbeSceneResourceAdapter.cpp">
       <Filter>cppfile\Application</Filter>
     </ClCompile>
@@ -1641,6 +1644,9 @@
       <Filter>include\GLframework</Filter>
     </ClInclude>
     <ClInclude Include="scene\solar\SolarSystemScene.h">
+      <Filter>include\GLframework</Filter>
+    </ClInclude>
+    <ClInclude Include="scene\solar\SolarSceneAdapter.h">
       <Filter>include\GLframework</Filter>
     </ClInclude>
     <ClInclude Include="application\RuntimeProbeSceneResourceAdapter.h">

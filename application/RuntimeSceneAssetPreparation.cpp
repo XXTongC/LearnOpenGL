@@ -6,12 +6,15 @@
 #include "../engine/Level.h"
 #include "../engine/World.h"
 #include "../engine/serialization/SceneAssetWorldBuilder.h"
+#include "../engine/serialization/SceneAsset.h"
 #include "../framework/scene.h"
+#include "../scene/solar/SolarSystemScene.h"
 #include "../tools/Logger/LogManager.h"
 #include "../tools/sceneSetup/WorldSceneBuilder.h"
 #include "AppRuntimeContext.h"
 #include "RuntimeScenePrepareConfig.h"
 #include "RuntimeProjectPathsSetup.h"
+#include "RuntimeSolarSystemVerification.h"
 #include "RuntimeSceneDocumentReload.h"
 
 namespace
@@ -52,6 +55,38 @@ namespace GL_RUNTIME
 				"Scene asset prepare failed, path=" + config.sceneAssetPath
 				+ ", error=" + resolveError);
 			return;
+		}
+
+		// P1-4: a document with a [scene.generator.solar] section describes a
+		// procedural scene; it is rebuilt through the solar runtime instead of
+		// the declarative World path (the latter cannot express the 1,200 belt
+		// instances). The World stays empty for this path.
+		{
+			GLengine::Serialization::SceneAsset generatorDocument{};
+			std::string generatorError;
+			if (GLengine::Serialization::SceneAsset::read(
+					resolvedScenePath,
+					generatorDocument,
+					&generatorError)
+				&& generatorDocument.hasSolarGenerator)
+			{
+				GL_SOLAR::SolarSystemBuildResult solarBuild{};
+				if (!GL_RUNTIME::RuntimeSolarSystemVerification::loadSolarSceneDocument(
+						context,
+						resolvedScenePath,
+						&solarBuild,
+						&generatorError))
+				{
+					LogError(
+						"Solar scene prepare failed, path=" + resolvedScenePath
+						+ ", error=" + (generatorError.empty() ? std::string("unknown") : generatorError));
+					return;
+				}
+				LogInfo(
+					"Solar scene prepared: path=" + resolvedScenePath
+					+ ", " + GL_SOLAR::formatSolarSystemStats(solarBuild));
+				return;
+			}
 		}
 
 		GLengine::World* world = context.engineAttachments.engineWorld;

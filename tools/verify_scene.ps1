@@ -4,7 +4,7 @@
     Runs the scene-serialization verification modes and fails on any non-passing line.
 
 .DESCRIPTION
-    verify_pbr.ps1 keeps owning the 34 rendering modes. This script covers all 14 save-system
+    verify_pbr.ps1 keeps owning the 34 rendering modes. This script covers all 15 save-system
     modes that live in the executable but not in that table:
         --verify-scene-geometry-source   geometry recipe / bounds / archive roundtrip / negative cases
         --verify-scene-path-layer        project root, game:/ paths, atomic write, backups, assets hash
@@ -20,6 +20,7 @@
         --verify-scene-asset-migration   scene.v1 & scenePackage.v1 -> v2 migration chain (AC-4)
         --verify-scene-asset-negative    strict schema/version/id/parent/cycle/missing-asset negative cases (AC-5)
         --verify-scene-asset-binary      binary archive roundtrip, corruption rejection & 1k-object benchmark
+        --verify-scene-generator-solar   [scene.generator.solar] + [scene.camera] rig roundtrip & rebuild (AC-3)
 
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify_scene.ps1
@@ -93,7 +94,8 @@ $checks = @(
     @{ Mode = "--verify-scene-document-reload"; Expect = @("Scene document reload stats:.*passed=yes") },
     @{ Mode = "--verify-scene-asset-migration"; Expect = @("Scene asset migration stats:.*passed=yes") },
     @{ Mode = "--verify-scene-asset-negative"; Expect = @("Scene asset negative stats:.*passed=yes") },
-    @{ Mode = "--verify-scene-asset-binary"; Expect = @("Scene asset binary stats:.*passed=yes") }
+    @{ Mode = "--verify-scene-asset-binary"; Expect = @("Scene asset binary stats:.*passed=yes") },
+    @{ Mode = "--verify-scene-generator-solar"; Expect = @("Scene generator solar stats:.*passed=yes") }
 )
 
 foreach ($check in $checks) {

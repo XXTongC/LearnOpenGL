@@ -147,6 +147,52 @@ namespace GLengine
 			bool operator!=(const SceneSettings& other) const { return !(*this == other); }
 		};
 
+		// [scene.generator.solar] (P1-4, design 6.10): the parameters that
+		// regenerate the procedural solar system instead of storing 30+ object
+		// transforms. A generator-built document writes this section; loading
+		// re-runs the builder with the same options and the recorded simulation
+		// time, so the belt keeps its seed and the layout is bit-identical.
+		struct SceneAssetSolarGenerator
+		{
+			bool realScale{ false };
+			float timeScale{ 1.0f };
+			float orbitSpacing{ 1.0f };
+			float orbitRadiusScale{ 1.0f };
+			float simTime{ 0.0f };
+			bool beltEnabled{ false };
+			float beltDensity{ 1.0f };
+			float beltRadiusFactor{ 1.16f };
+			float beltWidthFactor{ 0.10f };
+			unsigned int beltSeed{ 1337u };
+			float beltSizeFactor{ 0.008f };
+			bool beltCastShadows{ false };
+
+			bool operator==(const SceneAssetSolarGenerator& other) const;
+			bool operator!=(const SceneAssetSolarGenerator& other) const { return !(*this == other); }
+		};
+
+		// [scene.camera] (P1-4, no id): the orbit-rig state of the solar viewer.
+		// This is not a [scene.camera.N] camera object: it drives the free orbit
+		// rig (focus body, yaw/pitch/distance) and only makes sense for documents
+		// whose [scene] generator is "solar". targetNode stays empty for the
+		// procedural scene since the focus body is addressed by index.
+		struct SceneAssetCameraRig
+		{
+			std::string mode{ "orbit" };
+			std::string targetNode;
+			int focus{ -1 };
+			float focusYawOffset{ 135.0f };
+			float yaw{ 0.0f };
+			float pitch{ 0.0f };
+			float distance{ 0.0f };
+			float fov{ 45.0f };
+			float nearClip{ 0.1f };
+			float farClip{ 1000.0f };
+
+			bool operator==(const SceneAssetCameraRig& other) const;
+			bool operator!=(const SceneAssetCameraRig& other) const { return !(*this == other); }
+		};
+
 		// SceneAsset v2 (save-system design 6.4): one text format for authored and
 		// saved scenes. Sections this build does not model yet are preserved
 		// verbatim so a build never drops data it does not understand.
@@ -162,6 +208,12 @@ namespace GLengine
 			std::string generator;
 			std::string generatorVersion;
 			PropertyBag settings;
+			// P1-4: generator parameters and the orbit rig. The has* flags keep
+			// default-valued sections out of documents that do not use them.
+			bool hasSolarGenerator{ false };
+			SceneAssetSolarGenerator solarGenerator;
+			bool hasCameraRig{ false };
+			SceneAssetCameraRig cameraRig;
 			std::vector<SceneAssetGeometry> geometries;
 			std::vector<SceneAssetMaterial> materials;
 			std::vector<SceneAssetLight> lights;

@@ -64,6 +64,9 @@ namespace GL_RUNTIME
 		// P4-3: binary SceneAsset archive round-trip, corruption rejection and
 		// 1,000-object large scene performance benchmark.
 		bool enableAssetBinary{ false };
+		// P1-4: [scene.generator.solar] + [scene.camera] rig round-trip and
+		// document-driven solar rebuild (AC-3).
+		bool enableGeneratorSolar{ false };
 	};
 
 	struct RuntimeSolarSystemVerificationConfig

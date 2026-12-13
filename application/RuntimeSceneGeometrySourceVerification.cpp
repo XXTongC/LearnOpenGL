@@ -33,6 +33,8 @@
 #include "../materials/phongMaterial.h"
 #include "../mesh/mesh.h"
 #include "../renderer/Renderer.h"
+#include "../scene/solar/SolarSceneAdapter.h"
+#include "../scene/solar/SolarSystemScene.h"
 #include "../tools/editor/EditorDocument.h"
 #include "../tools/editor/EditorAutosave.h"
 #include "../tools/editor/EditorFileMenu.h"
@@ -40,6 +42,7 @@
 #include "../tools/sceneSetup/WorldSceneBuilder.h"
 #include "AppRuntimeContext.h"
 #include "RuntimeSceneDocumentReload.h"
+#include "RuntimeSolarSystemVerification.h"
 #include "RuntimeVerificationOutcome.h"
 
 namespace
@@ -48,6 +51,11 @@ namespace
 	{
 		LogInfo(text);
 		std::cout << text << std::endl;
+	}
+
+	std::string yesNo(bool value)
+	{
+		return value ? "yes" : "no";
 	}
 
 	bool nearlyEqual(float left, float right, float tolerance = 1.0e-4f)
@@ -388,7 +396,7 @@ namespace
 		phongMaterial.name = "Hull";
 		asset.materials.push_back(phongMaterial);
 
-		asset.unknownSections.push_back("[scene.camera]\nmode=orbit\nfocus=3\n");
+		asset.unknownSections.push_back("[scene.future.rig]\nmode=orbit\nfocus=3\n");
 
 		std::string error;
 		const std::string text = asset.toText();
@@ -2515,6 +2523,176 @@ namespace
 		}
 	}
 
+	// P1-4 (AC-3): procedural generator + camera rig persistence. The document
+	// carries the exact build options (belt seed and layout factors included),
+	// round-trips through text/file unchanged, and rebuilds the same scene and
+	// the same orbit rig through the runtime entry point.
+	void reportSceneGeneratorSolar(GLframework::AppRuntimeContext& context)
+	{
+		using GLengine::Serialization::SceneAsset;
+		using GLengine::Serialization::SceneAssetCameraRig;
+		using GLengine::Serialization::SceneAssetSolarGenerator;
+
+		SceneAsset document;
+		document.id = "0";
+		document.mode = "recipe";
+		document.name = "Solar Generator Probe";
+		document.generator = "solar";
+		document.hasSolarGenerator = true;
+		SceneAssetSolarGenerator& generator = document.solarGenerator;
+		generator.realScale = false;
+		generator.timeScale = 2.5f;
+		generator.orbitSpacing = 1.35f;
+		generator.orbitRadiusScale = 0.8f;
+		generator.simTime = 42.5f;
+		generator.beltEnabled = true;
+		generator.beltDensity = 0.6f;
+		generator.beltRadiusFactor = 1.22f;
+		generator.beltWidthFactor = 0.12f;
+		generator.beltSeed = 20240607u;
+		generator.beltSizeFactor = 0.012f;
+		generator.beltCastShadows = true;
+		document.hasCameraRig = true;
+		SceneAssetCameraRig& rig = document.cameraRig;
+		rig.focus = 3;
+		rig.focusYawOffset = 95.0f;
+		rig.yaw = 210.0f;
+		rig.pitch = 15.0f;
+		rig.distance = 7.5f;
+		rig.fov = 50.0f;
+		rig.nearClip = 0.2f;
+		rig.farClip = 5000.0f;
+
+		const std::string text = document.toText();
+		const bool textSectionsOk =
+			text.find("[scene.generator.solar]") != std::string::npos
+			&& text.find("[scene.camera]") != std::string::npos;
+
+		SceneAsset parsed;
+		std::string parseError;
+		const bool textRoundTrip =
+			SceneAsset::fromText(text, parsed, &parseError)
+			&& parsed.hasSolarGenerator
+			&& parsed.solarGenerator == generator
+			&& parsed.hasCameraRig
+			&& parsed.cameraRig == rig
+			&& parsed.toText() == text;
+
+		const std::string path = "out/scene_generator_solar.scene";
+		SceneAsset fromFile;
+		std::string fileError;
+		const bool fileRoundTrip =
+			document.write(path, &fileError)
+			&& SceneAsset::read(path, fromFile, &fileError)
+			&& fromFile == document;
+
+		SceneAsset plain;
+		plain.name = "Plain";
+		const std::string plainText = plain.toText();
+		const bool untouchedOk =
+			plainText.find("[scene.generator.solar]") == std::string::npos
+			&& plainText.find("[scene.camera]") == std::string::npos;
+
+		std::string applyError;
+		bool applied = false;
+		bool captureOk = false;
+		bool focusedBodyOk = false;
+		bool distanceOk = false;
+		bool asteroidMatch = false;
+		bool determinismOk = false;
+		SceneAsset captured;
+		if (fileRoundTrip)
+		{
+			applied = GL_RUNTIME::RuntimeSolarSystemVerification::applySceneState(
+				fromFile,
+				context,
+				&applyError);
+		}
+		if (applied)
+		{
+			captureOk = GL_RUNTIME::RuntimeSolarSystemVerification::captureSceneState(
+				captured,
+				&applyError);
+			focusedBodyOk =
+				GL_RUNTIME::RuntimeSolarSystemVerification::focusedBody() == 3;
+			distanceOk = std::abs(
+				GL_RUNTIME::RuntimeSolarSystemVerification::focusedDistance() - 7.5f) < 1e-4f;
+			asteroidMatch =
+				GL_RUNTIME::RuntimeSolarSystemVerification::asteroidCount() > 0;
+
+			const GL_SOLAR::SolarSystemBuildOptions options =
+				GL_SOLAR::buildOptionsFromDocument(generator);
+			auto directScene = std::make_shared<GLframework::Scene>();
+			const GL_SOLAR::SolarSystemBuildResult directBuild =
+				GL_SOLAR::buildSolarSystem(
+					*context.renderResources.renderer(),
+					*directScene,
+					options);
+			asteroidMatch = asteroidMatch
+				&& directBuild.asteroidCount
+				== GL_RUNTIME::RuntimeSolarSystemVerification::asteroidCount();
+
+			SceneAsset recaptured;
+			const bool reapplied =
+				GL_RUNTIME::RuntimeSolarSystemVerification::applySceneState(
+					fromFile,
+					context,
+					&applyError);
+			determinismOk = reapplied
+				&& GL_RUNTIME::RuntimeSolarSystemVerification::captureSceneState(
+					recaptured,
+					&applyError)
+				&& recaptured == captured;
+		}
+		const bool captureMatches =
+			captureOk
+			&& captured.hasSolarGenerator
+			&& captured.solarGenerator == generator
+			&& captured.hasCameraRig
+			&& captured.cameraRig == rig;
+
+		bool passed = textSectionsOk
+			&& textRoundTrip
+			&& fileRoundTrip
+			&& untouchedOk
+			&& applied
+			&& captureMatches
+			&& focusedBodyOk
+			&& distanceOk
+			&& asteroidMatch
+			&& determinismOk;
+
+		std::string report = "Scene generator solar stats: realScale=no";
+		report += ", textSections=" + yesNo(textSectionsOk);
+		report += ", textRoundTrip=" + yesNo(textRoundTrip);
+		report += ", fileRoundTrip=" + yesNo(fileRoundTrip);
+		report += ", untouched=" + yesNo(untouchedOk);
+		report += ", applied=" + yesNo(applied);
+		report += ", capture=" + yesNo(captureMatches);
+		report += ", focusedBody=" + std::to_string(
+			GL_RUNTIME::RuntimeSolarSystemVerification::focusedBody());
+		report += ", asteroids=" + std::to_string(
+			GL_RUNTIME::RuntimeSolarSystemVerification::asteroidCount());
+		report += ", asteroidMatch=" + yesNo(asteroidMatch);
+		report += ", deterministic=" + yesNo(determinismOk);
+		report += ", path=" + path;
+		if (!passed)
+		{
+			std::string detail = applyError;
+			if (detail.empty())
+			{
+				detail = parseError.empty() ? fileError : parseError;
+			}
+			report += ", error=" + (detail.empty() ? std::string("assertion-failed") : detail);
+		}
+		report += ", passed=" + yesNo(passed);
+		reportLine(report);
+		if (!passed)
+		{
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+		}
+	}
+
 	// P4-2 (AC-5): strict negative tests for bad schema, bad version, missing
 	// header, duplicate section ids, malformed syntax, dangling parent, parent
 	// cycle, and missing/tampered assets.
@@ -2914,6 +3092,11 @@ namespace GL_RUNTIME
 		if (config.scene.enableAssetBinary)
 		{
 			reportSceneAssetBinary();
+		}
+
+		if (config.scene.enableGeneratorSolar)
+		{
+			reportSceneGeneratorSolar(context);
 		}
 
 		if (!config.scene.enableGeometrySource)

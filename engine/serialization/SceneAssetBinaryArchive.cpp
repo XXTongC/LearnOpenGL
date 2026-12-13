@@ -469,6 +469,35 @@ namespace GLengine
 				writer.writeString(section);
 			}
 
+			// P1-4: generator parameters + orbit rig (format v2).
+			const SceneAssetSolarGenerator& solar = asset.solarGenerator;
+			writer.writeBool(asset.hasSolarGenerator);
+			writer.writeBool(solar.realScale);
+			writer.writeF32(solar.timeScale);
+			writer.writeF32(solar.orbitSpacing);
+			writer.writeF32(solar.orbitRadiusScale);
+			writer.writeF32(solar.simTime);
+			writer.writeBool(solar.beltEnabled);
+			writer.writeF32(solar.beltDensity);
+			writer.writeF32(solar.beltRadiusFactor);
+			writer.writeF32(solar.beltWidthFactor);
+			writer.writeU32(solar.beltSeed);
+			writer.writeF32(solar.beltSizeFactor);
+			writer.writeBool(solar.beltCastShadows);
+
+			const SceneAssetCameraRig& rig = asset.cameraRig;
+			writer.writeBool(asset.hasCameraRig);
+			writer.writeString(rig.mode);
+			writer.writeString(rig.targetNode);
+			writer.writeI32(rig.focus);
+			writer.writeF32(rig.focusYawOffset);
+			writer.writeF32(rig.yaw);
+			writer.writeF32(rig.pitch);
+			writer.writeF32(rig.distance);
+			writer.writeF32(rig.fov);
+			writer.writeF32(rig.nearClip);
+			writer.writeF32(rig.farClip);
+
 			const uint64_t payloadChecksum = fnv1a64(payload.data(), payload.size());
 
 			out.clear();
@@ -722,6 +751,37 @@ namespace GLengine
 					return fail(error, "failed to decode unknown section in binary archive");
 				}
 				asset.unknownSections.push_back(std::move(section));
+			}
+
+			// P1-4: generator parameters + orbit rig (format v2).
+			SceneAssetSolarGenerator& solar = asset.solarGenerator;
+			SceneAssetCameraRig& rig = asset.cameraRig;
+			if (!reader.readBool(asset.hasSolarGenerator)
+				|| !reader.readBool(solar.realScale)
+				|| !reader.readF32(solar.timeScale)
+				|| !reader.readF32(solar.orbitSpacing)
+				|| !reader.readF32(solar.orbitRadiusScale)
+				|| !reader.readF32(solar.simTime)
+				|| !reader.readBool(solar.beltEnabled)
+				|| !reader.readF32(solar.beltDensity)
+				|| !reader.readF32(solar.beltRadiusFactor)
+				|| !reader.readF32(solar.beltWidthFactor)
+				|| !reader.readU32(solar.beltSeed)
+				|| !reader.readF32(solar.beltSizeFactor)
+				|| !reader.readBool(solar.beltCastShadows)
+				|| !reader.readBool(asset.hasCameraRig)
+				|| !reader.readString(rig.mode)
+				|| !reader.readString(rig.targetNode)
+				|| !reader.readI32(rig.focus)
+				|| !reader.readF32(rig.focusYawOffset)
+				|| !reader.readF32(rig.yaw)
+				|| !reader.readF32(rig.pitch)
+				|| !reader.readF32(rig.distance)
+				|| !reader.readF32(rig.fov)
+				|| !reader.readF32(rig.nearClip)
+				|| !reader.readF32(rig.farClip))
+			{
+				return fail(error, "failed to decode generator/camera rig block in binary archive");
 			}
 
 			if (reader.remaining() != 0u)

@@ -605,6 +605,36 @@ namespace GLengine
 				&& farClip == other.farClip;
 		}
 
+		bool SceneAssetSolarGenerator::operator==(const SceneAssetSolarGenerator& other) const
+		{
+			return realScale == other.realScale
+				&& timeScale == other.timeScale
+				&& orbitSpacing == other.orbitSpacing
+				&& orbitRadiusScale == other.orbitRadiusScale
+				&& simTime == other.simTime
+				&& beltEnabled == other.beltEnabled
+				&& beltDensity == other.beltDensity
+				&& beltRadiusFactor == other.beltRadiusFactor
+				&& beltWidthFactor == other.beltWidthFactor
+				&& beltSeed == other.beltSeed
+				&& beltSizeFactor == other.beltSizeFactor
+				&& beltCastShadows == other.beltCastShadows;
+		}
+
+		bool SceneAssetCameraRig::operator==(const SceneAssetCameraRig& other) const
+		{
+			return mode == other.mode
+				&& targetNode == other.targetNode
+				&& focus == other.focus
+				&& focusYawOffset == other.focusYawOffset
+				&& yaw == other.yaw
+				&& pitch == other.pitch
+				&& distance == other.distance
+				&& fov == other.fov
+				&& nearClip == other.nearClip
+				&& farClip == other.farClip;
+		}
+
 		std::string SceneAsset::fileHash(const std::string& path, std::string* error)
 		{
 			std::ifstream file(path, std::ios::binary);
@@ -677,6 +707,45 @@ namespace GLengine
 				stream << '\n';
 			}
 			stream << '\n';
+
+			if (hasSolarGenerator)
+			{
+				const SceneAssetSolarGenerator& generatorParams = solarGenerator;
+				stream << "[scene.generator.solar]\n";
+				stream << "realScale=" << (generatorParams.realScale ? 1 : 0) << '\n';
+				stream << "timeScale=" << numberText(generatorParams.timeScale) << '\n';
+				stream << "orbitSpacing=" << numberText(generatorParams.orbitSpacing) << '\n';
+				stream << "orbitRadiusScale=" << numberText(generatorParams.orbitRadiusScale) << '\n';
+				stream << "simTime=" << numberText(generatorParams.simTime) << '\n';
+				stream << "beltEnabled=" << (generatorParams.beltEnabled ? 1 : 0) << '\n';
+				stream << "beltDensity=" << numberText(generatorParams.beltDensity) << '\n';
+				stream << "beltRadiusFactor=" << numberText(generatorParams.beltRadiusFactor) << '\n';
+				stream << "beltWidthFactor=" << numberText(generatorParams.beltWidthFactor) << '\n';
+				stream << "beltSeed=" << generatorParams.beltSeed << '\n';
+				stream << "beltSizeFactor=" << numberText(generatorParams.beltSizeFactor) << '\n';
+				stream << "beltCastShadows=" << (generatorParams.beltCastShadows ? 1 : 0) << '\n';
+				stream << '\n';
+			}
+
+			if (hasCameraRig)
+			{
+				const SceneAssetCameraRig& rig = cameraRig;
+				stream << "[scene.camera]\n";
+				stream << "mode=" << stringText(rig.mode) << '\n';
+				if (!rig.targetNode.empty())
+				{
+					stream << "targetNode=" << stringText(rig.targetNode) << '\n';
+				}
+				stream << "focus=" << rig.focus << '\n';
+				stream << "focusYawOffset=" << numberText(rig.focusYawOffset) << '\n';
+				stream << "yaw=" << numberText(rig.yaw) << '\n';
+				stream << "pitch=" << numberText(rig.pitch) << '\n';
+				stream << "distance=" << numberText(rig.distance) << '\n';
+				stream << "fov=" << numberText(rig.fov) << '\n';
+				stream << "near=" << numberText(rig.nearClip) << '\n';
+				stream << "far=" << numberText(rig.farClip) << '\n';
+				stream << '\n';
+			}
 
 			std::vector<SceneAssetGeometry> orderedGeometries = geometries;
 			std::sort(
@@ -836,7 +905,7 @@ namespace GLengine
 
 		bool SceneAsset::fromText(const std::string& text, SceneAsset& out, std::string* error)
 		{
-			enum class Target { None, Scene, Settings, Geometry, Material, AssetManifest, Light, Camera, Object, Unknown };
+			enum class Target { None, Scene, Settings, SolarGenerator, CameraRig, Geometry, Material, AssetManifest, Light, Camera, Object, Unknown };
 
 			SceneAsset asset;
 			asset.schema.clear();
@@ -900,6 +969,36 @@ namespace GLengine
 					{
 						target = Target::Settings;
 						currentObject = nullptr;
+					}
+					else if (header == "scene.generator.solar")
+					{
+						target = Target::SolarGenerator;
+						currentObject = nullptr;
+						if (asset.hasSolarGenerator)
+						{
+							if (error != nullptr)
+							{
+								*error = "line " + std::to_string(lineNumber) + ": duplicate scene.generator.solar section";
+							}
+							return false;
+						}
+						asset.hasSolarGenerator = true;
+					}
+					else if (header == "scene.camera")
+					{
+						// The rig section has no id, so it must be matched before
+						// the [scene.camera.N] object sections below.
+						target = Target::CameraRig;
+						currentObject = nullptr;
+						if (asset.hasCameraRig)
+						{
+							if (error != nullptr)
+							{
+								*error = "line " + std::to_string(lineNumber) + ": duplicate scene.camera section";
+							}
+							return false;
+						}
+						asset.hasCameraRig = true;
 					}
 					else if (startsWith(header, "scene.geometry."))
 					{
@@ -1115,6 +1214,64 @@ namespace GLengine
 					continue;
 				}
 
+				if (target == Target::SolarGenerator)
+				{
+					SceneAssetSolarGenerator& generatorParams = asset.solarGenerator;
+					auto badField = [&]()
+					{
+						if (error != nullptr)
+						{
+							*error = "line " + std::to_string(lineNumber) + ": bad solar generator field " + key + "='" + value + "'";
+						}
+						return false;
+					};
+					if (key == "realScale") { if (!parseBool(value, &generatorParams.realScale)) { return badField(); } }
+					else if (key == "timeScale") { if (!parseFloat(value, &generatorParams.timeScale)) { return badField(); } }
+					else if (key == "orbitSpacing") { if (!parseFloat(value, &generatorParams.orbitSpacing)) { return badField(); } }
+					else if (key == "orbitRadiusScale") { if (!parseFloat(value, &generatorParams.orbitRadiusScale)) { return badField(); } }
+					else if (key == "simTime") { if (!parseFloat(value, &generatorParams.simTime)) { return badField(); } }
+					else if (key == "beltEnabled") { if (!parseBool(value, &generatorParams.beltEnabled)) { return badField(); } }
+					else if (key == "beltDensity") { if (!parseFloat(value, &generatorParams.beltDensity)) { return badField(); } }
+					else if (key == "beltRadiusFactor") { if (!parseFloat(value, &generatorParams.beltRadiusFactor)) { return badField(); } }
+					else if (key == "beltWidthFactor") { if (!parseFloat(value, &generatorParams.beltWidthFactor)) { return badField(); } }
+					else if (key == "beltSeed")
+					{
+						int seed = 0;
+						if (!parseInteger(value, &seed) || seed < 0)
+						{
+							return badField();
+						}
+						generatorParams.beltSeed = static_cast<unsigned int>(seed);
+					}
+					else if (key == "beltSizeFactor") { if (!parseFloat(value, &generatorParams.beltSizeFactor)) { return badField(); } }
+					else if (key == "beltCastShadows") { if (!parseBool(value, &generatorParams.beltCastShadows)) { return badField(); } }
+					continue;
+				}
+
+				if (target == Target::CameraRig)
+				{
+					SceneAssetCameraRig& rig = asset.cameraRig;
+					auto badField = [&]()
+					{
+						if (error != nullptr)
+						{
+							*error = "line " + std::to_string(lineNumber) + ": bad camera rig field " + key + "='" + value + "'";
+						}
+						return false;
+					};
+					if (key == "mode") { rig.mode = valueText(value); }
+					else if (key == "targetNode") { rig.targetNode = valueText(value); }
+					else if (key == "focus") { if (!parseInteger(value, &rig.focus)) { return badField(); } }
+					else if (key == "focusYawOffset") { if (!parseFloat(value, &rig.focusYawOffset)) { return badField(); } }
+					else if (key == "yaw") { if (!parseFloat(value, &rig.yaw)) { return badField(); } }
+					else if (key == "pitch") { if (!parseFloat(value, &rig.pitch)) { return badField(); } }
+					else if (key == "distance") { if (!parseFloat(value, &rig.distance)) { return badField(); } }
+					else if (key == "fov") { if (!parseFloat(value, &rig.fov)) { return badField(); } }
+					else if (key == "near") { if (!parseFloat(value, &rig.nearClip)) { return badField(); } }
+					else if (key == "far") { if (!parseFloat(value, &rig.farClip)) { return badField(); } }
+					continue;
+				}
+
 				if (target == Target::Geometry && currentGeometry != nullptr)
 				{
 					if (key == "kind")
@@ -1301,6 +1458,10 @@ namespace GLengine
 				&& generator == other.generator
 				&& generatorVersion == other.generatorVersion
 				&& sameProperties(settings, other.settings)
+				&& hasSolarGenerator == other.hasSolarGenerator
+				&& solarGenerator == other.solarGenerator
+				&& hasCameraRig == other.hasCameraRig
+				&& cameraRig == other.cameraRig
 				&& geometries == other.geometries
 				&& materials == other.materials
 				&& lights == other.lights

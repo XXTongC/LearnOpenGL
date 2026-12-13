@@ -6,12 +6,15 @@
 #include <memory>
 
 #include "../camera/camera.h"
+#include "../camera/perspectiveCamera.h"
+#include "../engine/serialization/SceneAsset.h"
 #include "../framework/scene.h"
 #include "../light/ambientLight.h"
 #include "../light/directionalLight.h"
 #include "../light/pointLight.h"
 #include "../light/spotLight.h"
 #include "../scene/solar/OrbitCameraRig.h"
+#include "../scene/solar/SolarSceneAdapter.h"
 #include "../materials/material.h"
 #include "../mesh/mesh.h"
 #include "../scene/solar/SolarSystemScene.h"
@@ -91,6 +94,10 @@ namespace
 		bool beltEnabled{ false };
 		float beltDensity{ 1.0f };
 		bool beltCastShadows{ false };
+		// P1-4: the exact options used for the live build, so a save can
+		// reproduce it (belt seed + layout factors are not derivable from the
+		// built scene).
+		GL_SOLAR::SolarSystemBuildOptions options{};
 	};
 
 	SolarSystemRuntimeState& runtimeState()
@@ -582,10 +589,11 @@ namespace GL_RUNTIME
 		scene->setName("Solar System Scene");
 		context.renderResources.sceneOffScreen() = scene;
 
+		state.options = buildOptionsFromState();
 		GL_SOLAR::SolarSystemBuildResult build = GL_SOLAR::buildSolarSystem(
 			*renderer,
 			*scene,
-			buildOptionsFromState()
+			state.options
 		);
 		build.simulationTimeSeconds = simulationTime;
 		build.timeScale = timeScale;
@@ -648,10 +656,11 @@ namespace GL_RUNTIME
 		state.beltDensity = solar.beltDensity;
 		state.beltCastShadows = solar.beltCastShadows;
 
+		state.options = buildOptionsFromState();
 		GL_SOLAR::SolarSystemBuildResult build = GL_SOLAR::buildSolarSystem(
 			*renderer,
 			*scene,
-			buildOptionsFromState()
+			state.options
 		);
 
 		configureSunLighting(context);
@@ -680,6 +689,219 @@ namespace GL_RUNTIME
 				orbitBy(solar.orbitYawOffsetDegrees, 0.0f);
 			}
 		}
+	}
+
+	bool RuntimeSolarSystemVerification::captureSceneState(
+		GLengine::Serialization::SceneAsset& document,
+		std::string* error)
+	{
+		auto& state = runtimeState();
+		if (!state.active)
+		{
+			if (error != nullptr)
+			{
+				*error = "captureSceneState requires an active solar scene";
+			}
+			return false;
+		}
+
+		GLengine::Serialization::SceneAssetSolarGenerator generator =
+			GL_SOLAR::generatorFromBuildOptions(state.options);
+		generator.simTime = state.build.simulationTimeSeconds;
+		generator.timeScale = state.build.timeScale;
+		generator.orbitRadiusScale = state.build.orbitRadiusScale;
+		generator.orbitSpacing = state.build.orbitSpacing;
+		document.hasSolarGenerator = true;
+		document.solarGenerator = generator;
+		document.generator = "solar";
+		if (document.mode.empty())
+		{
+			document.mode = "hybrid";
+		}
+
+		float fov = 45.0f;
+		float nearClip = 0.1f;
+		float farClip = 6000.0f;
+		if (state.context != nullptr && state.context->cameraLights.camera != nullptr)
+		{
+			Camera& camera = *state.context->cameraLights.camera;
+			nearClip = camera.mNear;
+			farClip = camera.mFar;
+			if (auto* perspective = dynamic_cast<PerspectiveCamera*>(&camera))
+			{
+				fov = perspective->mFovy;
+			}
+		}
+
+		const auto& cameraState = cameraRuntime();
+		document.hasCameraRig = true;
+		document.cameraRig = GL_SOLAR::cameraRigFromOrbit(
+			cameraState.rig,
+			cameraState.focusIndex,
+			cameraState.focusYawOffsetDegrees,
+			fov,
+			nearClip,
+			farClip);
+
+		if (error != nullptr)
+		{
+			error->clear();
+		}
+		return true;
+	}
+
+	bool RuntimeSolarSystemVerification::applySceneState(
+		const GLengine::Serialization::SceneAsset& document,
+		GLframework::AppRuntimeContext& context,
+		std::string* error)
+	{
+		if (!document.hasSolarGenerator)
+		{
+			if (error != nullptr)
+			{
+				*error = "applySceneState requires a [scene.generator.solar] section";
+			}
+			return false;
+		}
+
+		auto renderer = context.renderResources.renderer();
+		if (!renderer)
+		{
+			if (error != nullptr)
+			{
+				*error = "applySceneState requires a renderer";
+			}
+			return false;
+		}
+
+		const GL_SOLAR::SolarSystemBuildOptions options =
+			GL_SOLAR::buildOptionsFromDocument(document.solarGenerator);
+
+		auto scene = std::make_shared<GLframework::Scene>();
+		scene->setName("Solar System Scene");
+		context.renderResources.sceneOffScreen() = scene;
+
+		GL_SOLAR::SolarSystemBuildResult build = GL_SOLAR::buildSolarSystem(
+			*renderer,
+			*scene,
+			options);
+		build.simulationTimeSeconds = document.solarGenerator.simTime;
+		build.timeScale = document.solarGenerator.timeScale;
+		build.orbitRadiusScale = document.solarGenerator.orbitRadiusScale;
+		build.orbitSpacing = document.solarGenerator.orbitSpacing;
+
+		configureSunLighting(context);
+
+		auto& state = runtimeState();
+		state.active = true;
+		state.build = build;
+		state.context = &context;
+		state.realScale = options.realScale;
+		state.beltEnabled = options.beltEnabled;
+		state.beltDensity = options.beltDensity;
+		state.beltCastShadows = options.beltCastShadows;
+		state.options = options;
+
+		// The solar profile always tone-maps with Reinhard; the document may
+		// override the exposure through [scene.settings].
+		auto& postProcess = context.profiles.postProcessSettings();
+		state.postProcess = &postProcess;
+		postProcess.toneMappingMode = GLframework::ToneMappingMode::Reinhard;
+		postProcess.exposure = GLengine::Serialization::SceneSettings::readFrom(document.settings).postExposure;
+
+		auto& cameraState = cameraRuntime();
+		cameraState.transitioning = false;
+		cameraState.transitionElapsedSeconds = 0.0f;
+		cameraState.transitionDurationSeconds = 0.0f;
+		cameraState.ready = true;
+
+		GL_SOLAR::OrbitCameraRig rig{};
+		rig.minDistance = 0.05f;
+		rig.maxDistance = 20000.0f;
+		int focusIndex = -1;
+		float focusYawOffset = cameraState.focusYawOffsetDegrees;
+		if (document.hasCameraRig)
+		{
+			if (!GL_SOLAR::orbitFromCameraRig(document.cameraRig, &rig, &focusIndex, &focusYawOffset))
+			{
+				if (error != nullptr)
+				{
+					*error = "invalid [scene.camera] rig (mode is not 'orbit' or a field is not finite)";
+				}
+				return false;
+			}
+		}
+		else
+		{
+			rig.distance = build.overviewDistance;
+			rig.yawDegrees = kOverviewYawDegrees;
+			rig.pitchDegrees = kOverviewPitchDegrees;
+			focusIndex = -1;
+		}
+
+		cameraState.rig = rig;
+		cameraState.focusIndex = focusIndex;
+		cameraState.focusYawOffsetDegrees = focusYawOffset;
+		cameraState.desiredYawDegrees = rig.yawDegrees;
+		cameraState.desiredPitchDegrees = rig.pitchDegrees;
+		if (focusIndex >= 0)
+		{
+			cameraState.rig.target = bodyPosition(focusIndex);
+		}
+
+		if (context.cameraLights.camera != nullptr)
+		{
+			Camera& camera = *context.cameraLights.camera;
+			camera.mNear = document.hasCameraRig ? document.cameraRig.nearClip : 0.1f;
+			camera.mFar = document.hasCameraRig ? document.cameraRig.farClip : 6000.0f;
+			if (auto* perspective = dynamic_cast<PerspectiveCamera*>(&camera))
+			{
+				perspective->mFovy = document.hasCameraRig ? document.cameraRig.fov : 45.0f;
+			}
+			GL_SOLAR::applyRigToCamera(cameraState.rig, camera);
+		}
+
+		std::cout << GL_SOLAR::formatSolarSystemStats(build) << std::endl;
+		if (error != nullptr)
+		{
+			error->clear();
+		}
+		return true;
+	}
+
+	bool RuntimeSolarSystemVerification::loadSolarSceneDocument(
+		GLframework::AppRuntimeContext& context,
+		const std::string& path,
+		GL_SOLAR::SolarSystemBuildResult* build,
+		std::string* error)
+	{
+		GLengine::Serialization::SceneAsset document{};
+		std::string readError;
+		if (!GLengine::Serialization::SceneAsset::read(path, document, &readError))
+		{
+			if (error != nullptr)
+			{
+				*error = readError;
+			}
+			return false;
+		}
+		if (!document.hasSolarGenerator)
+		{
+			if (error != nullptr)
+			{
+				*error = "scene '" + path + "' has no [scene.generator.solar] section";
+			}
+			return false;
+		}
+		if (!applySceneState(document, context, error))
+		{
+			return false;
+		}
+		if (build != nullptr)
+		{
+			*build = runtimeState().build;
+		}
+		return true;
 	}
 
 	void RuntimeSolarSystemVerification::enableGpuTimingProbe(
@@ -1098,9 +1320,6 @@ namespace GL_RUNTIME
 		}
 	}
 }
-
-
-
 
 
 
