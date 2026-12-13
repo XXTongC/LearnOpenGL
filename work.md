@@ -1,4 +1,4 @@
-﻿# 重构工作文档
+# 重构工作文档
 
 ## 目的
 
@@ -11718,3 +11718,10 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - 34 模式回归：`tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式全 exit=0；8 条 solar 基线未重采，PBR/legacy 基线未变）。
 - 06 新增「3. P3 文档层收尾回归」（汇总 11 条实际输出行 + 34 模式结论），并将交互手测清单移到「4. 附录：手工验收清单（P3，未能自动化，需人工过一遍）」。
 - 限制：GUI 菜单/弹窗/相机视觉仅 8s 存活冒烟；`--scene=` 实跑 loaded 几何仍降级（P2-4 遗留）。
+
+### 2026-12-13 P4 版本迁移、负向校验与二进制归档（保存系统）
+
+- P4-1（AC-4）：新增 `engine/serialization/SceneAssetMigration.{h,cpp}`（格式/版本探测、`ScenePackage v1 -> scene.v1`、`scene.v1 -> scene.v2`、`migrateTextWithChain` 多跳迁移链与非破坏性内存加载）+ 两个旧档样本 `scene/samples/legacy_scene_v1.scene`、`scene/samples/legacy_scene_package_v1.scene`；新增 `--verify-scene-asset-migration`。
+- P4-2（AC-5）：加强 `engine/serialization/SceneAsset.cpp::fromText` 严格校验（必填 `[scene]` 头、schema/version 校验、正整数且不重复的段 id、非法 `geo:`/`mat:` 引用行号诊断）；新增 `--verify-scene-asset-negative` 覆盖 10 类负向场景；并借此暴露修复 `application/RuntimeSceneDocumentReload.cpp::captureCameraIntoDocument` 覆盖相机 `id`/`parent`/`name` 写出 `[scene.camera.0]` 的缺陷（ISS-S23）。
+- P4-3：新增无第三方依赖 `engine/serialization/SceneAssetBinaryArchive.{h,cpp}`（36B 头 `TX2SBIN\0` + FNV-1a 64 校验和，完整编码 `SceneAsset` 与 `unknownSections`）；新增 `--verify-scene-asset-binary` 验证往返、损坏拒绝与 1,000 对象大场景基准（bin 75,960B / 写 4ms 读 7ms vs text 165,317B / 写 64ms 读 91ms）。
+- 接线与回归：`text2.vcxproj`/`.filters` 登记新文件；`tools/verify_scene.ps1` 扩展至全部 14 个 scene 模式并全绿（`Scene verification: passed`）；34 模式 `tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`，8 条 solar 基线未重采。

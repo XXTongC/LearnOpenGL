@@ -4,10 +4,22 @@
     Runs the scene-serialization verification modes and fails on any non-passing line.
 
 .DESCRIPTION
-    verify_pbr.ps1 keeps owning the 34 rendering modes. This script covers the save-system
+    verify_pbr.ps1 keeps owning the 34 rendering modes. This script covers all 14 save-system
     modes that live in the executable but not in that table:
         --verify-scene-geometry-source   geometry recipe / bounds / archive roundtrip / negative cases
         --verify-scene-path-layer        project root, game:/ paths, atomic write, backups, assets hash
+        --verify-scene-asset-roundtrip   SceneAsset v2 text/file roundtrip + unknown section preservation
+        --verify-scene-asset-build       SceneAsset -> World build, material/texture/loaded mesh/manifest
+        --verify-world-scene-builder     World -> render Scene bridge counts & hierarchy
+        --verify-scene-project-root      --project / TEXT2_PROJECT_ROOT & game:/ scene resolution
+        --verify-scene-document          SceneDocument new/open/save/dirty lifecycle
+        --verify-editor-document         EditorDocument recent/autosave/undo dirty integration
+        --verify-editor-file-menu        EditorFileMenu actions & unsaved-changes decisions
+        --verify-editor-autosave         EditorAutosave edit/time triggers & crash recovery
+        --verify-scene-document-reload   save -> reopen -> rebuild World/Scene -> camera restore (AC-3)
+        --verify-scene-asset-migration   scene.v1 & scenePackage.v1 -> v2 migration chain (AC-4)
+        --verify-scene-asset-negative    strict schema/version/id/parent/cycle/missing-asset negative cases (AC-5)
+        --verify-scene-asset-binary      binary archive roundtrip, corruption rejection & 1k-object benchmark
 
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify_scene.ps1
@@ -69,7 +81,19 @@ function Invoke-SceneMode {
 $failed = $false
 $checks = @(
     @{ Mode = "--verify-scene-geometry-source"; Expect = @("Scene geometry source stats:.*passed=yes", "Scene archive roundtrip stats:.*passed=yes", "Scene archive negative stats:.*passed=yes") },
-    @{ Mode = "--verify-scene-path-layer"; Expect = @("Scene path layer stats:.*passed=yes") }
+    @{ Mode = "--verify-scene-path-layer"; Expect = @("Scene path layer stats:.*passed=yes") },
+    @{ Mode = "--verify-scene-asset-roundtrip"; Expect = @("Scene asset round trip stats:.*passed=yes") },
+    @{ Mode = "--verify-scene-asset-build"; Expect = @("Scene asset build stats:.*passed=yes") },
+    @{ Mode = "--verify-world-scene-builder"; Expect = @("World scene builder stats:.*passed=yes") },
+    @{ Mode = "--verify-scene-project-root"; Expect = @("Scene project root stats:.*passed=yes") },
+    @{ Mode = "--verify-scene-document"; Expect = @("Scene document stats:.*passed=yes") },
+    @{ Mode = "--verify-editor-document"; Expect = @("Editor document stats:.*passed=yes") },
+    @{ Mode = "--verify-editor-file-menu"; Expect = @("Editor file menu stats:.*passed=yes") },
+    @{ Mode = "--verify-editor-autosave"; Expect = @("Editor autosave stats:.*passed=yes") },
+    @{ Mode = "--verify-scene-document-reload"; Expect = @("Scene document reload stats:.*passed=yes") },
+    @{ Mode = "--verify-scene-asset-migration"; Expect = @("Scene asset migration stats:.*passed=yes") },
+    @{ Mode = "--verify-scene-asset-negative"; Expect = @("Scene asset negative stats:.*passed=yes") },
+    @{ Mode = "--verify-scene-asset-binary"; Expect = @("Scene asset binary stats:.*passed=yes") }
 )
 
 foreach ($check in $checks) {

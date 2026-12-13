@@ -68,6 +68,9 @@ namespace
 		bool sceneEditorFileMenu{ false };
 		bool sceneEditorAutosave{ false };
 		bool sceneDocumentReload{ false };
+		bool sceneAssetMigration{ false };
+		bool sceneAssetNegative{ false };
+		bool sceneAssetBinary{ false };
 	};
 
 	constexpr unsigned int kDeferredPbrOptions =
@@ -120,6 +123,9 @@ namespace
 { "--verify-editor-file-menu", "out/editor_file_menu_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, false, false, true },
 		{ "--verify-editor-autosave", "out/editor_autosave_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, false, false, false, true },
 		{ "--verify-scene-document-reload", "out/scene_document_reload_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, false, false, false, false, true },
+		{ "--verify-scene-asset-migration", "out/scene_asset_migration_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true },
+		{ "--verify-scene-asset-negative", "out/scene_asset_negative_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true },
+		{ "--verify-scene-asset-binary", "out/scene_asset_binary_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true },
 		{ "--verify-solar-system", "out/solar_system_verification.ppm", OptionSolarSystemScene },
 		{ "--verify-solar-system-earth", "out/solar_system_earth_verification.ppm", OptionSolarSystemScene | OptionSolarSystemEarthFocus },
 		{ "--verify-solar-system-jupiter", "out/solar_system_jupiter_verification.ppm", OptionSolarSystemScene | OptionSolarSystemJupiterFocus },
@@ -265,6 +271,9 @@ namespace
 scene.enableEditorFileMenu |= mode.sceneEditorFileMenu;
 scene.enableEditorAutosave |= mode.sceneEditorAutosave;
 		scene.enableSceneDocumentReload |= mode.sceneDocumentReload;
+		scene.enableAssetMigration |= mode.sceneAssetMigration;
+		scene.enableAssetNegative |= mode.sceneAssetNegative;
+		scene.enableAssetBinary |= mode.sceneAssetBinary;
 	}
 
 	bool applyRequestedRuntimeVerificationModes(

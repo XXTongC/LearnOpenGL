@@ -1,0 +1,48 @@
+[scene]
+schema=engine.sceneAsset.v1
+version=1
+name="Legacy Scene V1 Sample"
+
+[scene.settings]
+ambient=0.25 0.28 0.35
+exposure=1.25
+toneMapping=1
+background=starfield
+
+[scene.geometry.1]
+kind=sphere
+radius=1.5
+latitude=16
+longitude=24
+
+[scene.material.1]
+type=PBR
+name="Legacy Brass"
+roughness=0.35
+metallic=0.85
+
+[scene.light.1]
+class=DirectionalLight
+name="Legacy Sun"
+parent=0
+location=0.0 10.0 5.0
+rotation=-45.0 30.0 0.0
+color=1.0 0.96 0.9
+intensity=2.0
+
+[scene.camera.1]
+class=PerspectiveCamera
+name="Legacy Cam"
+parent=0
+location=0.0 2.0 8.0
+fov=50.0
+
+[scene.object.1]
+class=Mesh
+name="Legacy Orb"
+parent=0
+location=1.0 2.0 3.0
+rotation=0.0 45.0 0.0
+scale=1.0 1.0 1.0
+geo=1
+mat=1

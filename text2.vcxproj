@@ -155,6 +155,8 @@
     <ClCompile Include="engine\serialization\GeometrySource.cpp" />
     <ClCompile Include="engine\serialization\SceneArchive.cpp" />
 <ClCompile Include="engine\serialization\SceneAsset.cpp" />
+    <ClCompile Include="engine\serialization\SceneAssetMigration.cpp" />
+    <ClCompile Include="engine\serialization\SceneAssetBinaryArchive.cpp" />
     <ClCompile Include="engine\serialization\SceneDocument.cpp" />
 <ClCompile Include="engine\serialization\SceneAssetWorldBuilder.cpp" />
     <ClCompile Include="application\RuntimeSceneAssetPreparation.cpp" />
@@ -469,6 +471,8 @@
     <ClInclude Include="engine\serialization\GeometrySource.h" />
     <ClInclude Include="engine\serialization\SceneArchive.h" />
 <ClInclude Include="engine\serialization\SceneAsset.h" />
+    <ClInclude Include="engine\serialization\SceneAssetMigration.h" />
+    <ClInclude Include="engine\serialization\SceneAssetBinaryArchive.h" />
     <ClInclude Include="engine\serialization\SceneDocument.h" />
 <ClInclude Include="engine\serialization\SceneAssetWorldBuilder.h" />
     <ClInclude Include="application\RuntimeSceneAssetPreparation.h" />

@@ -4,6 +4,7 @@
 #include <cctype>
 #include <fstream>
 #include <iomanip>
+#include <set>
 #include <sstream>
 
 namespace
@@ -838,7 +839,18 @@ namespace GLengine
 			enum class Target { None, Scene, Settings, Geometry, Material, AssetManifest, Light, Camera, Object, Unknown };
 
 			SceneAsset asset;
+			asset.schema.clear();
+			asset.version = 0;
 			Target target = Target::None;
+			bool sawSceneSection = false;
+			bool hasSchema = false;
+			bool hasVersion = false;
+			std::set<int> seenGeometryIds;
+			std::set<int> seenMaterialIds;
+			std::set<int> seenAssetIds;
+			std::set<int> seenLightIds;
+			std::set<int> seenCameraIds;
+			std::set<int> seenObjectIds;
 			SceneAssetObject* currentObject = nullptr;
 			SceneAssetGeometry* currentGeometry = nullptr;
 			SceneAssetMaterial* currentMaterial = nullptr;
@@ -880,6 +892,7 @@ namespace GLengine
 					const std::string header = raw.substr(1, close - 1);
 					if (header == "scene")
 					{
+						sawSceneSection = true;
 						target = Target::Scene;
 						currentObject = nullptr;
 					}
@@ -891,11 +904,19 @@ namespace GLengine
 					else if (startsWith(header, "scene.geometry."))
 					{
 						int id = 0;
-						if (!parseInteger(header.substr(std::string("scene.geometry.").size()), &id))
+						if (!parseInteger(header.substr(std::string("scene.geometry.").size()), &id) || id <= 0)
 						{
 							if (error != nullptr)
 							{
 								*error = "line " + std::to_string(lineNumber) + ": bad geometry id in section header";
+							}
+							return false;
+						}
+						if (!seenGeometryIds.insert(id).second)
+						{
+							if (error != nullptr)
+							{
+								*error = "line " + std::to_string(lineNumber) + ": duplicate geometry id " + std::to_string(id);
 							}
 							return false;
 						}
@@ -910,11 +931,19 @@ namespace GLengine
 					else if (startsWith(header, "scene.material."))
 					{
 						int id = 0;
-						if (!parseInteger(header.substr(std::string("scene.material.").size()), &id))
+						if (!parseInteger(header.substr(std::string("scene.material.").size()), &id) || id <= 0)
 						{
 							if (error != nullptr)
 							{
 								*error = "line " + std::to_string(lineNumber) + ": bad material id in section header";
+							}
+							return false;
+						}
+						if (!seenMaterialIds.insert(id).second)
+						{
+							if (error != nullptr)
+							{
+								*error = "line " + std::to_string(lineNumber) + ": duplicate material id " + std::to_string(id);
 							}
 							return false;
 						}
@@ -929,11 +958,19 @@ namespace GLengine
 					else if (startsWith(header, "scene.asset."))
 					{
 						int id = 0;
-						if (!parseInteger(header.substr(std::string("scene.asset.").size()), &id))
+						if (!parseInteger(header.substr(std::string("scene.asset.").size()), &id) || id <= 0)
 						{
 							if (error != nullptr)
 							{
 								*error = "line " + std::to_string(lineNumber) + ": bad asset id in section header";
+							}
+							return false;
+						}
+						if (!seenAssetIds.insert(id).second)
+						{
+							if (error != nullptr)
+							{
+								*error = "line " + std::to_string(lineNumber) + ": duplicate asset id " + std::to_string(id);
 							}
 							return false;
 						}
@@ -949,11 +986,19 @@ namespace GLengine
 					else if (startsWith(header, "scene.light."))
 					{
 						int id = 0;
-						if (!parseInteger(header.substr(std::string("scene.light.").size()), &id))
+						if (!parseInteger(header.substr(std::string("scene.light.").size()), &id) || id <= 0)
 						{
 							if (error != nullptr)
 							{
 								*error = "line " + std::to_string(lineNumber) + ": bad light id in section header";
+							}
+							return false;
+						}
+						if (!seenLightIds.insert(id).second)
+						{
+							if (error != nullptr)
+							{
+								*error = "line " + std::to_string(lineNumber) + ": duplicate light id " + std::to_string(id);
 							}
 							return false;
 						}
@@ -968,11 +1013,19 @@ namespace GLengine
 					else if (startsWith(header, "scene.camera."))
 					{
 						int id = 0;
-						if (!parseInteger(header.substr(std::string("scene.camera.").size()), &id))
+						if (!parseInteger(header.substr(std::string("scene.camera.").size()), &id) || id <= 0)
 						{
 							if (error != nullptr)
 							{
 								*error = "line " + std::to_string(lineNumber) + ": bad camera id in section header";
+							}
+							return false;
+						}
+						if (!seenCameraIds.insert(id).second)
+						{
+							if (error != nullptr)
+							{
+								*error = "line " + std::to_string(lineNumber) + ": duplicate camera id " + std::to_string(id);
 							}
 							return false;
 						}
@@ -987,11 +1040,19 @@ namespace GLengine
 					else if (startsWith(header, "scene.object."))
 					{
 						int id = 0;
-						if (!parseInteger(header.substr(std::string("scene.object.").size()), &id))
+						if (!parseInteger(header.substr(std::string("scene.object.").size()), &id) || id <= 0)
 						{
 							if (error != nullptr)
 							{
 								*error = "line " + std::to_string(lineNumber) + ": bad object id in section header";
+							}
+							return false;
+						}
+						if (!seenObjectIds.insert(id).second)
+						{
+							if (error != nullptr)
+							{
+								*error = "line " + std::to_string(lineNumber) + ": duplicate object id " + std::to_string(id);
 							}
 							return false;
 						}
@@ -1030,8 +1091,16 @@ namespace GLengine
 
 				if (target == Target::Scene)
 				{
-					if (key == "schema") { asset.schema = value; }
-					else if (key == "version") { if (!parseInteger(value, &asset.version)) { return false; } }
+					if (key == "schema") { asset.schema = value; hasSchema = true; }
+					else if (key == "version")
+					{
+						if (!parseInteger(value, &asset.version))
+						{
+							if (error != nullptr) { *error = "line " + std::to_string(lineNumber) + ": invalid scene version '" + value + "'"; }
+							return false;
+						}
+						hasVersion = true;
+					}
 					else if (key == "id") { asset.id = value; }
 					else if (key == "mode") { asset.mode = value; }
 					else if (key == "name") { asset.name = valueText(value); }
@@ -1133,20 +1202,44 @@ namespace GLengine
 					else if (key == "geometry")
 					{
 						const int id = parseReference(value, "geo:");
-						if (id < 0) { return false; }
+						if (id < 0)
+						{
+							if (error != nullptr) { *error = "line " + std::to_string(lineNumber) + ": invalid geometry ref '" + value + "'"; }
+							return false;
+						}
 						currentObject->geometry = id;
 					}
 					else if (key == "material")
 					{
 						const int id = parseReference(value, "mat:");
-						if (id < 0) { return false; }
+						if (id < 0)
+						{
+							if (error != nullptr) { *error = "line " + std::to_string(lineNumber) + ": invalid material ref '" + value + "'"; }
+							return false;
+						}
 						currentObject->material = id;
 					}
 					continue;
 				}
 			}
 
-			if (asset.version != kVersion)
+			if (!sawSceneSection)
+			{
+				if (error != nullptr)
+				{
+					*error = "missing [scene] header section";
+				}
+				return false;
+			}
+			if (!hasSchema || asset.schema != "engine.scene")
+			{
+				if (error != nullptr)
+				{
+					*error = "unsupported or missing scene schema '" + asset.schema + "'";
+				}
+				return false;
+			}
+			if (!hasVersion || asset.version != kVersion)
 			{
 				if (error != nullptr)
 				{

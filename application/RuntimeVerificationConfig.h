@@ -55,6 +55,15 @@ namespace GL_RUNTIME
 		// Scene through WorldSceneBuilder; the mesh/light/camera counts must match
 		// the document declaration.
 		bool enableWorldSceneBuilder{ false };
+		// P4-1: legacy scene migration chain (scenePackage.v1 / scene.v1 -> v2,
+		// plus multi-hop chain and non-destructive guarantees, AC-4).
+		bool enableAssetMigration{ false };
+		// P4-2: strict negative cases (bad schema, bad version, duplicate ids,
+		// dangling parent, parent cycle, missing assets, AC-5).
+		bool enableAssetNegative{ false };
+		// P4-3: binary SceneAsset archive round-trip, corruption rejection and
+		// 1,000-object large scene performance benchmark.
+		bool enableAssetBinary{ false };
 	};
 
 	struct RuntimeSolarSystemVerificationConfig

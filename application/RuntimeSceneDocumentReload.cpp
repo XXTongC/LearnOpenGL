@@ -1,4 +1,4 @@
-﻿#include "RuntimeSceneDocumentReload.h"
+#include "RuntimeSceneDocumentReload.h"
 
 #include <memory>
 
@@ -70,18 +70,18 @@ bool GL_RUNTIME::captureCameraIntoDocument(
 	}
 
 	const bool hadCamera = !asset.cameras.empty();
-	GLengine::Serialization::SceneAssetCamera target = hadCamera
-		? asset.cameras.front()
-		: GLengine::Serialization::SceneAssetCamera{};
-	if (!hadCamera)
-	{
-		target.id = 1;
-	}
-	if (target.name.empty())
-	{
-		target.name = "Main Camera";
-	}
-	target = describeCamera(*camera);
+	const int preservedId = (hadCamera && asset.cameras.front().id > 0)
+		? asset.cameras.front().id
+		: 1;
+	const int preservedParent = hadCamera ? asset.cameras.front().parent : 0;
+	const std::string preservedName = (hadCamera && !asset.cameras.front().name.empty())
+		? asset.cameras.front().name
+		: "Main Camera";
+
+	GLengine::Serialization::SceneAssetCamera target = describeCamera(*camera);
+	target.id = preservedId;
+	target.parent = preservedParent;
+	target.name = preservedName;
 	if (target.fov <= 0.0f)
 	{
 		target.fov = kDefaultCameraFov;

@@ -1,4 +1,4 @@
-﻿# 已完成事项记录
+# 已完成事项记录
 
 ## 2026-04-02
 
@@ -8589,3 +8589,5 @@
 第 614 轮（2026-12-13）：保存系统 P3-4 —— 新增 application/RuntimeSceneDocumentReload.{h,cpp}（captureCameraIntoDocument/applyDocumentCamera/reloadSceneFromDocument：SceneAsset→World→WorldSceneBuilder 渲染 Scene 重建 + 相机复位/无相机段回 overview pos(0,0,5)/fov60）；EditorFileMenu 增 beforeSave/afterOpen 钩子（保存前同步相机、打开/恢复后重建），EditorPanelCoordinator + `--use-world-scene-builder` 路径接线；新增 --verify-scene-document-reload（documentEqual/相机字段/transform/场景重建/defaultCamera）passed=yes；scene 10 验证全 passed、34 模式 Result: passed、8 条 solar 基线未重采；限制：--scene= 的 loaded 几何仍降级（buildContext.assets 未接）。
 
 第 615 轮（2026-12-13）：保存系统 P3-5 文档层收尾回归 —— P3-4 提交 c9991c7 后重跑全套：scene 11 个验证模式（geometry source/path layer/asset roundtrip/asset build/world scene builder/scene document/editor document/editor file menu/editor autosave/project root/scene document reload）全部 passed=yes，34 模式 Result: passed、8 条 solar 基线未重采、PBR/legacy 基线零变化；06 新增 §3 回归章节汇总每条输出行、§4 手测清单附录（未能自动化，需人工过一遍）；限制：GUI 菜单/弹窗/相机视觉仅存活冒烟、--scene= 的 loaded 几何仍降级（P2-4 遗留）。
+
+第 616 轮（2026-12-13）：保存系统 P4 版本迁移、负向校验与二进制归档 —— 新增 SceneAssetMigration（v1/ScenePackage v1→v2 迁移链 + 多跳框架 + scene/samples 旧档样本，AC-4）、加强 SceneAsset::fromText 严格校验并修复 captureCameraIntoDocument 写出 [scene.camera.0] 的缺陷（ISS-S23，AC-5）、新增 SceneAssetBinaryArchive（TX2SBIN + FNV-1a 64 校验和，1k 对象二进制 75,960B/写4ms读7ms vs 文本 165,317B/写64ms读91ms）；接入 3 个新验证模式并将 verify_scene.ps1 扩至全部 14 个 scene 模式，14/14 `Scene verification: passed` 且 34 模式 `Result: passed`（基线未变）。

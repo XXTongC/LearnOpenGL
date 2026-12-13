@@ -1,6 +1,7 @@
-﻿#include "RuntimeSceneGeometrySourceVerification.h"
+#include "RuntimeSceneGeometrySourceVerification.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -19,6 +20,8 @@
 #include "../engine/serialization/SceneArchive.h"
 #include "../engine/serialization/MaterialFieldRegistry.h"
 #include "../engine/serialization/SceneAsset.h"
+#include "../engine/serialization/SceneAssetBinaryArchive.h"
+#include "../engine/serialization/SceneAssetMigration.h"
 #include "../engine/serialization/SceneDocument.h"
 #include "../engine/serialization/SceneAssetWorldBuilder.h"
 #include "../framework/geometry.h"
@@ -2330,6 +2333,525 @@ namespace
 			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
 		}
 	}
+
+	std::string resolveSampleScenePath(const std::string& relativePath)
+	{
+		namespace fs = std::filesystem;
+		const std::vector<fs::path> candidates = {
+			fs::path(relativePath),
+			fs::path("..") / relativePath,
+			fs::path("..") / ".." / relativePath
+		};
+		for (const fs::path& candidate : candidates)
+		{
+			std::error_code ec;
+			if (fs::exists(candidate, ec) && !ec)
+			{
+				return candidate.generic_string();
+			}
+		}
+		return relativePath;
+	}
+
+	// P4-1 (FR-9 / AC-4): verify scene.v1 -> v2 and scenePackage.v1 -> v1 -> v2
+	// migration chain, multi-hop extensibility (1->2->3), non-destructive disk
+	// behavior, and clean failure diagnostics.
+	void reportSceneAssetMigration(GLframework::AppRuntimeContext& context)
+	{
+		using GLengine::Serialization::SceneAsset;
+		using GLengine::Serialization::SceneAssetBuildContext;
+		using GLengine::Serialization::SceneAssetBuildStats;
+		using GLengine::Serialization::SceneAssetMigration;
+		using GLengine::Serialization::SceneAssetMigrationResult;
+		using GLengine::Serialization::SceneAssetMigrationStep;
+		using GLengine::Serialization::SceneAssetWorldBuilder;
+		using GLengine::Serialization::SceneSettings;
+
+		const std::string v1SamplePath = resolveSampleScenePath("scene/samples/legacy_scene_v1.scene");
+		const std::string pkgSamplePath = resolveSampleScenePath("scene/samples/legacy_scene_package_v1.scene");
+
+		const std::string v1HashBefore = SceneAsset::fileHash(v1SamplePath);
+		const std::string pkgHashBefore = SceneAsset::fileHash(pkgSamplePath);
+
+		SceneAsset v1Asset;
+		SceneAssetMigrationResult v1Report;
+		std::string v1Error;
+		const bool v1Loaded = SceneAssetMigration::loadAndMigrateFile(v1SamplePath, v1Asset, &v1Report, &v1Error);
+		const SceneSettings v1Settings = SceneSettings::readFrom(v1Asset.settings);
+
+		float v1Roughness = 0.0f;
+		float v1Metallic = 0.0f;
+		const bool v1MaterialParamsOk = !v1Asset.materials.empty()
+			&& v1Asset.materials[0].className == "PBR"
+			&& v1Asset.materials[0].parameters.getFloat("roughness", &v1Roughness)
+			&& v1Asset.materials[0].parameters.getFloat("metallic", &v1Metallic)
+			&& nearlyEqual(v1Roughness, 0.35f)
+			&& nearlyEqual(v1Metallic, 0.85f);
+
+		const bool v1FieldsOk = v1Loaded
+			&& v1Report.ok
+			&& v1Report.migrated
+			&& v1Report.sourceFormat == "scene.v1"
+			&& v1Report.sourceVersion == 1
+			&& v1Report.steps.size() == 1u
+			&& v1Asset.schema == "engine.scene"
+			&& v1Asset.version == SceneAsset::kVersion
+			&& v1Asset.name == "Legacy Scene V1 Sample"
+			&& nearlyEqual(v1Settings.ambientColor.x, 0.25f)
+			&& nearlyEqual(v1Settings.postExposure, 1.25f)
+			&& v1Settings.postToneMapping == 1
+			&& v1Asset.geometries.size() == 1u
+			&& v1MaterialParamsOk
+			&& v1Asset.lights.size() == 1u
+			&& v1Asset.cameras.size() == 1u
+			&& v1Asset.objects.size() == 1u
+			&& v1Asset.objects[0].geometry == 1
+			&& v1Asset.objects[0].material == 1
+			&& v1Asset.objects[0].castShadow
+			&& nearlyEqual(v1Asset.objects[0].position.x, 1.0f)
+			&& nearlyEqual(v1Asset.objects[0].position.y, 2.0f)
+			&& nearlyEqual(v1Asset.objects[0].position.z, 3.0f);
+
+		GLengine::World v1World("Migrated V1 World");
+		GLengine::AssetRegistry v1Assets;
+		SceneAssetBuildContext buildContext;
+		buildContext.renderer = context.renderResources.renderer().get();
+		buildContext.assets = &v1Assets;
+		SceneAssetBuildStats v1Stats;
+		std::string v1BuildError;
+		const bool v1BuildOk = v1Loaded
+			&& SceneAssetWorldBuilder::build(v1Asset, v1World, buildContext, &v1Stats, &v1BuildError)
+			&& v1Stats.meshesCreated == 1
+			&& v1Stats.lightsCreated == 1
+			&& v1Stats.camerasCreated == 1;
+
+		SceneAsset pkgAsset;
+		SceneAssetMigrationResult pkgReport;
+		std::string pkgError;
+		const bool pkgLoaded = SceneAssetMigration::loadAndMigrateFile(pkgSamplePath, pkgAsset, &pkgReport, &pkgError);
+		const bool pkgFieldsOk = pkgLoaded
+			&& pkgReport.ok
+			&& pkgReport.migrated
+			&& pkgReport.sourceFormat == "scenePackage.v1"
+			&& pkgReport.steps.size() == 2u
+			&& pkgAsset.version == SceneAsset::kVersion
+			&& pkgAsset.name == "Legacy Package World"
+			&& pkgAsset.objects.size() == 2u
+			&& pkgAsset.objects[0].parent == 0
+			&& pkgAsset.objects[1].parent == 1
+			&& pkgAsset.lights.size() == 1u
+			&& pkgAsset.cameras.size() == 1u
+			&& pkgAsset.assets.size() == 1u;
+
+		GLengine::World pkgWorld("Migrated Package World");
+		GLengine::AssetRegistry pkgAssets;
+		buildContext.assets = &pkgAssets;
+		SceneAssetBuildStats pkgStats;
+		std::string pkgBuildError;
+		const bool pkgBuildOk = pkgLoaded
+			&& SceneAssetWorldBuilder::build(pkgAsset, pkgWorld, buildContext, &pkgStats, &pkgBuildError)
+			&& pkgStats.actorsCreated == 4
+			&& pkgStats.parentLinks == 1
+			&& pkgStats.lightsCreated == 1
+			&& pkgStats.camerasCreated == 1;
+
+		const bool nonDestructiveOk = !v1HashBefore.empty()
+			&& v1HashBefore == SceneAsset::fileHash(v1SamplePath)
+			&& !pkgHashBefore.empty()
+			&& pkgHashBefore == SceneAsset::fileHash(pkgSamplePath);
+
+		// Verify multi-hop chain extensibility (1 -> 2 -> 3) with a synthetic 2 -> 3 step.
+		std::vector<SceneAssetMigrationStep> extendedSteps = SceneAssetMigration::defaultSteps();
+		extendedSteps.push_back(SceneAssetMigrationStep{
+			2,
+			3,
+			"synthetic engine.scene v2 -> v3",
+			[](const std::string& input, std::string& output, std::vector<std::string>&, std::string*) -> bool
+			{
+				output = input;
+				const std::size_t pos = output.find("version=2");
+				if (pos == std::string::npos) { return false; }
+				output.replace(pos, std::string("version=2").size(), "version=3");
+				return true;
+			}
+		});
+		const SceneAssetMigrationResult multiHop = SceneAssetMigration::migrateTextWithChain(
+			"[scene]\nschema=engine.scene\nversion=1\nname=\"MultiHop\"\n", 3, extendedSteps);
+		const bool multiHopOk = multiHop.ok
+			&& multiHop.migrated
+			&& multiHop.steps.size() == 2u
+			&& multiHop.migratedText.find("version=3") != std::string::npos;
+
+		// Failure cases must report clear errors and return ok=false.
+		const SceneAssetMigrationResult futureRejected = SceneAssetMigration::migrateText(
+			"[scene]\nschema=engine.scene\nversion=99\nname=\"Future\"\n", SceneAsset::kVersion);
+		const SceneAssetMigrationResult corruptRejected = SceneAssetMigration::migrateText(
+			"not a scene file at all\n", SceneAsset::kVersion);
+		const bool failureCasesOk = !futureRejected.ok && !futureRejected.error.empty()
+			&& !corruptRejected.ok && !corruptRejected.error.empty();
+
+		const bool passed = v1FieldsOk && v1BuildOk && pkgFieldsOk && pkgBuildOk
+			&& nonDestructiveOk && multiHopOk && failureCasesOk;
+
+		std::string report = "Scene asset migration stats: v1=" + std::string(v1FieldsOk ? "yes" : "no")
+			+ ", v1Build=" + (v1BuildOk ? "yes" : "no")
+			+ ", pkgV1=" + (pkgFieldsOk ? "yes" : "no")
+			+ ", pkgBuild=" + (pkgBuildOk ? "yes" : "no")
+			+ ", nonDestructive=" + (nonDestructiveOk ? "yes" : "no")
+			+ ", multiHop=" + (multiHopOk ? "yes" : "no")
+			+ ", failureRejected=" + (failureCasesOk ? "yes" : "no")
+			+ ", passed=" + (passed ? "yes" : "no");
+		if (!passed)
+		{
+			const std::string detail = !v1Error.empty() ? v1Error
+				: (!v1BuildError.empty() ? v1BuildError
+				: (!pkgError.empty() ? pkgError : pkgBuildError));
+			report += ", error=" + (detail.empty() ? std::string("assertion-failed") : detail);
+		}
+		reportLine(report);
+		if (!passed)
+		{
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+		}
+	}
+
+	// P4-2 (AC-5): strict negative tests for bad schema, bad version, missing
+	// header, duplicate section ids, malformed syntax, dangling parent, parent
+	// cycle, and missing/tampered assets.
+	void reportSceneAssetNegative(GLframework::AppRuntimeContext& context)
+	{
+		using GLengine::Serialization::SceneAsset;
+		using GLengine::Serialization::SceneAssetAssetManifest;
+		using GLengine::Serialization::SceneAssetBuildContext;
+		using GLengine::Serialization::SceneAssetBuildStats;
+		using GLengine::Serialization::SceneAssetObject;
+		using GLengine::Serialization::SceneAssetWorldBuilder;
+
+		SceneAsset parsed;
+		std::string error;
+
+		const bool missingHeaderRejected = !SceneAsset::fromText(
+			"[scene.object.1]\nclass=Object\nname=Orphan\n", parsed, &error) && !error.empty();
+
+		error.clear();
+		const bool badSchemaRejected = !SceneAsset::fromText(
+			"[scene]\nschema=bad.schema\nversion=2\nname=Bad\n", parsed, &error) && !error.empty();
+
+		error.clear();
+		const bool badVersionRejected = !SceneAsset::fromText(
+			"[scene]\nschema=engine.scene\nversion=99\nname=Future\n", parsed, &error) && !error.empty();
+
+		error.clear();
+		const bool dupObjectRejected = !SceneAsset::fromText(
+			"[scene]\nschema=engine.scene\nversion=2\nname=Dup\n"
+			"[scene.object.1]\nclass=Object\nname=A\n"
+			"[scene.object.1]\nclass=Object\nname=B\n",
+			parsed, &error) && error.find("duplicate object id") != std::string::npos;
+
+		error.clear();
+		const bool dupGeoRejected = !SceneAsset::fromText(
+			"[scene]\nschema=engine.scene\nversion=2\nname=DupGeo\n"
+			"[scene.geometry.1]\nkind=box\n"
+			"[scene.geometry.1]\nkind=sphere\n",
+			parsed, &error) && error.find("duplicate geometry id") != std::string::npos;
+
+		error.clear();
+		const bool dupMatRejected = !SceneAsset::fromText(
+			"[scene]\nschema=engine.scene\nversion=2\nname=DupMat\n"
+			"[scene.material.1]\nclass=PBR\n"
+			"[scene.material.1]\nclass=Phong\n",
+			parsed, &error) && error.find("duplicate material id") != std::string::npos;
+
+		error.clear();
+		const bool malformedRefRejected = !SceneAsset::fromText(
+			"[scene]\nschema=engine.scene\nversion=2\nname=BadRef\n"
+			"[scene.object.1]\nclass=Mesh\nname=X\ngeometry=badref\n",
+			parsed, &error) && !error.empty();
+
+		// Dangling parent -> build must reject with clear error.
+		SceneAsset danglingParent;
+		danglingParent.name = "Dangling Parent";
+		SceneAssetObject orphan;
+		orphan.id = 1;
+		orphan.className = "Object";
+		orphan.name = "Orphan";
+		orphan.parent = 999;
+		danglingParent.objects.push_back(orphan);
+		GLengine::World danglingParentWorld("Dangling Parent World");
+		SceneAssetBuildStats danglingParentStats;
+		std::string danglingParentError;
+		const bool danglingParentRejected = !SceneAssetWorldBuilder::build(
+			danglingParent, danglingParentWorld, &danglingParentStats, &danglingParentError)
+			&& !danglingParentError.empty();
+
+		// Parent cycle -> build must reject with clear error.
+		SceneAsset cycleAsset;
+		cycleAsset.name = "Cycle";
+		SceneAssetObject cycleA;
+		cycleA.id = 1;
+		cycleA.className = "Object";
+		cycleA.name = "A";
+		cycleA.parent = 2;
+		SceneAssetObject cycleB;
+		cycleB.id = 2;
+		cycleB.className = "Object";
+		cycleB.name = "B";
+		cycleB.parent = 1;
+		cycleAsset.objects.push_back(cycleA);
+		cycleAsset.objects.push_back(cycleB);
+		GLengine::World cycleWorld("Cycle World");
+		SceneAssetBuildStats cycleStats;
+		std::string cycleError;
+		const bool parentCycleRejected = !SceneAssetWorldBuilder::build(
+			cycleAsset, cycleWorld, &cycleStats, &cycleError)
+			&& !cycleError.empty();
+
+		// Missing asset & tampered manifest hash -> build degrades cleanly with diagnostics.
+		SceneAsset missingAssetDoc;
+		missingAssetDoc.name = "Missing Asset";
+		SceneAssetObject meshObj;
+		meshObj.id = 1;
+		meshObj.className = "Mesh";
+		meshObj.name = "Missing Mesh";
+		meshObj.geometry = 77;
+		meshObj.material = 88;
+		missingAssetDoc.objects.push_back(meshObj);
+		SceneAssetAssetManifest missingManifest;
+		missingManifest.id = 1;
+		missingManifest.kind = "texture";
+		missingManifest.path = "Texture/does_not_exist_p4.png";
+		missingManifest.handle = "asset:texture:p4:missing";
+		missingManifest.hash = "0000000000000000";
+		missingAssetDoc.assets.push_back(missingManifest);
+
+		GLengine::World missingWorld("Missing Asset World");
+		GLengine::AssetRegistry missingRegistry;
+		SceneAssetBuildContext ctx;
+		ctx.renderer = context.renderResources.renderer().get();
+		ctx.assets = &missingRegistry;
+		SceneAssetBuildStats missingStats;
+		std::string missingError;
+		const bool missingAssetDegraded = SceneAssetWorldBuilder::build(
+			missingAssetDoc, missingWorld, ctx, &missingStats, &missingError)
+			&& missingStats.unresolvedMissingDeclarations == 2
+			&& missingStats.assetMissingFiles == 1
+			&& missingStats.skippedMeshes == 1;
+
+		const bool passed = missingHeaderRejected && badSchemaRejected && badVersionRejected
+			&& dupObjectRejected && dupGeoRejected && dupMatRejected && malformedRefRejected
+			&& danglingParentRejected && parentCycleRejected && missingAssetDegraded;
+
+		reportLine("Scene asset negative stats: missingHeader=" + std::string(missingHeaderRejected ? "yes" : "no")
+			+ ", badSchema=" + (badSchemaRejected ? "yes" : "no")
+			+ ", badVersion=" + (badVersionRejected ? "yes" : "no")
+			+ ", dupObject=" + (dupObjectRejected ? "yes" : "no")
+			+ ", dupGeo=" + (dupGeoRejected ? "yes" : "no")
+			+ ", dupMat=" + (dupMatRejected ? "yes" : "no")
+			+ ", malformedRef=" + (malformedRefRejected ? "yes" : "no")
+			+ ", danglingParent=" + (danglingParentRejected ? "yes" : "no")
+			+ ", parentCycle=" + (parentCycleRejected ? "yes" : "no")
+			+ ", missingAssetDegraded=" + (missingAssetDegraded ? "yes" : "no")
+			+ ", passed=" + (passed ? "yes" : "no"));
+		if (!passed)
+		{
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+		}
+	}
+
+	// P4-3: binary SceneAsset archive round-trip, corruption rejection, and
+	// 1,000-object large scene performance benchmark (< 500ms budget).
+	void reportSceneAssetBinary()
+	{
+		using GLengine::Serialization::GeometrySource;
+		using GLengine::Serialization::SceneAsset;
+		using GLengine::Serialization::SceneAssetAssetManifest;
+		using GLengine::Serialization::SceneAssetBinaryArchive;
+		using GLengine::Serialization::SceneAssetCamera;
+		using GLengine::Serialization::SceneAssetGeometry;
+		using GLengine::Serialization::SceneAssetLight;
+		using GLengine::Serialization::SceneAssetMaterial;
+		using GLengine::Serialization::SceneAssetObject;
+		using GLengine::Serialization::SceneSettings;
+
+		// 1) Rich small scene round-trip + corruption rejection.
+		SceneAsset smallAsset;
+		smallAsset.id = "p4-binary-small";
+		smallAsset.name = "Binary Roundtrip Scene";
+		smallAsset.generator = "text2-refactor";
+		smallAsset.generatorVersion = "1.0";
+		SceneSettings settings;
+		settings.ambientColor = GLengine::Vector3(0.2f, 0.3f, 0.4f);
+		settings.ambientIntensity = 1.25f;
+		settings.postExposure = 1.1f;
+		settings.postToneMapping = 1;
+		settings.writeTo(smallAsset.settings);
+
+		SceneAssetGeometry geo1;
+		geo1.id = 1;
+		geo1.source = GeometrySource::irregularSphere(1.5f, 16, 24, 42u, 0.35f);
+		smallAsset.geometries.push_back(geo1);
+
+		SceneAssetMaterial mat1;
+		mat1.id = 1;
+		mat1.className = "PBR";
+		mat1.name = "Alloy";
+		mat1.parameters.setFloat("roughness", 0.25f);
+		mat1.parameters.setFloat("metallic", 0.9f);
+		mat1.parameters.setColor3("albedo", GLengine::Vector3(0.8f, 0.7f, 0.6f));
+		mat1.parameters.setString("texture.albedo", "asset:texture:alloy");
+		smallAsset.materials.push_back(mat1);
+
+		SceneAssetLight light1;
+		light1.id = 1;
+		light1.name = "Key";
+		light1.position = GLengine::Vector3(2.0f, 5.0f, 3.0f);
+		smallAsset.lights.push_back(light1);
+
+		SceneAssetCamera cam1;
+		cam1.id = 1;
+		cam1.name = "MainCam";
+		cam1.fov = 55.0f;
+		smallAsset.cameras.push_back(cam1);
+
+		SceneAssetAssetManifest man1;
+		man1.id = 1;
+		man1.kind = "texture";
+		man1.path = "Texture/earth/earth_daymap.jpg";
+		man1.handle = "asset:texture:alloy";
+		man1.hash = "0123456789abcdef";
+		smallAsset.assets.push_back(man1);
+
+		SceneAssetObject obj1;
+		obj1.id = 1;
+		obj1.className = "Mesh";
+		obj1.name = "Hero";
+		obj1.position = GLengine::Vector3(1.0f, 2.0f, 3.0f);
+		obj1.geometry = 1;
+		obj1.material = 1;
+		smallAsset.objects.push_back(obj1);
+		smallAsset.unknownSections.push_back("[scene.future.1]\nflag=1\n");
+
+		std::vector<uint8_t> smallBytes;
+		SceneAsset smallFromBytes;
+		std::string binError;
+		const bool memRoundTripOk = SceneAssetBinaryArchive::toBytes(smallAsset, smallBytes, &binError)
+			&& SceneAssetBinaryArchive::fromBytes(smallBytes, smallFromBytes, &binError)
+			&& smallFromBytes == smallAsset;
+
+		const std::string smallBinPath = "out/scene_asset_binary_small.sbin";
+		SceneAsset smallFromFile;
+		const bool fileRoundTripOk = SceneAssetBinaryArchive::writeFile(smallAsset, smallBinPath, &binError)
+			&& SceneAssetBinaryArchive::isBinaryFile(smallBinPath)
+			&& SceneAssetBinaryArchive::readFile(smallBinPath, smallFromFile, &binError)
+			&& smallFromFile == smallAsset;
+
+		// Corruption rejection: bad magic, truncated buffer, payload bit-flip.
+		std::vector<uint8_t> badMagic = smallBytes;
+		if (!badMagic.empty()) { badMagic[0] = 'X'; }
+		std::vector<uint8_t> truncated(smallBytes.begin(), smallBytes.begin() + std::min<std::size_t>(smallBytes.size() / 2u, smallBytes.size()));
+		std::vector<uint8_t> bitFlipped = smallBytes;
+		if (bitFlipped.size() > 40u) { bitFlipped.back() ^= 0x5Au; }
+
+		SceneAsset dummy;
+		std::string errA, errB, errC;
+		const bool corruptRejected = !SceneAssetBinaryArchive::fromBytes(badMagic, dummy, &errA) && !errA.empty()
+			&& !SceneAssetBinaryArchive::fromBytes(truncated, dummy, &errB) && !errB.empty()
+			&& !SceneAssetBinaryArchive::fromBytes(bitFlipped, dummy, &errC) && !errC.empty();
+
+		// 2) 1,000-object large scene benchmark (text vs binary).
+		constexpr int kLargeObjectCount = 1000;
+		SceneAsset largeAsset;
+		largeAsset.id = "p4-bench-1k";
+		largeAsset.name = "Large Scene 1000 Objects";
+		settings.writeTo(largeAsset.settings);
+		for (int g = 1; g <= 8; ++g)
+		{
+			SceneAssetGeometry geo;
+			geo.id = g;
+			geo.source = GeometrySource::box(1.0f * g, 1.0f, 1.0f);
+			largeAsset.geometries.push_back(geo);
+		}
+		for (int m = 1; m <= 8; ++m)
+		{
+			SceneAssetMaterial mat;
+			mat.id = m;
+			mat.className = "PBR";
+			mat.name = "Mat_" + std::to_string(m);
+			mat.parameters.setFloat("roughness", 0.1f * m);
+			mat.parameters.setFloat("metallic", 0.5f);
+			largeAsset.materials.push_back(mat);
+		}
+		for (int i = 1; i <= kLargeObjectCount; ++i)
+		{
+			SceneAssetObject obj;
+			obj.id = i;
+			obj.className = "Mesh";
+			obj.name = "Object_" + std::to_string(i);
+			obj.parent = (i > 1 && (i % 10 != 1)) ? (i - 1) : 0;
+			obj.position = GLengine::Vector3(static_cast<float>(i % 32) * 2.0f, 0.0f, static_cast<float>(i / 32) * 2.0f);
+			obj.rotation = GLengine::Vector3(0.0f, static_cast<float>((i * 17) % 360), 0.0f);
+			obj.scale = GLengine::Vector3(1.0f, 1.0f, 1.0f);
+			obj.geometry = ((i - 1) % 8) + 1;
+			obj.material = ((i - 1) % 8) + 1;
+			largeAsset.objects.push_back(obj);
+		}
+
+		const std::string largeTextPath = "out/scene_asset_bench_1k.scene";
+		const std::string largeBinPath = "out/scene_asset_bench_1k.sbin";
+
+		using Clock = std::chrono::steady_clock;
+		auto elapsedMs = [](Clock::time_point start, Clock::time_point end) -> double
+		{
+			return std::chrono::duration<double, std::milli>(end - start).count();
+		};
+
+		const auto t0 = Clock::now();
+		const bool textWriteOk = largeAsset.write(largeTextPath, &binError);
+		const auto t1 = Clock::now();
+		SceneAsset largeFromText;
+		const bool textReadOk = textWriteOk && SceneAsset::read(largeTextPath, largeFromText, &binError);
+		const auto t2 = Clock::now();
+
+		const bool binWriteOk = SceneAssetBinaryArchive::writeFile(largeAsset, largeBinPath, &binError);
+		const auto t3 = Clock::now();
+		SceneAsset largeFromBin;
+		const bool binReadOk = binWriteOk && SceneAssetBinaryArchive::readFile(largeBinPath, largeFromBin, &binError);
+		const auto t4 = Clock::now();
+
+		const double textWriteMs = elapsedMs(t0, t1);
+		const double textReadMs = elapsedMs(t1, t2);
+		const double binWriteMs = elapsedMs(t2, t3);
+		const double binReadMs = elapsedMs(t3, t4);
+
+		std::error_code sizeEc;
+		const auto textBytes = std::filesystem::file_size(largeTextPath, sizeEc);
+		const auto binBytes = std::filesystem::file_size(largeBinPath, sizeEc);
+
+		const bool largeEqualOk = textReadOk && binReadOk
+			&& largeFromBin == largeAsset
+			&& largeFromText.objects.size() == static_cast<std::size_t>(kLargeObjectCount);
+		const bool perfBudgetOk = binWriteMs < 500.0 && binReadMs < 500.0 && binBytes > 0 && binBytes < textBytes;
+
+		const bool passed = memRoundTripOk && fileRoundTripOk && corruptRejected && largeEqualOk && perfBudgetOk;
+
+		reportLine("Scene asset binary stats: memRoundTrip=" + std::string(memRoundTripOk ? "yes" : "no")
+			+ ", fileRoundTrip=" + (fileRoundTripOk ? "yes" : "no")
+			+ ", corruptRejected=" + (corruptRejected ? "yes" : "no")
+			+ ", objects=" + std::to_string(kLargeObjectCount)
+			+ ", largeEqual=" + (largeEqualOk ? "yes" : "no")
+			+ ", textBytes=" + std::to_string(textBytes)
+			+ ", binBytes=" + std::to_string(binBytes)
+			+ ", textWriteMs=" + std::to_string(static_cast<int>(textWriteMs))
+			+ ", textReadMs=" + std::to_string(static_cast<int>(textReadMs))
+			+ ", binWriteMs=" + std::to_string(static_cast<int>(binWriteMs))
+			+ ", binReadMs=" + std::to_string(static_cast<int>(binReadMs))
+			+ ", perfBudget=" + (perfBudgetOk ? "yes" : "no")
+			+ ", passed=" + (passed ? "yes" : "no"));
+		if (!passed)
+		{
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+		}
+	}
 }
 
 namespace GL_RUNTIME
@@ -2377,6 +2899,21 @@ namespace GL_RUNTIME
 		if (config.scene.enableSceneDocumentReload)
 		{
 			reportSceneDocumentReload(context);
+		}
+
+		if (config.scene.enableAssetMigration)
+		{
+			reportSceneAssetMigration(context);
+		}
+
+		if (config.scene.enableAssetNegative)
+		{
+			reportSceneAssetNegative(context);
+		}
+
+		if (config.scene.enableAssetBinary)
+		{
+			reportSceneAssetBinary();
 		}
 
 		if (!config.scene.enableGeometrySource)
