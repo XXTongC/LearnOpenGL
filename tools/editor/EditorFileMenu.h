@@ -108,6 +108,10 @@ namespace GL_EDITOR
 		const std::function<void(EditorDocument&)>& beforeSave = {},
 		const std::function<void(EditorDocument&)>& afterOpen = {},
 		const std::function<bool()>& consumeCloseRequest = {},
-		const std::function<void()>& requestWindowClose = {}
+		const std::function<void()>& requestWindowClose = {},
+		// F1: extra menus/status drawn inside the same main menu bar right after
+		// File (the bar window is reused; separate BeginMainMenuBar calls would
+		// restart the cursor and overlap).
+		const std::function<void()>& drawAdditionalMenus = {}
 	);
 }

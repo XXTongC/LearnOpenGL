@@ -89,6 +89,12 @@ namespace GL_EDITOR
 		bool mHasLastAutosaveTime{ false };
 		double mLastAutosaveTime{ 0.0 };
 		bool mAutosaveWritten{ false };
+		// Recovery is decided once, when the session starts: beginSession() marks
+		// the session dirty (clean=0) itself, so querying the marker again later
+		// would always claim "unclean" and pop the recovery prompt mid-session
+		// after the first autosave of the current session (ISS-E29).
+		bool mSessionStarted{ false };
+		bool mRecoveryAvailableAtStart{ false };
 		std::string mTrackedScenePath{};
 		std::string mTrackedMetaPath{};
 	};

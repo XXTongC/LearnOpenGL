@@ -190,6 +190,10 @@ bool GL_EDITOR::EditorAutosave::previousSessionWasUnclean() const
 
 void GL_EDITOR::EditorAutosave::beginSession(double nowSeconds, std::string* error)
 {
+	// Decide recovery BEFORE marking this session dirty: after that the marker
+	// always reads "unclean" and every autosave would look recoverable.
+	mRecoveryAvailableAtStart = offersRecovery();
+	mSessionStarted = true;
 	markSessionDirty(nowSeconds, error);
 	mEditsSinceAutosave = 0;
 	mLastDepth = 0;
@@ -377,6 +381,13 @@ bool GL_EDITOR::EditorAutosave::readNewestAutosave(AutosaveInfo& info) const
 
 bool GL_EDITOR::EditorAutosave::offersRecovery() const
 {
+	if (mSessionStarted)
+	{
+		// Snapshot taken by beginSession(), before this session marked itself
+		// dirty. Without the snapshot the current session's own autosave would
+		// re-open the recovery prompt mid-session (ISS-E29).
+		return mRecoveryAvailableAtStart;
+	}
 	AutosaveInfo info{};
 	if (!readNewestAutosave(info))
 	{

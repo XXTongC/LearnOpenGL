@@ -1,5 +1,9 @@
 #include "RuntimeEditorLifecycleState.h"
 
+#include <string>
+#include <utility>
+
+#include "../tools/editor/EditCommand.h"
 #include "../tools/editor/EditorSelectionState.h"
 #include "../tools/editor/EditorAutosave.h"
 #include "../tools/editor/EditorDocument.h"
@@ -67,9 +71,11 @@ namespace GL_RUNTIME
 	{
 		GL_EDITOR::SelectionContext selection{};
 		GL_EDITOR::EditTransactionLog editTransactions{};
+		GL_EDITOR::EditCommandStack editCommands{};
 		GL_EDITOR::EditorDocument editorDocument{ &editTransactions };
 		GL_EDITOR::EditorRecentFiles editorRecentFiles{};
 		GL_EDITOR::EditorAutosave editorAutosave{};
+		std::string editStatus{};
 		bool editorSessionActive{ false };
 		void* closeWindow{ nullptr };
 		bool closeRequested{ false };
@@ -118,6 +124,55 @@ namespace GL_RUNTIME
 	const GL_EDITOR::EditTransactionLog& RuntimeEditorLifecycleState::editTransactions() const
 	{
 		return mImpl->editTransactions;
+	}
+
+	GL_EDITOR::EditCommandStack& RuntimeEditorLifecycleState::editCommands()
+	{
+		return mImpl->editCommands;
+	}
+
+	const GL_EDITOR::EditCommandStack& RuntimeEditorLifecycleState::editCommands() const
+	{
+		return mImpl->editCommands;
+	}
+
+	void RuntimeEditorLifecycleState::markCommandEditDirty()
+	{
+		// Only the document identity is minted here; the camera path itself does
+		// not append a transaction record any more.
+		mImpl->editorDocument.markDirty();
+	}
+
+	void RuntimeEditorLifecycleState::reconcileDirtyAfterCommandStackChange()
+	{
+		GL_EDITOR::EditorDocument& document = mImpl->editorDocument;
+		GL_EDITOR::EditTransactionLog& transactions = mImpl->editTransactions;
+		// Clean means: the command stack is back at its save point *and* no
+		// transaction record was added since the last save (those belong to the
+		// paths that still record into the log and must keep the document dirty).
+		const bool commandsClean = !mImpl->editCommands.isDirty();
+		const bool noPendingRecords = transactions.getDepth() == document.savedDepth();
+		if (commandsClean && noPendingRecords)
+		{
+			if (transactions.isDirty())
+			{
+				transactions.markSaved();
+			}
+		}
+		else if (!transactions.isDirty())
+		{
+			transactions.markDirty();
+		}
+	}
+
+	void RuntimeEditorLifecycleState::setEditStatus(std::string status)
+	{
+		mImpl->editStatus = std::move(status);
+	}
+
+	const std::string& RuntimeEditorLifecycleState::editStatus() const
+	{
+		return mImpl->editStatus;
 	}
 
 	GL_EDITOR::EditorDocument& RuntimeEditorLifecycleState::editorDocument()

@@ -1,9 +1,11 @@
 #pragma once
 
 #include <memory>
+#include <string>
 
 namespace GL_EDITOR
 {
+	class EditCommandStack;
 	class EditTransactionLog;
 	class EditorAutosave;
 	class EditorDocument;
@@ -31,6 +33,25 @@ namespace GL_RUNTIME
 
 		GL_EDITOR::EditTransactionLog& editTransactions();
 		const GL_EDITOR::EditTransactionLog& editTransactions() const;
+
+		// F1: the camera edit path records into the command stack (single undo
+		// history, per-command dirty identity, retention limits). The transition-
+		// period EditTransactionLog stays attached to EditorDocument for the
+		// probes and the paths that still record there.
+		GL_EDITOR::EditCommandStack& editCommands();
+		const GL_EDITOR::EditCommandStack& editCommands() const;
+
+		// F1 dirty bridge: the command stack owns undo for the camera path, while
+		// EditorDocument still derives its clean/dirty identity from the
+		// transition-period transaction log. These helpers keep the two in step
+		// without writing camera undo records into the log.
+		void markCommandEditDirty();
+		void reconcileDirtyAfterCommandStackChange();
+
+		// Status line text for the Edit menu/status strip (undo/redo results and
+		// rejection reasons); empty when nothing has happened yet.
+		void setEditStatus(std::string status);
+		const std::string& editStatus() const;
 
 		GL_EDITOR::EditorDocument& editorDocument();
 		const GL_EDITOR::EditorDocument& editorDocument() const;

@@ -483,7 +483,8 @@ void GL_EDITOR::drawEditorFileMenu(
 	const std::function<void(EditorDocument&)>& beforeSave,
 	const std::function<void(EditorDocument&)>& afterOpen,
 	const std::function<bool()>& consumeCloseRequest,
-	const std::function<void()>& requestWindowClose
+	const std::function<void()>& requestWindowClose,
+	const std::function<void()>& drawAdditionalMenus
 )
 {
 	FileMenuUiState& state = fileMenuUiState();
@@ -561,6 +562,14 @@ void GL_EDITOR::drawEditorFileMenu(
 				ImGui::EndMenu();
 			}
 			ImGui::EndMenu();
+		}
+
+		// F1: caller-provided menus (Edit / undo / redo plus their status text)
+		// are drawn into this same bar so they continue after File instead of
+		// restarting the cursor in a second BeginMainMenuBar.
+		if (drawAdditionalMenus)
+		{
+			drawAdditionalMenus();
 		}
 
 		ImGui::Text("  %s", displayName(document).c_str());
