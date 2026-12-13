@@ -11746,3 +11746,29 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - 手测结论：8 条清单 1/2/4/5/6/8 通过；3 仅当次会话（Recent 未落盘，ISS-S31）；7 AC-3 不通过（无对象/材质编辑写回 SceneAsset 的通道，ISS-S32）；另登记 BOM 场景文件被拒（ISS-S33）。
 - 验证：`--verify-editor-file-menu` `passed=yes`；`tools\verify_scene.ps1 -SkipBuild` 15/15 `passed=yes`；`tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` 34 模式 `Result: passed`；日志/调试代码已清理，Debug 构建干净。
 - 文档：`03` 增 P3-6 行与进度条目；`05` 增 ISS-S28…S33；`06` §6 手工清单改为实测结论 + 证据。
+
+### 2026-12-13 ISS-S31 Editor Recent 持久化（保存系统）
+
+- 问题（P3-6 手测第 3 条）：File→Recent 只在当次会话有效——`EditorRecentFiles` 只有内存表，Save As 后仓库 `config/` 下不生成 `editor_recent.local.ini`，重启后 Recent 为空。
+- `tools/editor/EditorFileMenu.{h,cpp}`：`EditorRecentFiles` 增加落盘身份 `setPath/path` 与 `load()/persist()`；写盘改走 `ProjectPaths::writeTextAtomically`（tmp+replace 原子写，父目录自动创建；磁盘格式不变：`# Local editor recent scene paths` + `recent.count=` + `recent.<i>=`）。打开/新建、Save As、未保存三选里的“保存”、autosave 恢复统一经 `recordRecentPath()` 记入并落盘。
+- 落盘失败只报状态、不失败文档动作：`EditorFileActionResult` 增 `recentPersisted/recentError`；文档已保存但列表写不进去时状态栏显示 `Saved (recent list not persisted: ...)`，内存列表保留。`RuntimeEditorLifecycleState` 构造时 `setPath(defaultPath()) + load()`，GUI 启动即恢复上次列表（`application/RuntimeEditorLifecycleState.cpp`）。
+- 设计清理：`FileMenuUiState::pendingPopup` 的魔法 int（1 Open/2 SaveAs/3 未保存/4 关闭）改 `enum class PendingPopup { None, OpenScene, SaveAsScene, UnsavedChanges, CloseWindow }`，行为不变（未保存与关窗仍共用同一模态，`pendingKind` 区分动作）。
+- 验证：`--verify-editor-file-menu` 增 `recentFileRoundTrip`（新实例 `load()` 能读回上次 Save As 的路径）与 `recentPersistFailure`（目录名被普通文件占住时 `persist()` 返回 false + error、内存列表保留、文档仍保存成功且不脏），输出 `... recentPersist=yes, recentFileRoundTrip=yes, recentPersistFailure=yes, path=out/editor_file_menu_probe.scene, passed=yes`；`tools\verify_scene.ps1 -SkipBuild` 15/15 `Scene verification: passed`；`tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` 34 模式 `Result: passed`，未重采基线。
+- 改动文件：`tools/editor/EditorFileMenu.h`、`tools/editor/EditorFileMenu.cpp`、`application/RuntimeEditorLifecycleState.cpp`、`application/RuntimeSceneGeometrySourceVerification.cpp`（仅 `reportEditorFileMenu()`）。按 lead 要求本轮不提交 git。
+
+### 2026-12-13 ISS-S33 场景文本解析容忍 UTF-8 BOM（保存系统）
+
+- 修复：`engine/serialization/SceneAsset.cpp::fromText` 在逐行解析入口前只剥离文本**开头**一次 UTF-8 BOM（严格 `EF BB BF` 三字节，`startsWithUtf8Bom` 判定后构造 `bomStrippedText` 供 `istringstream`），正文中间字节不重写、不改写磁盘文件；`SceneAsset::read` 经 `fromText` 自动受益，无 BOM 文件行为逐字节不变。首行既非 `[section]` 也非 `key=value` 时（`separator == npos` 且 `lineNumber == 1`）错误文案改为 `line 1: expected key=value or [section]; the first line is neither a [section] header nor a key=value pair (the file may start with a UTF-8 BOM or other stray bytes)`；其余行仍是 `line N: expected key=value`，行号定位不变。
+- 排查结论：`SceneAssetBinaryArchive::readFile` 只走二进制 `fromBytes`（`TX2SBIN` 头 + FNV 校验），无文本入口，不需要 BOM 处理；旧 `SceneArchive` 文本格式（另一套 archive）不在本 issue 范围。
+- 验证：`--verify-scene-asset-negative`（`reportSceneAssetNegative()`）新增 4 个断言——`bomTolerated`（canonical 文本前置 `EF BB BF` → `fromText` 后全字段 `==` 且再序列化文本与无 BOM 原文一致）、`bomFileRoundTrip`（同字节写入 `out/scene_asset_bom_probe.scene` 再走 `SceneAsset::read` 全等）、`bomGarbageDiagnostic`（BOM + 不含 `=` 的乱码首行 → 拒绝且错误含 `line 1` 与 `BOM`）、`interiorBomRejected`（第 5 行内嵌 BOM 仍报错，证明只在首部剥离）；输出 `Scene asset negative stats: ... bomTolerated=yes, bomFileRoundTrip=yes, bomGarbageDiagnostic=yes, interiorBomRejected=yes, passed=yes`，exit=0。
+- 回归：`tools\verify_scene.ps1 -SkipBuild` 15/15 `Scene verification: passed`；`tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` 34 模式 `Result: passed`，8 条 solar 基线未重采。
+- 限制：仅容忍首部单个 UTF-8 BOM；UTF-16 BOM / 正文中间 BOM 仍按非法字节拒绝（预期行为）；本次不改渲染行为。
+- 改动文件：`engine/serialization/SceneAsset.cpp`（BOM 剥离 + 首行诊断）、`application/RuntimeSceneGeometrySourceVerification.cpp`（仅 `reportSceneAssetNegative()`）。按 lead 要求本轮不提交 git。
+### 2026-12-13 P3-6 补强：相机编辑事务合并与脏标记门控（保存系统）
+
+- 设计/健壮性：`tools/editor/EditorSelectionState.h` 增 `EditTransactionLog::amendLatestVec3(targetAddress, field, afterValue)`——仅当最新记录是 `TransformVec3` 且 address/field 匹配时才改写 after 值，否则返回 false 由调用方新记一条；`application/RuntimeEditorPanelCoordinator.cpp::syncRuntimeCameraIntoDocument` 重写为「先 `GameCameraControl::consumeEdited()` 再取相机」：`hadCamera=false`（新建后首次编辑）先 `captureCameraIntoDocument` 建基线并补一条 no-op 事务让 `*` 立即可见；拖动期间（相邻编辑帧间隔 ≤2 且 `depth > savedDepth()`）合并成一条 undo 记录，保存后继续拖动生成新记录并重新置脏，避免 18 帧拖拽被记成 18 条事务。
+- 修正：`SceneAssetCamera.position` 是 `GLengine::Vector3`，不能直接构造 `glm::vec3`，改为逐分量构造。
+- 手测复验（新构建 + `audit/gui_input.ps1` 注入真实鼠标/键盘）：启动与关窗恢复后标题干净（无 `*`）；右键拖拽/`W` 移动后出现 `*`、点 X 弹 `Unsaved Changes`；Save As `out/gui_s31_check.scene` 后生成 `config/editor_recent.local.ini`（`recent.0=out/gui_s31_check.scene`），重启后 File→Recent 保留该条目；正常关窗后 `config/editor_session.local.ini` 为 `clean=1`，再启动不再弹恢复。
+- 回归：`audit\build_locked.ps1` 构建通过；`--verify-editor-file-menu` passed=yes（exit 0）；`--verify-scene-asset-negative` passed=yes（exit 0）；`tools\verify_scene.ps1 -SkipBuild` → `Scene verification: passed`（15/15）；34 模式 `Result: passed`（8 条 solar 基线未重采）。
+- 文档：03 的 P3-6 行改为 3 通过（ISS-S31 已修）并追加 S31/S33 日志；05 的 ISS-S31/ISS-S33 改「已修」并补方案+验证；06 新增 §7 手测缺陷复验表。
+

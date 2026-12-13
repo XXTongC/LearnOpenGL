@@ -29,6 +29,18 @@ namespace
 		return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
 	}
 
+	// ISS-S33: a UTF-8 BOM is only tolerated at the very start of the text. It is
+	// stripped before line parsing so hand-edited files (editors that prepend a
+	// BOM) load exactly like files produced by toText(); bytes inside the body are
+	// never rewritten.
+	bool startsWithUtf8Bom(const std::string& text)
+	{
+		return text.size() >= 3
+			&& static_cast<unsigned char>(text[0]) == 0xEF
+			&& static_cast<unsigned char>(text[1]) == 0xBB
+			&& static_cast<unsigned char>(text[2]) == 0xBF;
+	}
+
 	std::string escapeText(const std::string& text)
 	{
 		std::string escaped;
@@ -928,7 +940,18 @@ namespace GLengine
 			SceneAssetCamera* currentCamera = nullptr;
 			int lineNumber = 0;
 
-			std::istringstream lines(text);
+			// ISS-S33: strip a single leading UTF-8 BOM (exactly EF BB BF) before
+			// parsing. Line numbers and unknown-section round-trip stay anchored to
+			// the file bytes after the BOM.
+			std::string bomStrippedText;
+			const std::string* parseText = &text;
+			if (startsWithUtf8Bom(text))
+			{
+				bomStrippedText.assign(text, 3, std::string::npos);
+				parseText = &bomStrippedText;
+			}
+
+			std::istringstream lines(*parseText);
 			std::string line;
 			while (std::getline(lines, line))
 			{
@@ -1181,7 +1204,15 @@ namespace GLengine
 				{
 					if (error != nullptr)
 					{
-						*error = "line " + std::to_string(lineNumber) + ": expected key=value";
+						if (lineNumber == 1)
+						{
+							*error = "line 1: expected key=value or [section]; the first line is neither a [section] header nor a key=value pair "
+								"(the file may start with a UTF-8 BOM or other stray bytes)";
+						}
+						else
+						{
+							*error = "line " + std::to_string(lineNumber) + ": expected key=value";
+						}
 					}
 					return false;
 				}

@@ -28,10 +28,18 @@ namespace GL_EDITOR
 		bool discardedChanges{ false };
 		bool savedBeforeAction{ false };
 		std::string error{};
+		// Recent-list persistence is best effort: the document action itself
+		// succeeded even when the list cannot be written (read-only config
+		// directory, locked file). The failure is reported here instead of
+		// failing or rolling back the save.
+		bool recentPersisted{ true };
+		std::string recentError{};
 	};
 
 	// Persistent recent-scene list stored next to the other local editor
-	// profiles (config/*.local.ini, "# ..." header, key=value lines).
+	// profiles (config/*.local.ini, "# ..." header, key=value lines). Entry
+	// order and the 8-entry cap live in memory; load()/persist() move the list
+	// to and from the configured disk path (atomic tmp+replace write).
 	class EditorRecentFiles
 	{
 	public:
@@ -39,8 +47,15 @@ namespace GL_EDITOR
 
 		static std::string defaultPath();
 
+		const std::string& path() const { return mPath; }
+		void setPath(const std::string& path) { mPath = path; }
+
 		void add(const std::string& path);
 		void clear() { mEntries.clear(); }
+
+		// Disk round trip against the configured path.
+		bool load(std::string* error = nullptr);
+		bool persist(std::string* error = nullptr) const;
 
 		bool loadFromFile(const std::string& path, std::string* error = nullptr);
 		bool saveToFile(const std::string& path, std::string* error = nullptr) const;
@@ -49,6 +64,7 @@ namespace GL_EDITOR
 
 	private:
 		std::vector<std::string> mEntries{};
+		std::string mPath{ defaultPath() };
 	};
 
 	// The action functions the File menu invokes. They keep the unsaved-changes

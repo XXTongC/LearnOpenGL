@@ -97,6 +97,28 @@ namespace GL_EDITOR
 			mDirty = true;
 		}
 
+		// P3-6: continuous edits (e.g. dragging the camera) produce one record
+		// per frame. Rewriting the latest record's after value keeps a single
+		// undo entry for the whole gesture; returns false when the latest
+		// record is not the same target/field, so the caller records a new one.
+		bool amendLatestVec3(std::uintptr_t targetAddress, const std::string& field, glm::vec3 afterValue)
+		{
+			if (mRecords.empty())
+			{
+				return false;
+			}
+			EditTransactionRecord& record = mRecords.back();
+			if (record.kind != EditTransactionRecordKind::TransformVec3
+				|| record.targetAddress != targetAddress
+				|| record.field != field)
+			{
+				return false;
+			}
+			record.afterValue = afterValue;
+			mDirty = true;
+			return true;
+		}
+
 		const std::vector<EditTransactionRecord>& getRecords() const
 		{
 			return mRecords;

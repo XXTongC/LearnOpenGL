@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "../../third_party/imgui/imgui.h"
+#include "../../engine/serialization/ProjectPaths.h"
 
 namespace
 {
@@ -23,10 +24,48 @@ namespace
 		return value.substr(first, last - first + 1);
 	}
 
+	std::string formatRecentList(const std::vector<std::string>& entries)
+	{
+		std::ostringstream output;
+		output << "# Local editor recent scene paths\n";
+		output << "recent.count=" << entries.size() << "\n";
+		for (std::size_t index = 0; index < entries.size(); ++index)
+		{
+			output << "recent." << index << '=' << entries[index] << "\n";
+		}
+		return output.str();
+	}
+
+	// A document action (save/open) already succeeded at this point; a recent
+	// list that cannot be written is diagnostic only and never rolls the
+	// action back.
+	void recordRecentPath(
+		GL_EDITOR::EditorRecentFiles* recents,
+		const std::string& path,
+		GL_EDITOR::EditorFileActionResult& result
+	)
+	{
+		if (recents == nullptr)
+		{
+			return;
+		}
+
+		if (!path.empty())
+		{
+			recents->add(path);
+		}
+		result.recentPersisted = recents->persist(&result.recentError);
+		if (!result.recentPersisted && result.recentError.empty())
+		{
+			result.recentError = "recent list could not be persisted";
+		}
+	}
+
 	bool resolveUnsaved(
 		GL_EDITOR::EditorDocument& document,
 		GL_EDITOR::UnsavedDecision decision,
-		GL_EDITOR::EditorFileActionResult& result
+		GL_EDITOR::EditorFileActionResult& result,
+		GL_EDITOR::EditorRecentFiles* recents = nullptr
 	)
 	{
 		if (!document.isDirty())
@@ -53,6 +92,7 @@ namespace
 				return false;
 			}
 			result.savedBeforeAction = true;
+			recordRecentPath(recents, document.path(), result);
 			return true;
 		}
 
@@ -63,6 +103,16 @@ namespace
 std::string GL_EDITOR::EditorRecentFiles::defaultPath()
 {
 	return "config/editor_recent.local.ini";
+}
+
+bool GL_EDITOR::EditorRecentFiles::load(std::string* error)
+{
+	return loadFromFile(mPath, error);
+}
+
+bool GL_EDITOR::EditorRecentFiles::persist(std::string* error) const
+{
+	return saveToFile(mPath, error);
 }
 
 void GL_EDITOR::EditorRecentFiles::add(const std::string& path)
@@ -147,31 +197,14 @@ bool GL_EDITOR::EditorRecentFiles::loadFromFile(const std::string& path, std::st
 
 bool GL_EDITOR::EditorRecentFiles::saveToFile(const std::string& path, std::string* error) const
 {
-	std::ofstream output(path, std::ios::binary | std::ios::trunc);
-	if (!output.is_open())
-	{
-		if (error != nullptr)
-		{
-			*error = "cannot write recent file list: " + path;
-		}
-		return false;
-	}
-
-	output << "# Local editor recent scene paths\n";
-	output << "recent.count=" << mEntries.size() << "\n";
-	for (std::size_t index = 0; index < mEntries.size(); ++index)
-	{
-		output << "recent." << index << '=' << mEntries[index] << "\n";
-	}
-	if (!output.good())
-	{
-		if (error != nullptr)
-		{
-			*error = "cannot write recent file list: " + path;
-		}
-		return false;
-	}
-	return true;
+	// The list is a local profile: write it with the project's atomic
+	// tmp+replace helper so a crash mid-write cannot leave a truncated file.
+	return GLengine::Serialization::ProjectPaths::writeTextAtomically(
+		path,
+		formatRecentList(mEntries),
+		false,
+		error
+	);
 }
 
 GL_EDITOR::EditorFileActionResult GL_EDITOR::performNewDocument(
@@ -182,7 +215,7 @@ GL_EDITOR::EditorFileActionResult GL_EDITOR::performNewDocument(
 )
 {
 	EditorFileActionResult result{};
-	if (!resolveUnsaved(document, decision, result))
+	if (!resolveUnsaved(document, decision, result, recents))
 	{
 		return result;
 	}
@@ -196,7 +229,6 @@ GL_EDITOR::EditorFileActionResult GL_EDITOR::performNewDocument(
 		return result;
 	}
 
-	(void)recents;
 	result.ok = true;
 	return result;
 }
@@ -209,7 +241,7 @@ GL_EDITOR::EditorFileActionResult GL_EDITOR::performOpenDocument(
 )
 {
 	EditorFileActionResult result{};
-	if (!resolveUnsaved(document, decision, result))
+	if (!resolveUnsaved(document, decision, result, recents))
 	{
 		return result;
 	}
@@ -223,11 +255,7 @@ GL_EDITOR::EditorFileActionResult GL_EDITOR::performOpenDocument(
 		return result;
 	}
 
-	if (recents != nullptr)
-	{
-		recents->add(document.path());
-	}
-
+	recordRecentPath(recents, document.path(), result);
 	result.ok = true;
 	return result;
 }
@@ -253,10 +281,7 @@ GL_EDITOR::EditorFileActionResult GL_EDITOR::performSave(
 		return result;
 	}
 
-	if (recents != nullptr)
-	{
-		recents->add(document.path());
-	}
+	recordRecentPath(recents, document.path(), result);
 	result.ok = true;
 	return result;
 }
@@ -283,10 +308,7 @@ GL_EDITOR::EditorFileActionResult GL_EDITOR::performSaveAs(
 		return result;
 	}
 
-	if (recents != nullptr)
-	{
-		recents->add(document.path());
-	}
+	recordRecentPath(recents, document.path(), result);
 	result.ok = true;
 	return result;
 }
@@ -304,10 +326,39 @@ std::string GL_EDITOR::displayName(const EditorDocument& document)
 
 namespace
 {
+	// The recent list is a convenience cache: a save that succeeded must be
+	// reported as saved even if its path could not be appended to the list.
+	std::string actionStatus(
+		const GL_EDITOR::EditorFileActionResult& result,
+		const std::string& successText
+	)
+	{
+		if (!result.ok)
+		{
+			return result.error;
+		}
+		if (result.recentPersisted || result.recentError.empty())
+		{
+			return successText;
+		}
+		return successText + " (recent list not persisted: " + result.recentError + ")";
+	}
+
+	enum class PendingPopup
+	{
+		None,
+		OpenScene,
+		SaveAsScene,
+		UnsavedChanges,
+		// A window close reuses the unsaved-changes popup; pendingKind keeps
+		// the close decision distinct from new/open decisions.
+		CloseWindow,
+	};
+
 	struct FileMenuUiState
 	{
-		int pendingKind{ 0 }; // 1 = new, 2 = open
-		int pendingPopup{ 0 }; // 1 = open scene, 2 = save as, 3 = unsaved changes
+		int pendingKind{ 0 }; // 1 = new, 2 = open, 3 = close
+		PendingPopup pendingPopup{ PendingPopup::None };
 		std::string pendingName{};
 		std::string pendingPath{};
 		char newName[256]{ "Untitled" };
@@ -362,7 +413,7 @@ namespace
 		}
 		else
 		{
-			state.status = result.ok ? "Done" : result.error;
+			state.status = actionStatus(result, "Done");
 			if (result.ok && afterOpen)
 			{
 				afterOpen(document);
@@ -384,7 +435,7 @@ namespace
 		state.pendingPath.clear();
 		if (document.isDirty())
 		{
-			state.pendingPopup = 3;
+			state.pendingPopup = PendingPopup::UnsavedChanges;
 			return;
 		}
 		applyPendingAction(
@@ -411,7 +462,7 @@ namespace
 		state.pendingName.clear();
 		if (document.isDirty())
 		{
-			state.pendingPopup = 3;
+			state.pendingPopup = PendingPopup::UnsavedChanges;
 			return;
 		}
 		applyPendingAction(
@@ -449,7 +500,7 @@ void GL_EDITOR::drawEditorFileMenu(
 		if (document.isDirty())
 		{
 			state.pendingKind = 3; // close
-			state.pendingPopup = 3;
+			state.pendingPopup = PendingPopup::CloseWindow;
 		}
 		else if (requestWindowClose)
 		{
@@ -473,7 +524,7 @@ void GL_EDITOR::drawEditorFileMenu(
 					"%s",
 					document.hasPath() ? document.path().c_str() : "out/scene_asset_build.scene"
 				);
-				state.pendingPopup = 1;
+				state.pendingPopup = PendingPopup::OpenScene;
 			}
 			if (ImGui::MenuItem("Save", nullptr, false, document.hasPath()))
 			{
@@ -482,7 +533,7 @@ void GL_EDITOR::drawEditorFileMenu(
 					beforeSave(document);
 				}
 				const GL_EDITOR::EditorFileActionResult result = performSave(document, &recents);
-				state.status = result.ok ? "Saved" : result.error;
+				state.status = actionStatus(result, "Saved");
 			}
 			if (ImGui::MenuItem("Save As..."))
 			{
@@ -492,7 +543,7 @@ void GL_EDITOR::drawEditorFileMenu(
 					"%s",
 					document.hasPath() ? document.path().c_str() : "out/untitled.scene"
 				);
-				state.pendingPopup = 2;
+				state.pendingPopup = PendingPopup::SaveAsScene;
 			}
 			if (ImGui::BeginMenu("Recent"))
 			{
@@ -525,19 +576,20 @@ void GL_EDITOR::drawEditorFileMenu(
 	// the File menu would bind the popup to the menu window and make the modal
 	// below unreachable, so menu actions only latch a request and the popup is
 	// opened here, outside the menu, at the same level as BeginPopupModal.
-	if (state.pendingPopup == 1)
+	if (state.pendingPopup == PendingPopup::OpenScene)
 	{
-		state.pendingPopup = 0;
+		state.pendingPopup = PendingPopup::None;
 		ImGui::OpenPopup("Open Scene##editor_file_menu");
 	}
-	else if (state.pendingPopup == 2)
+	else if (state.pendingPopup == PendingPopup::SaveAsScene)
 	{
-		state.pendingPopup = 0;
+		state.pendingPopup = PendingPopup::None;
 		ImGui::OpenPopup("Save Scene As##editor_file_menu");
 	}
-	else if (state.pendingPopup == 3)
+	else if (state.pendingPopup == PendingPopup::UnsavedChanges
+		|| state.pendingPopup == PendingPopup::CloseWindow)
 	{
-		state.pendingPopup = 0;
+		state.pendingPopup = PendingPopup::None;
 		ImGui::OpenPopup("Unsaved Changes##editor_file_menu");
 	}
 
@@ -580,7 +632,7 @@ void GL_EDITOR::drawEditorFileMenu(
 				state.saveAsPath,
 				&recents
 			);
-			state.status = result.ok ? "Saved" : result.error;
+			state.status = actionStatus(result, "Saved");
 			ImGui::CloseCurrentPopup();
 		}
 		ImGui::SameLine();
@@ -614,7 +666,7 @@ void GL_EDITOR::drawEditorFileMenu(
 				beforeSave(document);
 			}
 			const GL_EDITOR::EditorFileActionResult result = performSave(document, &recents);
-			state.status = result.ok ? "Saved" : result.error;
+			state.status = actionStatus(result, "Saved");
 			if (!result.ok)
 			{
 				return;
@@ -668,15 +720,24 @@ void GL_EDITOR::drawEditorFileMenu(
 		ImGui::TextUnformatted("Recover its unsaved content?");
 		if (ImGui::Button("Yes"))
 		{
+			GL_EDITOR::EditorFileActionResult recoveryResult{};
 			if (autosave != nullptr)
 			{
-				autosave->recover(document);
+				recoveryResult.ok = autosave->recover(document, &recoveryResult.error);
+			}
+			if (recoveryResult.ok)
+			{
+				// A recovered document is effectively an open: keep it in the
+				// recent list on disk so the next start can reopen it.
+				recordRecentPath(&recents, document.path(), recoveryResult);
 			}
 			if (afterOpen)
 			{
 				afterOpen(document);
 			}
-			state.status = "Autosave recovered";
+			state.status = recoveryResult.ok
+				? actionStatus(recoveryResult, "Autosave recovered")
+				: std::string("Autosave recovery failed");
 			ImGui::CloseCurrentPopup();
 			state.recoveryHandled = true;
 		}

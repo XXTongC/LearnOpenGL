@@ -85,7 +85,10 @@ namespace GL_RUNTIME
 	RuntimeEditorLifecycleState::RuntimeEditorLifecycleState()
 		: mImpl(std::make_unique<Impl>())
 	{
-		mImpl->editorRecentFiles.loadFromFile(GL_EDITOR::EditorRecentFiles::defaultPath());
+		// Construct the recent list with its real on-disk profile path at
+		// startup; successful save/open actions persist it atomically.
+		mImpl->editorRecentFiles.setPath(GL_EDITOR::EditorRecentFiles::defaultPath());
+		mImpl->editorRecentFiles.load();
 	}
 
 	RuntimeEditorLifecycleState::~RuntimeEditorLifecycleState()

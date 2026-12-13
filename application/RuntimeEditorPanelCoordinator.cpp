@@ -50,6 +50,12 @@ namespace GL_RUNTIME
 			RuntimeEditorLifecycleState& editorState
 		)
 		{
+			// Only input-driven camera changes count as edits; the camera also
+			// drifts on framebuffer/aspect updates during startup, and those must
+			// not mark a freshly opened document dirty.
+			auto* gameControl = dynamic_cast<GameCameraControl*>(context.cameraLights.cameracontrol);
+			const bool editedByInput = (gameControl != nullptr) && gameControl->consumeEdited();
+
 			GLengine::Serialization::SceneAssetCamera probe{};
 			if (!GL_RUNTIME::describeRuntimeCamera(context, probe))
 			{
@@ -58,20 +64,29 @@ namespace GL_RUNTIME
 
 			GL_EDITOR::EditorDocument& document = editorState.editorDocument();
 			GLengine::Serialization::SceneAsset& asset = document.sceneAsset();
-
-			if (asset.cameras.empty())
+			const bool hadCamera = !asset.cameras.empty();
+			if (!hadCamera)
 			{
+				// A new document has no camera section yet; mirror the runtime
+				// camera so the first real edit has a baseline to diff against.
 				GL_RUNTIME::captureCameraIntoDocument(context, asset);
-				return;
 			}
 
-			// Only input-driven camera changes count as edits; the camera also
-			// drifts on framebuffer/aspect updates during startup, and those must
-			// not mark a freshly opened document dirty.
-			auto* gameControl = dynamic_cast<GameCameraControl*>(context.cameraLights.cameracontrol);
-			const bool editedByInput = (gameControl != nullptr) && gameControl->consumeEdited();
 			if (!editedByInput)
 			{
+				return;
+			}
+			if (!hadCamera)
+			{
+				// First edit right after New: there is no previous camera to
+				// diff against, but the edit still has to reach the undo log so
+				// the dirty marker becomes visible.
+				editorState.editTransactions().recordVec3(
+					"Main Camera", "PerspectiveCamera", 0,
+					reinterpret_cast<std::uintptr_t>(context.cameraLights.camera),
+					nullptr, "camera.position",
+					glm::vec3(probe.position.x, probe.position.y, probe.position.z),
+					glm::vec3(probe.position.x, probe.position.y, probe.position.z));
 				return;
 			}
 
@@ -81,16 +96,38 @@ namespace GL_RUNTIME
 				return;
 			}
 
-			editorState.editTransactions().recordVec3(
-				"Main Camera",
-				"PerspectiveCamera",
-				0,
-				reinterpret_cast<std::uintptr_t>(context.cameraLights.camera),
-				nullptr,
-				"position",
-				glm::vec3(documentCamera.position.x, documentCamera.position.y, documentCamera.position.z),
-				glm::vec3(probe.position.x, probe.position.y, probe.position.z)
-			);
+			// A drag delivers one edit per frame; coalesce the whole gesture into
+			// a single undo entry. A new entry is forced once the save point sits
+			// at the current depth (the document is clean again) or after a short
+			// idle gap, so two separate drags stay separately undoable.
+			static std::uint64_t sFrameCounter = 0;
+			static std::uint64_t sLastCameraEditFrame = 0;
+			++sFrameCounter;
+			const std::size_t depth = editorState.editTransactions().getDepth();
+			const bool gestureActive = sLastCameraEditFrame != 0
+				&& sFrameCounter - sLastCameraEditFrame <= 2;
+			const bool canAmend = gestureActive
+				&& depth > document.savedDepth()
+				&& depth > 0;
+			const std::uintptr_t cameraAddress =
+				reinterpret_cast<std::uintptr_t>(context.cameraLights.camera);
+			const bool amended = canAmend
+				&& editorState.editTransactions().amendLatestVec3(
+					cameraAddress, "camera.position",
+					glm::vec3(probe.position.x, probe.position.y, probe.position.z));
+
+			if (!amended)
+			{
+				editorState.editTransactions().recordVec3(
+					"Main Camera", "PerspectiveCamera", 0,
+					cameraAddress,
+					nullptr, "camera.position",
+					glm::vec3(documentCamera.position.x, documentCamera.position.y, documentCamera.position.z),
+					glm::vec3(probe.position.x, probe.position.y, probe.position.z)
+				);
+			}
+			sLastCameraEditFrame = sFrameCounter;
+
 			GL_RUNTIME::captureCameraIntoDocument(context, asset);
 		}
 	}

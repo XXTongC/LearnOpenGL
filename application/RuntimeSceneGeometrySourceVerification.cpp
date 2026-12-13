@@ -1769,10 +1769,12 @@ namespace
 		EditTransactionLog transactions{};
 		EditorDocument document(&transactions);
 		EditorRecentFiles recents{};
+		recents.setPath(recentPath);
 		const bool newOk = document.newDocument("File Menu Probe", &error) && !document.isDirty();
 
 		bool cancelOk = false;
 		bool saveAsOk = false;
+		bool recentFileRoundTripOk = false;
 		if (newOk)
 		{
 			document.sceneAsset().name = "File Menu Probe Edited";
@@ -1796,6 +1798,16 @@ namespace
 				&& !document.isDirty()
 				&& std::filesystem::is_regular_file(probePath)
 				&& recents.entries().size() == 1u;
+
+			// ISS-S31: the probe path is a real file on disk. A brand-new list
+			// instance must read back exactly what the save wrote, which is what
+			// the GUI relies on across restarts.
+			EditorRecentFiles reloaded{};
+			recentFileRoundTripOk = saveAsOk
+				&& std::filesystem::is_regular_file(recentPath)
+				&& reloaded.loadFromFile(recentPath, &error)
+				&& reloaded.entries() == recents.entries()
+				&& reloaded.entries().front() == probePath;
 		}
 
 		bool saveWithoutPathOk = false;
@@ -1937,9 +1949,48 @@ namespace
 			std::filesystem::remove(recentPath);
 		}
 
+		// ISS-S31 failure path: the list cannot be written because its parent
+		// path is a regular file (no directory can be created there). Persisting
+		// must report false with a diagnostic, keep the in-memory list intact,
+		// and a document save must still succeed instead of being rolled back.
+		bool recentPersistFailureOk = false;
+		if (dirtyMarkerOk)
+		{
+			const std::string blockedParent = "out/editor_recent_blocked";
+			const std::string blockedPath = blockedParent + "/recent.local.ini";
+			std::error_code removeError;
+			std::filesystem::remove(blockedParent, removeError);
+			{
+				std::ofstream blocker(blockedParent, std::ios::binary | std::ios::trunc);
+				blocker << "not a directory";
+			}
+
+			EditorRecentFiles blockedRecents{};
+			blockedRecents.setPath(blockedPath);
+			blockedRecents.add("out/blocked_recent.scene");
+			std::string blockedError;
+			const bool persistRejected = !blockedRecents.persist(&blockedError)
+				&& !blockedError.empty()
+				&& blockedRecents.entries().size() == 1u
+				&& blockedRecents.entries().front() == "out/blocked_recent.scene";
+
+			const EditorRecentFiles previousRecents = recents;
+			recents.setPath(blockedPath);
+			const EditorFileActionResult saveWithBlockedRecent = GL_EDITOR::performSave(document, &recents);
+			recents = previousRecents;
+			recentPersistFailureOk = persistRejected
+				&& saveWithBlockedRecent.ok
+				&& !saveWithBlockedRecent.recentPersisted
+				&& !saveWithBlockedRecent.recentError.empty()
+				&& !document.isDirty();
+
+			std::filesystem::remove(blockedParent, removeError);
+		}
+
 		const bool passed = newOk && cancelOk && saveAsOk && saveWithoutPathOk
 			&& saveAndContinueOk && discardOk && saveBeforeOpenOk && saveOk
-			&& dirtyMarkerOk && recentLimitOk && recentDedupeOk && recentPersistOk;
+			&& dirtyMarkerOk && recentLimitOk && recentDedupeOk && recentPersistOk
+			&& recentFileRoundTripOk && recentPersistFailureOk;
 
 		std::string report = "Editor file menu stats: new=" + std::string(newOk ? "yes" : "no")
 			+ ", saveAs=" + (saveAsOk ? "yes" : "no")
@@ -1952,6 +2003,8 @@ namespace
 			+ ", recentLimit=" + (recentLimitOk ? "yes" : "no")
 			+ ", recentDedupe=" + (recentDedupeOk ? "yes" : "no")
 			+ ", recentPersist=" + (recentPersistOk ? "yes" : "no")
+			+ ", recentFileRoundTrip=" + (recentFileRoundTripOk ? "yes" : "no")
+			+ ", recentPersistFailure=" + (recentPersistFailureOk ? "yes" : "no")
 			+ ", path=" + probePath
 			+ ", passed=" + (passed ? "yes" : "no");
 		if (!passed && !error.empty())
@@ -2815,9 +2868,67 @@ namespace
 			&& missingStats.assetMissingFiles == 1
 			&& missingStats.skippedMeshes == 1;
 
+		// ISS-S33: a UTF-8 BOM at the very start of the text must be tolerated.
+		// Prepend exactly EF BB BF to the canonical text, parse it back, and require
+		// full field equality plus identical canonical re-serialization.
+		const char bomBytes[3] = { static_cast<char>(0xEF), static_cast<char>(0xBB), static_cast<char>(0xBF) };
+		const std::string bomPrefix(bomBytes, 3);
+
+		SceneAsset bomSource;
+		bomSource.name = "Bom Tolerant";
+		// A non-empty id keeps the probe clear of the known default-id asymmetry
+		// (empty id serializes as "0", ISS-S24).
+		bomSource.id = "bom-probe";
+		SceneAssetObject bomObject;
+		bomObject.id = 1;
+		bomObject.className = "Object";
+		bomObject.name = "Bom Object";
+		bomSource.objects.push_back(bomObject);
+		const std::string plainBomText = bomSource.toText();
+		const std::string bomText = bomPrefix + plainBomText;
+
+		SceneAsset bomParsed;
+		std::string bomError;
+		const bool bomTextTolerated = SceneAsset::fromText(bomText, bomParsed, &bomError)
+			&& bomParsed == bomSource
+			&& bomParsed.toText() == plainBomText;
+
+		// Same bytes through the real file reader (SceneAsset::read -> fromText).
+		const std::string bomPath = "out/scene_asset_bom_probe.scene";
+		SceneAsset bomFromFile;
+		bool bomFileRoundTrip = false;
+		{
+			std::ofstream bomStream(bomPath, std::ios::binary | std::ios::trunc);
+			bomStream.write(bomText.data(), static_cast<std::streamsize>(bomText.size()));
+			bomStream.close();
+			std::string bomReadError;
+			bomFileRoundTrip = SceneAsset::read(bomPath, bomFromFile, &bomReadError)
+				&& bomFromFile == bomSource
+				&& bomFromFile.toText() == plainBomText;
+		}
+
+		// A garbage first line (with a BOM) must fail on line 1 with a diagnostic
+		// that points at BOM/section syntax instead of the misleading generic text.
+		// The probe deliberately contains no '=' so it cannot be mistaken for a
+		// key=value line.
+		std::string bomGarbageError;
+		const bool bomGarbageDiagnostic = !SceneAsset::fromText(
+			bomPrefix + "this line is neither a section nor a key value pair\n", parsed, &bomGarbageError)
+			&& bomGarbageError.find("line 1") != std::string::npos
+			&& bomGarbageError.find("BOM") != std::string::npos;
+
+		// The BOM is stripped only at the origin: an interior BOM must still be
+		// rejected (line 5 below) and never silently swallowed.
+		std::string interiorBomError;
+		const std::string interiorBomText = std::string("[scene]\nschema=engine.scene\nversion=2\nname=InteriorBom\n")
+			+ bomPrefix + "[scene.object.1]\nclass=Object\nname=X\n";
+		const bool interiorBomRejected = !SceneAsset::fromText(interiorBomText, parsed, &interiorBomError)
+			&& interiorBomError.find("line 5") != std::string::npos;
+
 		const bool passed = missingHeaderRejected && badSchemaRejected && badVersionRejected
 			&& dupObjectRejected && dupGeoRejected && dupMatRejected && malformedRefRejected
-			&& danglingParentRejected && parentCycleRejected && missingAssetDegraded;
+			&& danglingParentRejected && parentCycleRejected && missingAssetDegraded
+			&& bomTextTolerated && bomFileRoundTrip && bomGarbageDiagnostic && interiorBomRejected;
 
 		reportLine("Scene asset negative stats: missingHeader=" + std::string(missingHeaderRejected ? "yes" : "no")
 			+ ", badSchema=" + (badSchemaRejected ? "yes" : "no")
@@ -2829,6 +2940,10 @@ namespace
 			+ ", danglingParent=" + (danglingParentRejected ? "yes" : "no")
 			+ ", parentCycle=" + (parentCycleRejected ? "yes" : "no")
 			+ ", missingAssetDegraded=" + (missingAssetDegraded ? "yes" : "no")
+			+ ", bomTolerated=" + (bomTextTolerated ? "yes" : "no")
+			+ ", bomFileRoundTrip=" + (bomFileRoundTrip ? "yes" : "no")
+			+ ", bomGarbageDiagnostic=" + (bomGarbageDiagnostic ? "yes" : "no")
+			+ ", interiorBomRejected=" + (interiorBomRejected ? "yes" : "no")
 			+ ", passed=" + (passed ? "yes" : "no"));
 		if (!passed)
 		{
