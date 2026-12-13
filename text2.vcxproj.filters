@@ -1194,6 +1194,9 @@
     <ClCompile Include="tools\editor\EditCommand.cpp">
       <Filter>cppfile\GLframework\tools</Filter>
     </ClCompile>
+    <ClCompile Include="tools\editor\EditGesture.cpp">
+      <Filter>cppfile\GLframework\tools</Filter>
+    </ClCompile>
     <ClCompile Include="tools\editor\EditorFileMenu.cpp">
       <Filter>cppfile\GLframework\tools</Filter>
     </ClCompile>
@@ -3219,6 +3222,9 @@
       <Filter>include\GLframework\tools</Filter>
     </ClInclude>
     <ClInclude Include="tools\editor\EditCommand.h">
+      <Filter>include\GLframework\tools</Filter>
+    </ClInclude>
+    <ClInclude Include="tools\editor\EditGesture.h">
       <Filter>include\GLframework\tools</Filter>
     </ClInclude>
     <ClInclude Include="tools\editor\EditorSettingsPanel.h">

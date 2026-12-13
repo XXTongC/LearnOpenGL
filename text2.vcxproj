@@ -417,6 +417,7 @@
     <ClCompile Include="tools\editor\SampleEditorUiModule.cpp" />
     <ClCompile Include="tools\editor\SceneTransformSnapshot.cpp" />
     <ClCompile Include="tools\editor\EditCommand.cpp" />
+    <ClCompile Include="tools\editor\EditGesture.cpp" />
     <ClCompile Include="tools\editor\EditorDocument.cpp" />
     <ClCompile Include="tools\editor\EditorFileMenu.cpp" />
     <ClCompile Include="tools\editor\EditorAutosave.cpp" />
@@ -1095,6 +1096,7 @@
     <ClInclude Include="tools\editor\EditorPanelFacades.h" />
     <ClInclude Include="tools\editor\EditorPanels.h" />
     <ClInclude Include="tools\editor\EditCommand.h" />
+    <ClInclude Include="tools\editor\EditGesture.h" />
     <ClInclude Include="tools\editor\EditorSelectionState.h" />
     <ClInclude Include="tools\editor\EditorSettingsPanel.h" />
     <ClInclude Include="tools\editor\EditorSettingsSectionRegistry.h" />

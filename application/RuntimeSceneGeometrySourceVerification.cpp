@@ -36,6 +36,7 @@
 #include "../scene/solar/SolarSceneAdapter.h"
 #include "../scene/solar/SolarSystemScene.h"
 #include "../tools/editor/EditCommand.h"
+#include "../tools/editor/EditGesture.h"
 #include "../tools/editor/EditorDocument.h"
 #include "../tools/editor/EditorAutosave.h"
 #include "../tools/editor/EditorFileMenu.h"
@@ -1874,11 +1875,150 @@ namespace
 				&& limitedStack.byteBudget() <= GL_EDITOR::EditCommandStack::kMaxBytes;
 		}
 
+		// F1-5 acceptance (gesture state machine): a multi-frame drag previews
+		// the field every frame but commits exactly one command; cancel and a
+		// refused commit restore the begin value without touching the stack; a
+		// duplicate end is rejected; the event serial strictly increases and the
+		// preview never reaches the stack (so it cannot reach autosave).
+		bool gestureCommitOk = false;
+		bool gestureCancelRollbackOk = false;
+		bool duplicateEndRejectedOk = false;
+		bool eventSerialMonotonicOk = false;
+		bool previewNotCommittedOk = false;
+		bool gestureFailureRollbackOk = false;
+		bool gestureStateMachineOk = false;
+		{
+			GL_EDITOR::EditCommandStack gestureStack{};
+			glm::vec3 gestureBound{ 0.0f };
+			auto gestureWriter = [&gestureBound](const glm::vec3& value)
+			{
+				gestureBound = value;
+			};
+			GL_EDITOR::EditGesture gesture(gestureStack);
+			std::vector<std::uint64_t> gestureSerials{};
+			const auto recordSerial = [&gesture, &gestureSerials]()
+			{
+				gestureSerials.push_back(gesture.getEventSerial());
+			};
+
+			const auto beginResult = gesture.beginGesture(
+				"gesture-position",
+				GL_EDITOR::SetVec3Command::Resolver{},
+				gestureWriter,
+				glm::vec3{ 0.0f });
+			recordSerial();
+			const bool beginOk = beginResult.ok
+				&& gesture.isActive()
+				&& !gesture.isPreviewing()
+				&& gesture.getState() == GL_EDITOR::EditGestureState::Dragging;
+
+			bool updateOk = beginOk;
+			for (int frame = 1; frame <= 3; ++frame)
+			{
+				const auto updateResult = gesture.updateGesture(
+					glm::vec3{ static_cast<float>(frame) });
+				recordSerial();
+				updateOk = updateOk
+					&& updateResult.ok
+					&& glm::length(gestureBound - glm::vec3{ static_cast<float>(frame) }) < 1e-6f;
+			}
+			previewNotCommittedOk = updateOk
+				&& gesture.isPreviewing()
+				&& gesture.getUpdateCount() == 3u
+				&& gestureStack.getDepth() == 0u
+				&& !gestureStack.canUndo()
+				&& !gestureStack.isDirty()
+				&& gestureStack.getStateRevision() == 1u;
+
+			const auto endResult = gesture.endGesture();
+			recordSerial();
+			gestureCommitOk = previewNotCommittedOk
+				&& endResult.ok
+				&& gesture.getState() == GL_EDITOR::EditGestureState::Committed
+				&& gesture.getCommittedCount() == 1u
+				&& gestureStack.getDepth() == 1u
+				&& gestureStack.canUndo()
+				&& gestureStack.isDirty()
+				&& glm::length(gestureBound - glm::vec3{ 3.0f }) < 1e-6f;
+
+			const std::uint64_t revisionAfterCommit = gestureStack.getStateRevision();
+			const auto duplicateEnd = gesture.endGesture();
+			recordSerial();
+			duplicateEndRejectedOk = gestureCommitOk
+				&& !duplicateEnd.ok
+				&& duplicateEnd.reason == "no-active-gesture"
+				&& gestureStack.getDepth() == 1u
+				&& gestureStack.getStateRevision() == revisionAfterCommit
+				&& gesture.getCommittedCount() == 1u;
+
+			const auto cancelBegin = gesture.beginGesture(
+				"gesture-position",
+				GL_EDITOR::SetVec3Command::Resolver{},
+				gestureWriter,
+				gestureBound);
+			recordSerial();
+			const auto cancelUpdate = gesture.updateGesture(glm::vec3{ 7.0f });
+			recordSerial();
+			const auto cancelResult = gesture.cancelGesture();
+			recordSerial();
+			gestureCancelRollbackOk = duplicateEndRejectedOk
+				&& cancelBegin.ok
+				&& cancelUpdate.ok
+				&& cancelResult.ok
+				&& gesture.getState() == GL_EDITOR::EditGestureState::RolledBack
+				&& !gesture.isActive()
+				&& glm::length(gestureBound - glm::vec3{ 3.0f }) < 1e-6f
+				&& gestureStack.getDepth() == 1u
+				&& gestureStack.getStateRevision() == revisionAfterCommit;
+
+			// A commit refused by a reload transaction must not leave the preview
+			// value in the scene: the gesture restores the value captured at begin.
+			const auto blockedBegin = gesture.beginGesture(
+				"gesture-position",
+				GL_EDITOR::SetVec3Command::Resolver{},
+				gestureWriter,
+				gestureBound);
+			recordSerial();
+			const auto blockedUpdate = gesture.updateGesture(glm::vec3{ 9.0f });
+			recordSerial();
+			gestureStack.beginTransaction();
+			const auto blockedEnd = gesture.endGesture();
+			recordSerial();
+			gestureStack.endTransaction();
+			gestureFailureRollbackOk = gestureCancelRollbackOk
+				&& blockedBegin.ok
+				&& blockedUpdate.ok
+				&& !blockedEnd.ok
+				&& blockedEnd.reason == "transacting"
+				&& blockedEnd.rolledBack
+				&& gesture.getState() == GL_EDITOR::EditGestureState::RolledBack
+				&& glm::length(gestureBound - glm::vec3{ 3.0f }) < 1e-6f
+				&& gestureStack.getDepth() == 1u
+				&& gestureStack.getStateRevision() == revisionAfterCommit;
+
+			eventSerialMonotonicOk = gestureFailureRollbackOk
+				&& gestureSerials.size() >= 12u
+				&& gestureSerials.front() > 0u;
+			for (std::size_t index = 1; index < gestureSerials.size(); ++index)
+			{
+				eventSerialMonotonicOk = eventSerialMonotonicOk
+					&& gestureSerials[index] > gestureSerials[index - 1];
+			}
+
+			gestureStateMachineOk = gestureCommitOk
+				&& gestureCancelRollbackOk
+				&& duplicateEndRejectedOk
+				&& eventSerialMonotonicOk
+				&& previewNotCommittedOk
+				&& gestureFailureRollbackOk;
+		}
+
 		const bool passed = newOk && dirtyAfterEditOk && savedOk
 			&& undoBackOk && undoPastOk && redoBackOk && dirtyAfterRedoEditOk
 			&& autosavePendingOk && autosaveClearedOk && recentDedupOk && reopenedOk
 			&& revisionRestoreOk && serialMonotonicOk && writebackOk && saveHistoryOk
-			&& commandStackOk && compositeRollbackOk && transactingBlockedOk && retentionOk;
+			&& commandStackOk && compositeRollbackOk && transactingBlockedOk && retentionOk
+			&& gestureStateMachineOk;
 
 		std::string report = "Editor document stats: newClean=" + std::string(newOk ? "yes" : "no")
 			+ ", dirtyAfterEdit=" + (dirtyAfterEditOk ? "yes" : "no")
@@ -1897,6 +2037,13 @@ namespace
 			+ ", compositeRollback=" + (compositeRollbackOk ? "yes" : "no")
 			+ ", transactingBlocked=" + (transactingBlockedOk ? "yes" : "no")
 			+ ", retention=" + (retentionOk ? "yes" : "no")
+			+ ", gestureCommit=" + (gestureCommitOk ? "yes" : "no")
+			+ ", gestureCancelRollback=" + (gestureCancelRollbackOk ? "yes" : "no")
+			+ ", duplicateEndRejected=" + (duplicateEndRejectedOk ? "yes" : "no")
+			+ ", eventSerialMonotonic=" + (eventSerialMonotonicOk ? "yes" : "no")
+			+ ", previewNotCommitted=" + (previewNotCommittedOk ? "yes" : "no")
+			+ ", gestureFailureRollback=" + (gestureFailureRollbackOk ? "yes" : "no")
+			+ ", gestureStateMachine=" + (gestureStateMachineOk ? "yes" : "no")
 			+ ", reopened=" + (reopenedOk ? "yes" : "no")
 			+ ", savedDepth=" + std::to_string(document.savedDepth())
 			+ ", path=" + probePath
