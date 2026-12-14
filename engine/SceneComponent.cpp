@@ -100,26 +100,31 @@ const std::vector<SceneComponent*>& SceneComponent::getChildren() const
 	return mChildren;
 }
 
-void SceneComponent::attachTo(SceneComponent* parent)
+bool SceneComponent::wouldCreateAttachmentCycle(const SceneComponent* newParent) const
 {
-	if (mParent == parent)
-	{
-		return;
-	}
-
-	if (parent == this)
-	{
-		return;
-	}
-
-	// F2-6: reject cycles (parent being one of our descendants) so the
-	// hierarchy stays a tree even though the links are non-owning.
-	for (const SceneComponent* ancestor = parent; ancestor; ancestor = ancestor->mParent)
+	// F2-6/F6-1: the parent being one of our descendants would close a loop.
+	for (const SceneComponent* ancestor = newParent; ancestor; ancestor = ancestor->mParent)
 	{
 		if (ancestor == this)
 		{
-			return;
+			return true;
 		}
+	}
+	return false;
+}
+
+bool SceneComponent::attachTo(SceneComponent* parent)
+{
+	if (mParent == parent)
+	{
+		return true;
+	}
+
+	if (parent == this || wouldCreateAttachmentCycle(parent))
+	{
+		// F6-1: structured rejection instead of the silent F2-6 early return;
+		// the hierarchy is left untouched so callers can roll back the command.
+		return false;
 	}
 
 	detachFromParent();
@@ -129,6 +134,7 @@ void SceneComponent::attachTo(SceneComponent* parent)
 		mParent->mChildren.push_back(this);
 	}
 	markWorldDirty();
+	return true;
 }
 
 void SceneComponent::detachFromParent()

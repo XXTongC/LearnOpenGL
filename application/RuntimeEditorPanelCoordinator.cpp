@@ -171,6 +171,145 @@ namespace GL_RUNTIME
       return GL_EDITOR::discardPendingRelativeTransformEdit(relativeTransformEditBridge(editorState));
     }
 
+    // F4-4/F4-5: staged Light/Camera inspector edits follow the same model as
+    // the staged transform edit above: the inspector only previews what was
+    // typed; the World component's Light or Camera is written together with a
+    // successful commit, and the document is only persisted on save.
+    GL_EDITOR::PendingLightEdit& pendingLightEdit()
+    {
+      static GL_EDITOR::PendingLightEdit pending{};
+      return pending;
+    }
+
+    GL_EDITOR::PendingCameraEdit& pendingCameraEdit()
+    {
+      static GL_EDITOR::PendingCameraEdit pending{};
+      return pending;
+    }
+
+    GL_EDITOR::LightEditBridge lightEditBridge(RuntimeEditorLifecycleState& editorState)
+    {
+      return GL_EDITOR::LightEditBridge{ &editorState.editCommands(), &pendingLightEdit() };
+    }
+
+    GL_EDITOR::CameraEditBridge cameraEditBridge(RuntimeEditorLifecycleState& editorState)
+    {
+      return GL_EDITOR::CameraEditBridge{ &editorState.editCommands(), &pendingCameraEdit() };
+    }
+
+    bool flushPendingLightEdit(RuntimeEditorLifecycleState& editorState)
+    {
+      GL_EDITOR::PendingLightEdit& pending = pendingLightEdit();
+      if (!pending.active)
+      {
+        return true;
+      }
+      const unsigned int changedMask = GL_EDITOR::lightFieldChangeMask(pending.before, pending.pending);
+      std::string fieldName("Light");
+      if (changedMask != 0 && (changedMask & (changedMask - 1)) == 0)
+      {
+        for (std::size_t i = 0; i < GL_EDITOR::kLightFieldCount; ++i)
+        {
+          if (changedMask == (1u << i))
+          {
+            fieldName = GL_EDITOR::lightFieldName(static_cast<GL_EDITOR::LightField>(i));
+            break;
+          }
+        }
+      }
+      else if (changedMask != 0)
+      {
+        fieldName = "Light fields";
+      }
+      const std::size_t depthBefore = editorState.editCommands().getDepth();
+      if (!GL_EDITOR::commitPendingLightEdit(lightEditBridge(editorState)))
+      {
+        editorState.setEditStatus("Light edit rejected: " + fieldName + " write failed");
+        LogError("Editor light edit rejected: " + fieldName + " write failed");
+        return false;
+      }
+      if (editorState.editCommands().getDepth() != depthBefore)
+      {
+        editorState.markCommandEditDirty();
+        const std::size_t depth = editorState.editCommands().getDepth();
+        const std::size_t revision = editorState.editCommands().getStateRevision();
+        editorState.setEditStatus(
+          "Light edit recorded (" + fieldName + ", commands=" + std::to_string(depth)
+          + ", revision=" + std::to_string(revision) + ")"
+        );
+        LogInfo(
+          "Editor light command recorded: " + fieldName
+          + " commands=" + std::to_string(depth)
+          + " revision=" + std::to_string(revision)
+        );
+      }
+      return true;
+    }
+
+    bool flushPendingCameraEdit(RuntimeEditorLifecycleState& editorState)
+    {
+      GL_EDITOR::PendingCameraEdit& pending = pendingCameraEdit();
+      if (!pending.active)
+      {
+        return true;
+      }
+      const unsigned int changedMask = GL_EDITOR::cameraFieldChangeMask(pending.before, pending.pending);
+      std::string fieldName("Camera");
+      if (changedMask != 0 && (changedMask & (changedMask - 1)) == 0)
+      {
+        for (std::size_t i = 0; i < GL_EDITOR::kCameraFieldCount; ++i)
+        {
+          if (changedMask == (1u << i))
+          {
+            fieldName = GL_EDITOR::cameraFieldName(static_cast<GL_EDITOR::CameraField>(i));
+            break;
+          }
+        }
+      }
+      else if (changedMask != 0)
+      {
+        fieldName = "Camera fields";
+      }
+      const std::size_t depthBefore = editorState.editCommands().getDepth();
+      if (!GL_EDITOR::commitPendingCameraEdit(cameraEditBridge(editorState)))
+      {
+        editorState.setEditStatus("Camera edit rejected: " + fieldName + " write failed");
+        LogError("Editor camera edit rejected: " + fieldName + " write failed");
+        return false;
+      }
+      if (editorState.editCommands().getDepth() != depthBefore)
+      {
+        editorState.markCommandEditDirty();
+        const std::size_t depth = editorState.editCommands().getDepth();
+        const std::size_t revision = editorState.editCommands().getStateRevision();
+        editorState.setEditStatus(
+          "Camera edit recorded (" + fieldName + ", commands=" + std::to_string(depth)
+          + ", revision=" + std::to_string(revision) + ")"
+        );
+        LogInfo(
+          "Editor camera command recorded: " + fieldName
+          + " commands=" + std::to_string(depth)
+          + " revision=" + std::to_string(revision)
+        );
+      }
+      return true;
+    }
+
+    // Settles every staged inspector value into one command per changed field.
+    void flushPendingPropertyEdits(RuntimeEditorLifecycleState& editorState)
+    {
+      flushPendingRelativeTransformEdit(editorState);
+      flushPendingLightEdit(editorState);
+      flushPendingCameraEdit(editorState);
+    }
+
+    // Drops staged Light/Camera values when the document is replaced.
+    void discardPendingLightAndCameraEdits(RuntimeEditorLifecycleState& editorState)
+    {
+      GL_EDITOR::discardPendingLightEdit(lightEditBridge(editorState));
+      GL_EDITOR::discardPendingCameraEdit(cameraEditBridge(editorState));
+    }
+
     void flushPendingCameraCommand(
 			GLframework::AppRuntimeContext& context,
 			RuntimeEditorLifecycleState& editorState
@@ -280,7 +419,7 @@ namespace GL_RUNTIME
     )
     {
       flushPendingCameraCommand(context, editorState);
-      flushPendingRelativeTransformEdit(editorState);
+      flushPendingPropertyEdits(editorState);
       GL_EDITOR::EditCommandStack& stack = cameraCommandStack(editorState);
 			if (!stack.canUndo())
 			{
@@ -314,7 +453,7 @@ namespace GL_RUNTIME
     )
     {
       flushPendingCameraCommand(context, editorState);
-      flushPendingRelativeTransformEdit(editorState);
+      flushPendingPropertyEdits(editorState);
       GL_EDITOR::EditCommandStack& stack = cameraCommandStack(editorState);
 			if (!stack.canRedo())
 			{
@@ -397,7 +536,7 @@ namespace GL_RUNTIME
       {
         // Opening the menu settles any value still staged in an inspector
         // field, so Undo/Redo always operate on a complete command history.
-        flushPendingRelativeTransformEdit(editorState);
+        flushPendingPropertyEdits(editorState);
         if (!editMenuWasOpen)
 				{
 					LogInfo(
@@ -514,7 +653,7 @@ namespace GL_RUNTIME
         // Saving: commit the open camera gesture, then move the command
         // stack's clean point together with the document's save point.
         flushPendingCameraCommand(context, editorState);
-        flushPendingRelativeTransformEdit(editorState);
+        flushPendingPropertyEdits(editorState);
         if (context.engineAttachments.engineWorld)
         {
           // F4-2 save-time writeback: World components are authoritative and
@@ -523,9 +662,35 @@ namespace GL_RUNTIME
             *context.engineAttachments.engineWorld,
             document.sceneAsset()
           );
+          // F4-4/F4-5 save-time writeback for Light / Camera fields: the
+          // inspector edits World components (Light / Camera objects), the
+          // document camera section is their persisted projection, and the
+          // runtime camera then follows the document (single direction).
+          const GL_EDITOR::WorldPropertyWriteBackStats propertyWriteBack =
+            GL_EDITOR::captureLightAndCameraFieldsIntoDocument(
+              *context.engineAttachments.engineWorld,
+              document.sceneAsset()
+            );
+          if (propertyWriteBack.camerasSynced > 0)
+          {
+            // F4-5: runtime camera is not an independent authority. Edits made
+            // on the World CameraComponent were captured into the document
+            // above; the runtime camera follows that document instead of
+            // overwriting it with the stale runtime camera.
+            GL_RUNTIME::applyDocumentCamera(document.sceneAsset(), context);
+          }
+          else
+          {
+            // Legacy documents without a World CameraComponent keep the
+            // previous runtime-camera capture behavior on save.
+            GL_RUNTIME::captureCameraIntoDocument(context, document.sceneAsset());
+          }
+        }
+        else
+        {
+          GL_RUNTIME::captureCameraIntoDocument(context, document.sceneAsset());
         }
         cameraCommandStack(editorState).markSaved();
-        GL_RUNTIME::captureCameraIntoDocument(context, document.sceneAsset());
 			},
 			[&context, &editorState](GL_EDITOR::EditorDocument& document)
 			{
@@ -541,6 +706,7 @@ namespace GL_RUNTIME
         // pending gesture and the command history.
         pendingCameraGesture() = PendingCameraGesture{};
         discardPendingRelativeTransformEdit(editorState);
+        discardPendingLightAndCameraEdits(editorState);
         cameraCommandStack(editorState).clear();
 				editorState.setEditStatus("Document replaced: camera undo history cleared");
 				LogInfo("Editor document replaced: camera undo history cleared");
@@ -574,6 +740,18 @@ namespace GL_RUNTIME
     );
     editorContext.editCommands = &editorState.editCommands();
     editorContext.pendingTransformEdit = &pendingRelativeTransformEdit();
+    editorContext.pendingLightEdit = &pendingLightEdit();
+    editorContext.pendingCameraEdit = &pendingCameraEdit();
+    // F6-3: structure actions report through the same status line and dirty
+    // flag as the other editor commands.
+    editorContext.setEditStatus = [&editorState](const std::string& status)
+    {
+      editorState.setEditStatus(status);
+    };
+    editorContext.markEditDirty = [&editorState]()
+    {
+      editorState.markCommandEditDirty();
+    };
 		auto& selection = editorState.selection();
 		RuntimeEditorRenderResourceAdapter::ensureDefaultSelection(context.renderResources, selection);
     GL_EDITOR::drawHierarchyPanel(editorContext, selection);
@@ -594,6 +772,32 @@ namespace GL_RUNTIME
       else if (!ImGui::IsAnyItemActive())
       {
         flushPendingRelativeTransformEdit(editorState);
+      }
+    }
+    GL_EDITOR::PendingLightEdit& pendingLight = pendingLightEdit();
+    if (pendingLight.active)
+    {
+      if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+      {
+        GL_EDITOR::discardPendingLightEdit(lightEditBridge(editorState));
+        editorState.setEditStatus("Light edit discarded");
+      }
+      else if (!ImGui::IsAnyItemActive())
+      {
+        flushPendingLightEdit(editorState);
+      }
+    }
+    GL_EDITOR::PendingCameraEdit& pendingCamera = pendingCameraEdit();
+    if (pendingCamera.active)
+    {
+      if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+      {
+        GL_EDITOR::discardPendingCameraEdit(cameraEditBridge(editorState));
+        editorState.setEditStatus("Camera edit discarded");
+      }
+      else if (!ImGui::IsAnyItemActive())
+      {
+        flushPendingCameraEdit(editorState);
       }
     }
   }

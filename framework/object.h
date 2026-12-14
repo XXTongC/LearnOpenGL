@@ -30,6 +30,10 @@ namespace GLframework
 		//parent and children
 		void addChild (	std::shared_ptr<Object> obj);
 		void addParent(	std::shared_ptr<Object> obj);
+		// F6: detach a child without destroying it. Used by the structure
+		// commands to remove a render mirror from the scene graph while the
+		// World actor's snapshot still owns the object for undo.
+		bool removeChild(const std::shared_ptr<Object>& obj);
 		std::shared_ptr<Object>						getParent();
 		std::vector<std::shared_ptr<Object>>		getChildren();
 

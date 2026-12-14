@@ -2,12 +2,16 @@
 
 #include "../editor/EditorPanelContext.h"
 #include "../editor/EditorSelectionState.h"
+#include "../editor/DocumentGeneration.h"
+#include "../editor/EditCommand.h"
+#include "../editor/EditorStructureCommands.h"
 
 #include <cassert>
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "../../engine/Actor.h"
 #include "../../engine/ActorComponent.h"
@@ -25,6 +29,7 @@
 #include "PropertyInspector.h"
 #include "SceneObjectInspector.h"
 #include "../../third_party/imgui/imgui.h"
+#include "../Logger/LogManager.h"
 
 namespace
 {
@@ -106,7 +111,9 @@ namespace
 						panelContext.engineWorldEditable,
 						panelContext.editTransactions,
 						panelContext.editCommands,
-						panelContext.pendingTransformEdit
+						panelContext.pendingTransformEdit,
+						panelContext.pendingLightEdit,
+						panelContext.pendingCameraEdit
 					);
 					GL_EDITOR::drawProperties(componentProperties);
 					ImGui::TreePop();
@@ -124,7 +131,9 @@ namespace
 			panelContext.engineWorldEditable,
 			panelContext.editTransactions,
 			panelContext.editCommands,
-			panelContext.pendingTransformEdit
+			panelContext.pendingTransformEdit,
+			panelContext.pendingLightEdit,
+			panelContext.pendingCameraEdit
 		);
 		GL_EDITOR::drawProperties(componentProperties);
 	}
@@ -148,12 +157,201 @@ namespace
 		GL_EDITOR::drawProperties(builder);
 	}
 
-	void renderEditTransactionSummary(
-		GL_EDITOR::EditTransactionLog* editTransactions,
-		GLengine::World* engineWorld,
-		bool engineWorldEditable
+	void reportInspectorStructureRejection(
+		const GL_EDITOR::EditorPanelContext& panelContext,
+		const std::string& label,
+		const std::string& error,
+		std::string& status
 	)
 	{
+		status = label + " rejected: " + error;
+		LogError("Editor structure: " + status);
+		if (panelContext.setEditStatus)
+		{
+			panelContext.setEditStatus(status);
+		}
+	}
+
+	void finishInspectorStructureOutcome(
+		const GL_EDITOR::EditorPanelContext& panelContext,
+		std::string& status,
+		const GL_EDITOR::EditorStructureCommandOutcome& outcome
+	)
+	{
+		status = outcome.message;
+		if (outcome.ok)
+		{
+			LogInfo("Editor structure: " + status);
+			if (panelContext.markEditDirty)
+			{
+				panelContext.markEditDirty();
+			}
+		}
+		else
+		{
+			LogError("Editor structure: " + status);
+		}
+		if (panelContext.setEditStatus)
+		{
+			panelContext.setEditStatus(status);
+		}
+	}
+
+	void inspectorCreateActor(const GL_EDITOR::EditorPanelContext& panelContext, std::string& status)
+	{
+		if (!panelContext.engineWorld || !panelContext.editCommands)
+		{
+			reportInspectorStructureRejection(
+				panelContext,
+				"Actor create",
+				panelContext.engineWorld == nullptr ? "no-world" : "no-command-stack",
+				status
+			);
+			return;
+		}
+		std::string error{};
+		std::unique_ptr<GL_EDITOR::EditCommand> command = GL_EDITOR::makeCreateEditorActorCommand(
+			*panelContext.engineWorld,
+			GL_EDITOR::sharedDocumentGeneration(),
+			"",
+			&error
+		);
+		if (!command)
+		{
+			reportInspectorStructureRejection(panelContext, "Actor create", error, status);
+			return;
+		}
+		finishInspectorStructureOutcome(
+			panelContext,
+			status,
+			GL_EDITOR::pushEditorStructureCommand(*panelContext.editCommands, std::move(command), "Actor create")
+		);
+	}
+
+	void inspectorDuplicateActor(
+		const GL_EDITOR::EditorPanelContext& panelContext,
+		GL_EDITOR::SelectionContext& selection,
+		std::string& status
+	)
+	{
+		if (!panelContext.engineWorld || !panelContext.editCommands)
+		{
+			reportInspectorStructureRejection(
+				panelContext,
+				"Actor duplicate",
+				panelContext.engineWorld == nullptr ? "no-world" : "no-command-stack",
+				status
+			);
+			return;
+		}
+		GL_EDITOR::EditorStructureTarget target{};
+		std::string error{};
+		if (!GL_EDITOR::resolveEditableEditorStructureTarget(
+				selection,
+				*panelContext.engineWorld,
+				panelContext.engineWorldEditable,
+				&target,
+				&error
+			) || target.actor == nullptr)
+		{
+			reportInspectorStructureRejection(
+				panelContext,
+				"Actor duplicate",
+				error.empty() ? std::string("no-selection") : error,
+				status
+			);
+			return;
+		}
+		std::unique_ptr<GL_EDITOR::EditCommand> command = GL_EDITOR::makeDuplicateEditorActorCommand(
+			*panelContext.engineWorld,
+			GL_EDITOR::sharedDocumentGeneration(),
+			*target.actor,
+			panelContext.sceneOffScreen.get(),
+			&error
+		);
+		if (!command)
+		{
+			reportInspectorStructureRejection(panelContext, "Actor duplicate", error, status);
+			return;
+		}
+		finishInspectorStructureOutcome(
+			panelContext,
+			status,
+			GL_EDITOR::pushEditorStructureCommand(*panelContext.editCommands, std::move(command), "Actor duplicate")
+		);
+	}
+
+	void inspectorDeleteActor(
+		const GL_EDITOR::EditorPanelContext& panelContext,
+		GL_EDITOR::SelectionContext& selection,
+		std::string& status
+	)
+	{
+		if (!panelContext.engineWorld || !panelContext.editCommands)
+		{
+			reportInspectorStructureRejection(
+				panelContext,
+				"Actor delete",
+				panelContext.engineWorld == nullptr ? "no-world" : "no-command-stack",
+				status
+			);
+			return;
+		}
+		GL_EDITOR::EditorStructureTarget target{};
+		std::string error{};
+		if (!GL_EDITOR::resolveEditableEditorStructureTarget(
+				selection,
+				*panelContext.engineWorld,
+				panelContext.engineWorldEditable,
+				&target,
+				&error
+			) || target.actor == nullptr)
+		{
+			reportInspectorStructureRejection(
+				panelContext,
+				"Actor delete",
+				error.empty() ? std::string("no-selection") : error,
+				status
+			);
+			return;
+		}
+		const std::vector<GLengine::Actor*> removed = GL_EDITOR::collectEditorActorSubtree(
+			*panelContext.engineWorld,
+			*target.actor
+		);
+		std::unique_ptr<GL_EDITOR::EditCommand> command = GL_EDITOR::makeDeleteEditorActorCommand(
+			*panelContext.engineWorld,
+			GL_EDITOR::sharedDocumentGeneration(),
+			*target.actor,
+			panelContext.sceneOffScreen.get(),
+			&error
+		);
+		if (!command)
+		{
+			reportInspectorStructureRejection(panelContext, "Actor delete", error, status);
+			return;
+		}
+		finishInspectorStructureOutcome(
+			panelContext,
+			status,
+			GL_EDITOR::pushEditorStructureCommand(
+				*panelContext.editCommands,
+				std::move(command),
+				"Actor delete",
+				&selection,
+				&removed
+			)
+		);
+	}
+
+	void renderEditTransactionSummary(
+		const GL_EDITOR::EditorPanelContext& panelContext,
+		GL_EDITOR::SelectionContext& selection
+	)
+	{
+		GL_EDITOR::EditTransactionLog* editTransactions = panelContext.editTransactions;
+		GLengine::World* engineWorld = panelContext.engineWorld;
+		const bool engineWorldEditable = panelContext.engineWorldEditable;
 		if (!editTransactions)
 		{
 			return;
@@ -180,24 +378,17 @@ namespace
 		{
 			if (ImGui::Button("Create Empty Actor"))
 			{
-				const auto result = GL_EDITOR::createEditorEmptyActor(*engineWorld);
-				if (result.created && result.actor)
-				{
-					editTransactions->recordLifecycle(
-						GL_EDITOR::getEngineObjectDisplayName(*result.actor, "Editor Created Empty Actor"),
-						GL_EDITOR::getActorTypeName(*result.actor),
-						result.actor->getObjectId(),
-						reinterpret_cast<std::uintptr_t>(result.actor),
-						"Create Actor"
-					);
-					lastSnapshotStatus =
-						"Actor created: " + result.actorPersistentId
-						+ " root=" + result.rootComponentPersistentId;
-				}
-				else
-				{
-					lastSnapshotStatus = "Actor create failed: " + result.error;
-				}
+				inspectorCreateActor(panelContext, lastSnapshotStatus);
+			}
+			ImGui::SameLine();
+			if (ImGui::Button("Duplicate Selected"))
+			{
+				inspectorDuplicateActor(panelContext, selection, lastSnapshotStatus);
+			}
+			ImGui::SameLine();
+			if (ImGui::Button("Delete Selected"))
+			{
+				inspectorDeleteActor(panelContext, selection, lastSnapshotStatus);
 			}
 			ImGui::SameLine();
 			if (ImGui::Button("Save Transform Snapshot"))
@@ -316,9 +507,8 @@ namespace
 			context.panelContext
 		);
 		renderEditTransactionSummary(
-			context.panelContext.editTransactions,
-			context.panelContext.engineWorld,
-			context.panelContext.engineWorldEditable
+			context.panelContext,
+			context.selection
 		);
 	}
 
@@ -340,9 +530,8 @@ namespace
 			context.panelContext
 		);
 		renderEditTransactionSummary(
-			context.panelContext.editTransactions,
-			context.panelContext.engineWorld,
-			context.panelContext.engineWorldEditable
+			context.panelContext,
+			context.selection
 		);
 	}
 

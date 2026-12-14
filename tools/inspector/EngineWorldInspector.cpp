@@ -63,7 +63,9 @@ namespace GL_EDITOR
 		bool engineWorldEditable,
 		EditTransactionLog* editTransactions,
 		EditCommandStack* editCommands,
-		PendingRelativeTransformEdit* pendingTransformEdit
+		PendingRelativeTransformEdit* pendingTransformEdit,
+		PendingLightEdit* pendingLightEdit,
+		PendingCameraEdit* pendingCameraEdit
 	)
 	{
 		PropertyBuilder builder{};
@@ -83,7 +85,7 @@ namespace GL_EDITOR
 		}
 
 		ActorComponentPropertyProviderContext providerContext{
-			component, engineWorldEditable, editTransactions, editCommands, pendingTransformEdit
+			component, engineWorldEditable, editTransactions, editCommands, pendingTransformEdit, pendingLightEdit, pendingCameraEdit
 		};
 		getDefaultActorComponentPropertyProviderRegistry().buildMatching(builder, providerContext);
 

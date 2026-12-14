@@ -172,9 +172,13 @@ namespace GL_EDITOR
 		}
 		StackEntry entry = std::move(mCommands.back());
 		mCommands.pop_back();
-		if (entry.command)
+		if (entry.command && !entry.command->undoChecked())
 		{
-			entry.command->undo();
+			// F4-6: the command refused the rollback (write failure). Put the
+			// entry back untouched so the stack state and the revision identity
+			// stay exactly as they were.
+			mCommands.push_back(std::move(entry));
+			return false;
 		}
 		// Restore the historical identity verbatim; minting a new revision here
 		// would make "undo back to the save point" dirty again.

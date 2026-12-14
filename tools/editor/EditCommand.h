@@ -35,6 +35,15 @@ namespace GL_EDITOR
 
 		virtual CommandApplyResult apply() = 0;
 		virtual void undo() = 0;
+		// F4-6: undo() has no result channel, so commands that can refuse a
+		// rollback (for example a writeback that fails) override this and
+		// return false. EditCommandStack::undo() then keeps the entry, the
+		// state revision and the operation serial untouched.
+		virtual bool undoChecked()
+		{
+			undo();
+			return true;
+		}
 		virtual const char* name() const = 0;
 		virtual std::size_t byteSize() const
 		{

@@ -10,6 +10,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "../camera/perspectivecamera.h"
@@ -32,6 +33,7 @@
 #include "../framework/geometry.h"
 #include "../framework/scene.h"
 #include "../framework/texture.h"
+#include "../light/directionalLight.h"
 #include "../light/pointLight.h"
 #include "../materials/MaterialTypes.h"
 #include "../materials/pbrMaterial/PBRMaterial.h"
@@ -55,6 +57,7 @@
 #include "../tools/editor/EditorSelectionOverlay.h"
 #include "../tools/editor/EditorGizmo.h"
 #include "../tools/editor/EditorPropertyCommands.h"
+#include "../tools/editor/EditorStructureCommands.h"
 #include "../tools/Logger/LogManager.h"
 #include "../tools/sceneSetup/WorldSceneBuilder.h"
 #include "../tools/inspector/EngineWorldInspector.h"
@@ -5229,6 +5232,7 @@ namespace
 			double avgUs{ 0.0 };
 			double maxUs{ 0.0 };
 			double coldUs{ 0.0 };
+			double boundsPrewarmUs{ 0.0 };
 			bool hitAllHit{ false };
 			bool missAllMiss{ false };
 		};
@@ -5518,8 +5522,26 @@ namespace
 
 		Scenario mainScenario = buildScenario(false);
 		Scenario denseScenario = buildScenario(true);
+		// FIX-3 / selection-design §6.4: geometry bounds are warmed at the
+		// resource-ready point (here: right after the scenario is built), never
+		// lazily inside the click. The prewarm cost is reported separately so
+		// coldUs measures only the first pick's cache build.
+		double mainBoundsPrewarmUs = 0.0;
+		{
+			const auto started = std::chrono::steady_clock::now();
+			(void)GL_EDITOR::prewarmScenePickBounds(mainScenario.scene);
+			mainBoundsPrewarmUs = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - started).count();
+		}
+		double denseBoundsPrewarmUs = 0.0;
+		{
+			const auto started = std::chrono::steady_clock::now();
+			(void)GL_EDITOR::prewarmScenePickBounds(denseScenario.scene);
+			denseBoundsPrewarmUs = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - started).count();
+		}
 		Measurement main{};
 		Measurement dense{};
+		main.boundsPrewarmUs = mainBoundsPrewarmUs;
+		dense.boundsPrewarmUs = denseBoundsPrewarmUs;
 		const bool mainOk = measure(mainScenario, wholeScreen, kRecordedQueries, main);
 		// Dense layout: objects and instances overlap near the view centre; hits
 		// are sampled from a small centre region, misses from the whole screen.
@@ -5627,6 +5649,7 @@ namespace
 			+ ", avgUs=" + usText(main.avgUs)
 			+ ", maxUs=" + usText(main.maxUs)
 			+ ", coldUs=" + usText(main.coldUs)
+			+ ", boundsPrewarmUs=" + usText(main.boundsPrewarmUs)
 			+ ", collectUs=" + usText(collectUs)
 			+ ", snapshotUs=" + usText(snapshotUs)
 			+ ", overlaySegmentUs=" + usText(overlayUs)
@@ -5637,6 +5660,7 @@ namespace
 			+ ", denseP99Us=" + usText(dense.p99Us)
 			+ ", denseMaxUs=" + usText(dense.maxUs)
 			+ ", denseColdUs=" + usText(dense.coldUs)
+			+ ", denseBoundsPrewarmUs=" + usText(dense.boundsPrewarmUs)
 			+ ", denseHitAllHit=" + yesNo(dense.hitAllHit)
 			+ ", budgetP95Us=" + usText(kBudgetP95Microseconds)
 			+ ", hitAllHit=" + yesNo(main.hitAllHit)
@@ -7365,6 +7389,1343 @@ namespace
       GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
     }
   }
+	// F6-2: structure editing (create / duplicate / rename / delete / reparent)
+	// drives a real GLengine::World through EditCommandStack while the render
+	// mirrors live in a real GLframework::Scene. No GUI and no GL calls.
+	void reportEditorStructure()
+	{
+		using namespace GL_EDITOR;
+
+		const auto vecNear = [](const GLengine::Vector3& value, float x, float y, float z, float tolerance = 1.0e-3f)
+		{
+			return std::fabs(value.x - x) <= tolerance
+				&& std::fabs(value.y - y) <= tolerance
+				&& std::fabs(value.z - z) <= tolerance;
+		};
+		const auto matricesNear = [](const glm::mat4& lhs, const glm::mat4& rhs, float tolerance = 1.0e-3f)
+		{
+			for (int column = 0; column < 4; ++column)
+			{
+				for (int row = 0; row < 4; ++row)
+				{
+					if (!nearlyEqual(lhs[column][row], rhs[column][row], tolerance))
+					{
+						return false;
+					}
+				}
+			}
+			return true;
+		};
+		const auto glmVecNear = [](const glm::vec3& value, float x, float y, float z, float tolerance = 1.0e-3f)
+		{
+			return std::fabs(value.x - x) <= tolerance
+				&& std::fabs(value.y - y) <= tolerance
+				&& std::fabs(value.z - z) <= tolerance;
+		};
+		const auto localMatrix = [](const GLengine::Transform& transform)
+		{
+			glm::mat4 matrix = glm::translate(
+				glm::mat4(1.0f),
+				glm::vec3(transform.location.x, transform.location.y, transform.location.z));
+			matrix = glm::scale(
+				matrix,
+				glm::vec3(transform.scale.x, transform.scale.y, transform.scale.z));
+			matrix = glm::rotate(matrix, glm::radians(transform.rotation.x), glm::vec3(1.0f, 0.0f, 0.0f));
+			matrix = glm::rotate(matrix, glm::radians(transform.rotation.y), glm::vec3(0.0f, 1.0f, 0.0f));
+			matrix = glm::rotate(matrix, glm::radians(transform.rotation.z), glm::vec3(0.0f, 0.0f, 1.0f));
+			return matrix;
+		};
+		const auto countLevelActors = [](const GLengine::World& world) -> std::size_t
+		{
+			const GLengine::Level* level = world.getPersistentLevel();
+			return level != nullptr ? level->getActors().size() : 0;
+		};
+		const auto findActorByName = [](GLengine::World& world, const std::string& name) -> GLengine::Actor*
+		{
+			GLengine::Level* level = world.getPersistentLevel();
+			if (level == nullptr)
+			{
+				return nullptr;
+			}
+			for (const auto& actor : level->getActors())
+			{
+				if (actor != nullptr && actor->getName() == name)
+				{
+					return actor.get();
+				}
+			}
+			return nullptr;
+		};
+		const auto findComponentByPersistentId = [](GLengine::World& world, const std::string& persistentId) -> GLengine::SceneComponent*
+		{
+			GLengine::Level* level = world.getPersistentLevel();
+			if (level == nullptr || persistentId.empty())
+			{
+				return nullptr;
+			}
+			for (const auto& actor : level->getActors())
+			{
+				if (actor == nullptr)
+				{
+					continue;
+				}
+				for (const auto& component : actor->getComponents())
+				{
+					if (auto* sceneComponent = dynamic_cast<GLengine::SceneComponent*>(component.get()))
+					{
+						if (sceneComponent->getPersistentId() == persistentId)
+						{
+							return sceneComponent;
+						}
+					}
+				}
+			}
+			return nullptr;
+		};
+		const auto findMeshComponent = [](GLengine::Actor& actor) -> GLengine::MeshComponent*
+		{
+			for (const auto& component : actor.getComponents())
+			{
+				if (auto* mesh = dynamic_cast<GLengine::MeshComponent*>(component.get()))
+				{
+					return mesh;
+				}
+			}
+			return nullptr;
+		};
+		const auto findLegacyComponent = [](GLengine::Actor& actor) -> GLengine::LegacyObjectComponent*
+		{
+			for (const auto& component : actor.getComponents())
+			{
+				if (auto* legacy = dynamic_cast<GLengine::LegacyObjectComponent*>(component.get()))
+				{
+					return legacy;
+				}
+			}
+			return nullptr;
+		};
+		const auto allPersistentIdsUnique = [](GLengine::World& world) -> bool
+		{
+			GLengine::Level* level = world.getPersistentLevel();
+			if (level == nullptr)
+			{
+				return true;
+			}
+			std::unordered_set<std::string> seen{};
+			for (const auto& actor : level->getActors())
+			{
+				if (actor == nullptr)
+				{
+					continue;
+				}
+				const std::string actorId = actor->getPersistentId();
+				if (actorId.empty() || !seen.insert(actorId).second)
+				{
+					return false;
+				}
+				for (const auto& component : actor->getComponents())
+				{
+					if (component == nullptr)
+					{
+						continue;
+					}
+					const std::string componentId = component->getPersistentId();
+					if (componentId.empty() || !seen.insert(componentId).second)
+					{
+						return false;
+					}
+				}
+			}
+			return true;
+		};
+		const auto sceneContains = [](GLframework::Scene& scene, const GLframework::Object* object) -> bool
+		{
+			for (const auto& child : scene.getChildren())
+			{
+				if (child.get() == object)
+				{
+					return true;
+				}
+			}
+			return false;
+		};
+
+		bool createOk = false;
+		bool renameOk = false;
+		bool duplicateOk = false;
+		bool deleteRestoreOk = false;
+		bool reparentOk = false;
+		bool undoAfterDeleteOk = false;
+		bool selectionPrunedOk = false;
+		bool mirrorClonedOk = false;
+		bool cycleRejectedOk = false;
+		bool missingParentRejectedOk = false;
+		bool invalidNameRejectedOk = false;
+		bool noSelectionRejectedOk = false;
+		bool readOnlyRejectedOk = false;
+		bool duplicateIdRejectedOk = false;
+		bool staleGenerationRejectedOk = false;
+		bool failedKeepsStackOk = true;
+		bool emptyWorldCreateOk = false;
+
+		const DocumentGeneration generation = sharedDocumentGeneration();
+		GLengine::World world("Editor Structure Probe");
+		GLengine::Level* level = world.getPersistentLevel();
+		if (level == nullptr)
+		{
+			level = &world.createPersistentLevel();
+		}
+		const std::shared_ptr<GLframework::Scene> scene = std::make_shared<GLframework::Scene>();
+		EditCommandStack stack{};
+
+		const std::shared_ptr<GLframework::Mesh> hullMesh = std::make_shared<GLframework::Mesh>(nullptr, std::make_shared<GLframework::Material>());
+		hullMesh->setName("Hull Mirror");
+		scene->addChild(hullMesh);
+		const std::shared_ptr<GLframework::Object> childMirror = std::make_shared<GLframework::Object>();
+		childMirror->setName("Child Mirror");
+		scene->addChild(childMirror);
+		const std::shared_ptr<GLframework::Mesh> probeMesh = std::make_shared<GLframework::Mesh>(nullptr, std::make_shared<GLframework::Material>());
+		probeMesh->setName("Reparent Mirror");
+		scene->addChild(probeMesh);
+
+		const std::string rootActorId = GLengine::makePersistentId("actor", GLengine::PersistentIdSource::PresetAssigned, "editor-structure", { "seed", "a" });
+		const std::string rootComponentId = GLengine::makePersistentId("component", GLengine::PersistentIdSource::PresetAssigned, "editor-structure", { "seed", "a-root" });
+		const std::string hullId = GLengine::makePersistentId("component", GLengine::PersistentIdSource::PresetAssigned, "editor-structure", { "seed", "a-hull" });
+		const std::string childActorId = GLengine::makePersistentId("actor", GLengine::PersistentIdSource::PresetAssigned, "editor-structure", { "seed", "b" });
+		const std::string childRootId = GLengine::makePersistentId("component", GLengine::PersistentIdSource::PresetAssigned, "editor-structure", { "seed", "b-root" });
+		const std::string childBodyId = GLengine::makePersistentId("component", GLengine::PersistentIdSource::PresetAssigned, "editor-structure", { "seed", "b-body" });
+		const std::string peerActorId = GLengine::makePersistentId("actor", GLengine::PersistentIdSource::PresetAssigned, "editor-structure", { "seed", "peer" });
+		const std::string peerRootId = GLengine::makePersistentId("component", GLengine::PersistentIdSource::PresetAssigned, "editor-structure", { "seed", "peer-root" });
+		const std::string probeActorId = GLengine::makePersistentId("actor", GLengine::PersistentIdSource::PresetAssigned, "editor-structure", { "seed", "probe" });
+		const std::string probeRootId = GLengine::makePersistentId("component", GLengine::PersistentIdSource::PresetAssigned, "editor-structure", { "seed", "probe-root" });
+
+		GLengine::Actor* rootActor = nullptr;
+		GLengine::Actor* childActor = nullptr;
+		GLengine::Actor* peerActor = nullptr;
+		GLengine::Actor* probeActor = nullptr;
+		GLengine::SceneComponent* rootComponent = nullptr;
+		GLengine::MeshComponent* hullComponent = nullptr;
+		GLengine::SceneComponent* childRoot = nullptr;
+		GLengine::SceneComponent* peerRoot = nullptr;
+		GLengine::MeshComponent* probeRoot = nullptr;
+		if (level != nullptr)
+		{
+			GLengine::Actor& root = level->spawnActor<GLengine::Actor>("Root Actor");
+			root.setPersistentId(rootActorId);
+			GLengine::SceneComponent& rootComponentRef = root.createComponent<GLengine::SceneComponent>("Root Actor Root");
+			rootComponentRef.setPersistentId(rootComponentId);
+			root.setRootComponent(&rootComponentRef);
+			GLengine::MeshComponent& hull = root.createComponent<GLengine::MeshComponent>(hullMesh, "Hull");
+			hull.setPersistentId(hullId);
+			hull.attachTo(&rootComponentRef);
+			GLengine::Transform hullTransform = hull.getRelativeTransform();
+			hullTransform.location = GLengine::Vector3{ 1.5f, 0.5f, 0.0f };
+			hull.setRelativeTransform(hullTransform);
+			hullMesh->setWorldMatrix(hull.getWorldMatrix());
+			rootActor = &root;
+			rootComponent = &rootComponentRef;
+			hullComponent = &hull;
+
+			GLengine::Actor& child = level->spawnActor<GLengine::Actor>("Child Actor");
+			child.setPersistentId(childActorId);
+			GLengine::SceneComponent& childRootRef = child.createComponent<GLengine::SceneComponent>("Child Actor Root");
+			childRootRef.setPersistentId(childRootId);
+			child.setRootComponent(&childRootRef);
+			childRootRef.attachTo(&rootComponentRef);
+			GLengine::Transform childRootTransform = childRootRef.getRelativeTransform();
+			childRootTransform.location = GLengine::Vector3{ 0.0f, 1.0f, 0.0f };
+			childRootRef.setRelativeTransform(childRootTransform);
+			GLengine::LegacyObjectComponent& body = child.createComponent<GLengine::LegacyObjectComponent>(childMirror, "Child Body");
+			body.setPersistentId(childBodyId);
+			body.attachTo(&childRootRef);
+			GLengine::Transform bodyTransform = body.getRelativeTransform();
+			bodyTransform.location = GLengine::Vector3{ 0.25f, 0.0f, 0.0f };
+			body.setRelativeTransform(bodyTransform);
+			childMirror->setWorldMatrix(body.getWorldMatrix());
+			childActor = &child;
+			childRoot = &childRootRef;
+
+			GLengine::Actor& peer = level->spawnActor<GLengine::Actor>("Peer Actor");
+			peer.setPersistentId(peerActorId);
+			GLengine::SceneComponent& peerRootRef = peer.createComponent<GLengine::SceneComponent>("Peer Actor Root");
+			peerRootRef.setPersistentId(peerRootId);
+			peer.setRootComponent(&peerRootRef);
+			GLengine::Transform peerTransform = peerRootRef.getRelativeTransform();
+			peerTransform.location = GLengine::Vector3{ 0.0f, 0.0f, 2.0f };
+			peerRootRef.setRelativeTransform(peerTransform);
+			peerActor = &peer;
+			peerRoot = &peerRootRef;
+
+			GLengine::Actor& probe = level->spawnActor<GLengine::Actor>("Reparent Probe");
+			probe.setPersistentId(probeActorId);
+			GLengine::MeshComponent& probeRootRef = probe.createComponent<GLengine::MeshComponent>(probeMesh, "Reparent Probe Root");
+			probeRootRef.setPersistentId(probeRootId);
+			probe.setRootComponent(&probeRootRef);
+			GLengine::Transform probeTransform = probeRootRef.getRelativeTransform();
+			probeTransform.location = GLengine::Vector3{ 0.0f, -2.0f, 0.0f };
+			probeRootRef.setRelativeTransform(probeTransform);
+			probeMesh->setWorldMatrix(probeRootRef.getWorldMatrix());
+			probeActor = &probe;
+			probeRoot = &probeRootRef;
+		}
+
+		// 1) Create: trimmed naming, generated persistent ids, undo / redo.
+		GLengine::Actor* createdActor = nullptr;
+		{
+			const std::size_t before = countLevelActors(world);
+			stack.markSaved();
+			std::string error;
+			std::unique_ptr<EditCommand> command = makeCreateEditorActorCommand(world, generation, "  Created Actor  ", &error);
+			const CommandApplyResult applied = stack.push(std::move(command));
+			createdActor = findActorByName(world, "Created Actor");
+			const bool namingOk = applied.ok && createdActor != nullptr && createdActor->getRootComponent() != nullptr
+				&& createdActor->getRootComponent()->getName() == "Created Actor Root"
+				&& createdActor->getPersistentId().find("actor:editor-created:editor-structure:actor-") == 0
+				&& createdActor->getRootComponent()->getPersistentId().find("component:editor-created:editor-structure:actor-") == 0
+				&& createdActor->getRootComponent()->getPersistentId().find(":root") != std::string::npos;
+			const bool countOk = countLevelActors(world) == before + 1 && stack.getDepth() == 1 && stack.isDirty();
+			const std::string createdId = createdActor != nullptr ? createdActor->getPersistentId() : std::string{};
+			const bool undoOk = stack.undo() && countLevelActors(world) == before
+				&& findEditorActorByPersistentId(world, createdId) == nullptr && findActorByName(world, "Created Actor") == nullptr;
+			const bool redoOk = stack.redo() && countLevelActors(world) == before + 1
+				&& findEditorActorByPersistentId(world, createdId) != nullptr;
+			createdActor = findActorByName(world, "Created Actor");
+			createOk = namingOk && countOk && undoOk && redoOk;
+		}
+
+		// 2) Rename: actor, "<old> Root" root component and legacy mirror follow.
+		{
+			const std::size_t depthBefore = stack.getDepth();
+			std::string error;
+			std::unique_ptr<EditCommand> command = makeRenameEditorActorCommand(world, generation, *createdActor, "Renamed Actor", &error);
+			const CommandApplyResult applied = stack.push(std::move(command));
+			GLengine::Actor* renamed = createdActor != nullptr ? findEditorActorByPersistentId(world, createdActor->getPersistentId()) : nullptr;
+			const bool appliedOk = applied.ok && renamed != nullptr && renamed->getName() == "Renamed Actor"
+				&& renamed->getRootComponent() != nullptr && renamed->getRootComponent()->getName() == "Renamed Actor Root"
+				&& stack.getDepth() == depthBefore + 1;
+			const bool undoOk = stack.undo() && renamed->getName() == "Created Actor"
+				&& renamed->getRootComponent()->getName() == "Created Actor Root";
+			const bool redoOk = stack.redo() && renamed->getName() == "Renamed Actor"
+				&& renamed->getRootComponent()->getName() == "Renamed Actor Root";
+			std::string emptyError;
+			const std::unique_ptr<EditCommand> emptyName = makeRenameEditorActorCommand(world, generation, *renamed, "   ", &emptyError);
+			const bool emptyRejected = emptyName == nullptr && emptyError == "empty-name";
+			std::string sameError;
+			const std::unique_ptr<EditCommand> sameName = makeRenameEditorActorCommand(world, generation, *renamed, "Renamed Actor", &sameError);
+			const bool sameRejected = sameName == nullptr && sameError == "no-change";
+			renameOk = appliedOk && undoOk && redoOk && emptyRejected && sameRejected;
+			invalidNameRejectedOk = emptyRejected;
+			createdActor = renamed;
+		}
+
+		// 3) Duplicate: deep copy of Root Actor + Child Actor, fresh ids, cloned
+		//    render mirrors keeping the hierarchy; undo removes the copies, redo
+		//    restores them with the same persistent ids.
+		{
+			const std::size_t actorsBefore = countLevelActors(world);
+			const std::size_t sceneBefore = scene->getChildren().size();
+			const std::size_t depthBefore = stack.getDepth();
+			std::string error;
+			std::unique_ptr<EditCommand> command = makeDuplicateEditorActorCommand(world, generation, *rootActor, scene.get(), &error);
+			const CommandApplyResult applied = stack.push(std::move(command));
+			GLengine::Actor* rootCopy = findActorByName(world, "Root Actor Copy");
+			GLengine::Actor* childCopy = findActorByName(world, "Child Actor Copy");
+			GLengine::MeshComponent* hullCopy = rootCopy != nullptr ? findMeshComponent(*rootCopy) : nullptr;
+			GLengine::LegacyObjectComponent* bodyCopy = childCopy != nullptr ? findLegacyComponent(*childCopy) : nullptr;
+			const bool structureOk = applied.ok && rootCopy != nullptr && childCopy != nullptr
+				&& countLevelActors(world) == actorsBefore + 2 && stack.getDepth() == depthBefore + 1
+				&& rootCopy->getPersistentId() != rootActor->getPersistentId() && childCopy->getPersistentId() != childActor->getPersistentId()
+				&& rootCopy->getPersistentId().find("actor:editor-created:editor-structure:dup-") == 0
+				&& childCopy->getPersistentId().find("actor:editor-created:editor-structure:dup-") == 0
+				&& allPersistentIdsUnique(world);
+			const bool hierarchyOk = structureOk && rootCopy->getRootComponent() != nullptr && childCopy->getRootComponent() != nullptr
+				&& rootCopy->getRootComponent()->getName() == "Root Actor Copy Root"
+				&& childCopy->getRootComponent()->getName() == "Child Actor Copy Root"
+				&& childCopy->getRootComponent()->getParent() == rootCopy->getRootComponent();
+			const bool meshCloneOk = hullCopy != nullptr && hullCopy->getMesh() != nullptr
+				&& hullCopy->getMesh().get() != hullMesh.get()
+				&& hullCopy->getMesh()->getMaterial() == hullMesh->getMaterial()
+				&& hullCopy->getMesh()->getGeometry() == hullMesh->getGeometry()
+				&& hullCopy->getMesh()->getCastShadow() == hullMesh->getCastShadow()
+				&& hullCopy->getMesh()->getName() == "Hull Mirror Copy";
+			const bool legacyCloneOk = bodyCopy != nullptr && bodyCopy->getObject() != nullptr
+				&& bodyCopy->getObject().get() != childMirror.get()
+				&& bodyCopy->getObject()->getName() == "Child Mirror Copy";
+			const bool mirrorOk = structureOk && scene->getChildren().size() == sceneBefore + 2
+				&& hullCopy != nullptr && sceneContains(*scene, hullCopy->getMesh().get())
+				&& bodyCopy != nullptr && sceneContains(*scene, bodyCopy->getObject().get())
+				&& bodyCopy->getObject()->getParent().get() == scene.get();
+			const std::string rootCopyId = rootCopy != nullptr ? rootCopy->getPersistentId() : std::string{};
+			const std::string childCopyId = childCopy != nullptr ? childCopy->getPersistentId() : std::string{};
+			const bool undoOk = stack.undo() && countLevelActors(world) == actorsBefore && scene->getChildren().size() == sceneBefore
+				&& findEditorActorByPersistentId(world, rootCopyId) == nullptr && findEditorActorByPersistentId(world, childCopyId) == nullptr
+				&& findActorByName(world, "Root Actor Copy") == nullptr;
+			const bool redoOk = stack.redo() && countLevelActors(world) == actorsBefore + 2 && scene->getChildren().size() == sceneBefore + 2
+				&& findEditorActorByPersistentId(world, rootCopyId) != nullptr && findEditorActorByPersistentId(world, childCopyId) != nullptr;
+			duplicateOk = structureOk && hierarchyOk && meshCloneOk && legacyCloneOk && mirrorOk && undoOk && redoOk;
+			mirrorClonedOk = meshCloneOk && legacyCloneOk && mirrorOk;
+		}
+
+		// 4) Delete subtree with selection pruning before removal; undo restores
+		//    the same persistent ids, hierarchy, transforms and render mirrors.
+		{
+			const std::size_t actorsBefore = countLevelActors(world);
+			const std::size_t sceneBefore = scene->getChildren().size();
+			const std::size_t depthBefore = stack.getDepth();
+			const glm::mat4 hullWorldBefore = hullComponent->getWorldMatrix();
+			GL_EDITOR::SelectionContext selection{};
+			selection.kind = GL_EDITOR::SelectionKind::Actor;
+			selection.selectedActor = rootActor;
+			selection.selectedComponent = hullComponent;
+			selection.label = "Root Actor";
+			selection.objectSelection.selectObject(childMirror, GL_EDITOR::SelectionSource::Hierarchy);
+			const std::vector<GLengine::Actor*> removed = collectEditorActorSubtree(world, *rootActor);
+			pruneEditorStructureSelectionForRemovedActors(selection, removed);
+			const bool pruneOk = !selection.objectSelection.primaryObject() && selection.objectSelection.selectionCount() == 0
+				&& selection.kind == GL_EDITOR::SelectionKind::None
+				&& selection.selectedActor == nullptr && selection.selectedComponent == nullptr
+				&& selection.selectedObject.expired() && selection.label.empty();
+			std::string error;
+			std::unique_ptr<EditCommand> command = makeDeleteEditorActorCommand(world, generation, *rootActor, scene.get(), &error);
+			const CommandApplyResult applied = stack.push(std::move(command));
+			const bool removedOk = applied.ok && countLevelActors(world) == actorsBefore - 2
+				&& scene->getChildren().size() == sceneBefore - 2
+				&& findEditorActorByPersistentId(world, rootActorId) == nullptr && findEditorActorByPersistentId(world, childActorId) == nullptr
+				&& findActorByName(world, "Root Actor") == nullptr && findActorByName(world, "Child Actor") == nullptr
+				&& !sceneContains(*scene, hullMesh.get()) && !sceneContains(*scene, childMirror.get())
+				&& hullMesh->getParent().get() == nullptr && childMirror->getParent().get() == nullptr
+				&& stack.getDepth() == depthBefore + 1;
+			const bool undoOk = stack.undo() && countLevelActors(world) == actorsBefore && scene->getChildren().size() == sceneBefore;
+			GLengine::Actor* restoredRoot = findEditorActorByPersistentId(world, rootActorId);
+			GLengine::Actor* restoredChild = findEditorActorByPersistentId(world, childActorId);
+			GLengine::MeshComponent* restoredHull = findComponentByPersistentId(world, hullId) != nullptr
+				? dynamic_cast<GLengine::MeshComponent*>(findComponentByPersistentId(world, hullId)) : nullptr;
+			GLengine::LegacyObjectComponent* restoredBody = findComponentByPersistentId(world, childBodyId) != nullptr
+				? dynamic_cast<GLengine::LegacyObjectComponent*>(findComponentByPersistentId(world, childBodyId)) : nullptr;
+			const bool restoredOk = undoOk && restoredRoot != nullptr && restoredChild != nullptr && restoredHull != nullptr && restoredBody != nullptr
+				&& restoredRoot->getRootComponent() != nullptr
+				&& restoredChild->getRootComponent() != nullptr
+				&& restoredChild->getRootComponent()->getParent() == restoredRoot->getRootComponent()
+				&& restoredHull->getMesh().get() == hullMesh.get()
+				&& restoredBody->getObject().get() == childMirror.get()
+				&& hullMesh->getParent().get() == scene.get() && childMirror->getParent().get() == scene.get()
+				&& vecNear(restoredHull->getRelativeTransform().location, 1.5f, 0.5f, 0.0f)
+				&& vecNear(restoredBody->getRelativeTransform().location, 0.25f, 0.0f, 0.0f)
+				&& matricesNear(hullMesh->getModelMatrix(), hullWorldBefore)
+				&& matricesNear(hullMesh->getModelMatrix(), restoredHull->getWorldMatrix());
+			const bool redoOk = stack.redo() && countLevelActors(world) == actorsBefore - 2
+				&& scene->getChildren().size() == sceneBefore - 2 && findActorByName(world, "Root Actor") == nullptr;
+			const bool undoAgainOk = stack.undo() && countLevelActors(world) == actorsBefore
+				&& findEditorActorByPersistentId(world, rootActorId) != nullptr && findEditorActorByPersistentId(world, childActorId) != nullptr
+				&& scene->getChildren().size() == sceneBefore;
+			deleteRestoreOk = removedOk && undoOk && restoredOk && redoOk && undoAgainOk;
+			selectionPrunedOk = pruneOk;
+
+			rootActor = findEditorActorByPersistentId(world, rootActorId);
+			childActor = findEditorActorByPersistentId(world, childActorId);
+			rootComponent = findComponentByPersistentId(world, rootComponentId);
+			hullComponent = findComponentByPersistentId(world, hullId) != nullptr
+				? dynamic_cast<GLengine::MeshComponent*>(findComponentByPersistentId(world, hullId)) : nullptr;
+			childRoot = findComponentByPersistentId(world, childRootId);
+			peerActor = findEditorActorByPersistentId(world, peerActorId);
+			peerRoot = findComponentByPersistentId(world, peerRootId);
+			probeActor = findEditorActorByPersistentId(world, probeActorId);
+			probeRoot = findComponentByPersistentId(world, probeRootId) != nullptr
+				? dynamic_cast<GLengine::MeshComponent*>(findComponentByPersistentId(world, probeRootId)) : nullptr;
+		}
+
+		// 5) Reparent: world-space mirror follows the new engine parent; undo
+		//    returns the actor to the scene root; redo re-attaches it.
+		{
+			const std::size_t depthBefore = stack.getDepth();
+			std::string error;
+			std::unique_ptr<EditCommand> command = makeReparentEditorActorCommand(world, generation, *probeActor, hullComponent, scene.get(), &error);
+			const CommandApplyResult applied = stack.push(std::move(command));
+			glm::mat4 expectedWorld{ 1.0f };
+			if (hullComponent != nullptr && probeRoot != nullptr)
+			{
+				expectedWorld = hullComponent->getWorldMatrix() * localMatrix(probeRoot->getRelativeTransform());
+			}
+			const bool appliedOk = applied.ok && depthBefore == stack.getDepth() - 1
+				&& probeRoot != nullptr && probeRoot->getParent() == hullComponent
+				&& probeMesh->getParent().get() == hullMesh.get()
+				&& matricesNear(probeMesh->getModelMatrix(), expectedWorld)
+				&& glmVecNear(probeRoot->getWorldPosition(), 1.5f, -1.5f, 0.0f);
+			const bool undoOk = stack.undo() && probeRoot != nullptr && probeRoot->getParent() == nullptr
+				&& probeMesh->getParent().get() == scene.get()
+				&& matricesNear(probeMesh->getModelMatrix(), probeMesh->getParent().get() != nullptr ? probeRoot->getWorldMatrix() : glm::mat4{ 0.0f })
+				&& glmVecNear(probeRoot->getWorldPosition(), 0.0f, -2.0f, 0.0f);
+			const bool redoOk = stack.redo() && probeRoot != nullptr && probeRoot->getParent() == hullComponent
+				&& probeMesh->getParent().get() == hullMesh.get()
+				&& matricesNear(probeMesh->getModelMatrix(), expectedWorld);
+			reparentOk = appliedOk && undoOk && redoOk;
+		}
+
+		// 6) Rejections: cycle, self, already attached, missing parent, empty
+		//    name, no selection, read-only world. Rejected calls never touch the
+		//    world, the stack or the dirty flag.
+		stack.markSaved();
+		const std::size_t frozenDepth = stack.getDepth();
+		const bool dirtyBeforeRejections = stack.isDirty();
+		{
+			std::string error;
+			const std::unique_ptr<EditCommand> cycle = makeReparentEditorActorCommand(world, generation, *rootActor, probeRoot, scene.get(), &error);
+			cycleRejectedOk = cycle == nullptr && error == "reparent-cycle";
+			std::string selfError;
+			const std::unique_ptr<EditCommand> self = makeReparentEditorActorCommand(world, generation, *rootActor, rootComponent, scene.get(), &selfError);
+			cycleRejectedOk = cycleRejectedOk && self == nullptr && selfError == "reparent-cycle";
+			std::string alreadyError;
+			const std::unique_ptr<EditCommand> already = makeReparentEditorActorCommand(world, generation, *probeActor, hullComponent, scene.get(), &alreadyError);
+			cycleRejectedOk = cycleRejectedOk && already == nullptr && alreadyError == "already-attached-to-parent";
+			GLengine::SceneComponent detached("Detached Parent");
+			std::string missingError;
+			const std::unique_ptr<EditCommand> missing = makeReparentEditorActorCommand(world, generation, *peerActor, &detached, scene.get(), &missingError);
+			missingParentRejectedOk = missing == nullptr && missingError == "parent-not-in-world";
+		}
+
+		// 7) Read-only world and empty selection are rejected before any command.
+		{
+			GL_EDITOR::SelectionContext emptySelection{};
+			EditorStructureTarget target{};
+			std::string error;
+			const bool emptyRejected = !resolveEditableEditorStructureTarget(emptySelection, world, true, &target, &error) && error == "no-selection";
+			noSelectionRejectedOk = emptyRejected;
+
+			GL_EDITOR::SelectionContext actorSelection{};
+			actorSelection.kind = GL_EDITOR::SelectionKind::Actor;
+			actorSelection.selectedActor = peerActor;
+			actorSelection.label = "Peer Actor";
+			target = EditorStructureTarget{};
+			std::string readOnlyError;
+			const bool readOnly = !resolveEditableEditorStructureTarget(actorSelection, world, false, &target, &readOnlyError) && readOnlyError == "world-read-only";
+			readOnlyRejectedOk = readOnly;
+
+			EditorStructureTarget resolved{};
+			std::string resolvedError;
+			const bool resolvedOk = resolveEditableEditorStructureTarget(actorSelection, world, true, &resolved, &resolvedError)
+				&& resolved.actor == peerActor && resolved.persistentId == peerActorId && resolved.displayName == "Peer Actor";
+			if (peerActor != nullptr && !resolvedOk)
+			{
+				readOnlyRejectedOk = false;
+			}
+
+			GL_EDITOR::SelectionContext componentSelection{};
+			componentSelection.kind = GL_EDITOR::SelectionKind::Component;
+			componentSelection.selectedActor = peerActor;
+			componentSelection.selectedComponent = peerRoot;
+			EditorStructureTarget componentTarget{};
+			std::string componentError;
+			const bool componentOk = resolveEditableEditorStructureTarget(componentSelection, world, true, &componentTarget, &componentError)
+				&& componentTarget.actor == peerActor && componentTarget.persistentId == peerActorId;
+
+			GL_EDITOR::SelectionContext objectSelection{};
+			objectSelection.kind = GL_EDITOR::SelectionKind::Object;
+			objectSelection.objectSelection.selectObject(childMirror, GL_EDITOR::SelectionSource::Viewport);
+			EditorStructureTarget objectTarget{};
+			std::string objectError;
+			const bool objectOk = resolveEditableEditorStructureTarget(objectSelection, world, true, &objectTarget, &objectError)
+				&& objectTarget.actor == childActor && objectTarget.persistentId == childActorId;
+
+			GL_EDITOR::SelectionContext instancedSelection{};
+			objectSelection.kind = GL_EDITOR::SelectionKind::None;
+			objectSelection.objectSelection.clear(GL_EDITOR::SelectionSource::Script);
+			const bool consistency = resolvedOk && componentOk && objectOk;
+			if (!consistency)
+			{
+				readOnlyRejectedOk = false;
+			}
+		}
+
+		// 8) Restoring a snapshot whose persistent ids already exist must fail
+		//    without touching the world (no partial actors).
+		{
+			const std::size_t actorsBefore = countLevelActors(world);
+			EditorStructureSnapshot existing{};
+			std::string captureError;
+			const bool captured = captureEditorActorSubtreeSnapshot(world, *peerActor, &existing, &captureError);
+			std::string restoreError;
+			const bool restored = restoreEditorStructureSnapshot(world, existing, scene.get(), &restoreError);
+			duplicateIdRejectedOk = captured && !restored && restoreError == "persistent-id-collision"
+				&& countLevelActors(world) == actorsBefore;
+		}
+
+		// 9) A command created under an old document generation is rejected on
+		//    push and leaves the stack untouched.
+		{
+			GLengine::World staleWorld("Editor Structure Stale Probe");
+			GLengine::Level* staleLevel = staleWorld.getPersistentLevel();
+			if (staleLevel == nullptr)
+			{
+				staleLevel = &staleWorld.createPersistentLevel();
+			}
+			EditCommandStack staleStack{};
+			const DocumentGeneration oldGeneration = sharedDocumentGeneration();
+			std::unique_ptr<EditCommand> staleCommand = makeCreateEditorActorCommand(staleWorld, oldGeneration, "Stale Actor", nullptr);
+			sharedDocumentGeneration() = nextDocumentGeneration(oldGeneration);
+			const CommandApplyResult pushed = staleStack.push(std::move(staleCommand));
+			staleGenerationRejectedOk = staleCommand == nullptr && !pushed.ok && pushed.reason == "stale-generation"
+				&& staleStack.getDepth() == 0 && !staleStack.isDirty()
+				&& staleLevel != nullptr && staleLevel->getActors().empty();
+			sharedDocumentGeneration() = oldGeneration;
+		}
+
+		// 10) Every rejected call above kept the command stack and dirty flag as
+		//     they were (markSaved happened before the rejection block).
+		failedKeepsStackOk = stack.getDepth() == frozenDepth && stack.isDirty() == dirtyBeforeRejections && !stack.isDirty();
+
+		// 11) P2-3: transform -> delete -> undo delete -> undo transform must
+		//     still find the restored component (resolver by persistent id) and
+		//     roll the transform back; redo re-applies both.
+		{
+			GLengine::World p23World("Editor Structure P2-3 Probe");
+			GLengine::Level* p23Level = p23World.getPersistentLevel();
+			if (p23Level == nullptr)
+			{
+				p23Level = &p23World.createPersistentLevel();
+			}
+			const std::shared_ptr<GLframework::Scene> p23Scene = std::make_shared<GLframework::Scene>();
+			EditCommandStack p23Stack{};
+			const std::shared_ptr<GLframework::Object> p23Mirror = std::make_shared<GLframework::Object>();
+			p23Mirror->setName("P2-3 Mirror");
+			p23Scene->addChild(p23Mirror);
+			GLengine::Actor* p23Actor = nullptr;
+			GLengine::LegacyObjectComponent* p23Component = nullptr;
+			if (p23Level != nullptr)
+			{
+				GLengine::Actor& actor = p23Level->spawnActor<GLengine::Actor>("P2-3 Actor");
+				actor.setPersistentId("actor:preset:editor-structure:p23:actor");
+				GLengine::LegacyObjectComponent& component = actor.createComponent<GLengine::LegacyObjectComponent>(p23Mirror, "P2-3 Root");
+				component.setPersistentId("component:preset:editor-structure:p23:root");
+				actor.setRootComponent(&component);
+				p23Mirror->setWorldMatrix(component.getWorldMatrix());
+				p23Actor = &actor;
+				p23Component = &component;
+			}
+			const GLengine::Transform p23Base = p23Component != nullptr ? p23Component->getRelativeTransform() : GLengine::Transform{};
+			GLengine::Transform p23After = p23Base;
+			p23After.location = GLengine::Vector3{ 3.0f, 4.0f, 5.0f };
+			std::unique_ptr<EditCommand> transformCommand = p23Component != nullptr
+				? makeSetRelativeTransformCommand(*p23Component, generation, RelativeTransformField::Location, p23Base, p23After) : nullptr;
+			const CommandApplyResult transformApplied = p23Stack.push(std::move(transformCommand));
+			const bool movedOk = transformApplied.ok && p23Component != nullptr
+				&& vecNear(p23Component->getRelativeTransform().location, 3.0f, 4.0f, 5.0f)
+				&& matricesNear(p23Mirror->getModelMatrix(), p23Component->getWorldMatrix());
+			std::string deleteError;
+			std::unique_ptr<EditCommand> deleteCommand = p23Actor != nullptr
+				? makeDeleteEditorActorCommand(p23World, generation, *p23Actor, p23Scene.get(), &deleteError) : nullptr;
+			const CommandApplyResult deleteApplied = p23Stack.push(std::move(deleteCommand));
+			const bool deletedOk = deleteApplied.ok && p23Level != nullptr && p23Level->getActors().empty()
+				&& p23Scene->getChildren().empty();
+			const bool undoDeleteOk = p23Stack.undo() && p23Level != nullptr && p23Level->getActors().size() == 1
+				&& p23Scene->getChildren().size() == 1;
+			GLengine::Actor* p23RestoredActor = findEditorActorByPersistentId(p23World, "actor:preset:editor-structure:p23:actor");
+			GLengine::SceneComponent* p23RestoredComponent = findComponentByPersistentId(p23World, "component:preset:editor-structure:p23:root");
+			const bool restoredOk = p23RestoredActor != nullptr && p23RestoredComponent != nullptr
+				&& p23RestoredComponent->getPersistentId() == "component:preset:editor-structure:p23:root"
+				&& vecNear(static_cast<GLengine::LegacyObjectComponent*>(p23RestoredComponent)->getRelativeTransform().location, 3.0f, 4.0f, 5.0f);
+			const bool undoTransformOk = p23Stack.undo() && p23RestoredComponent != nullptr
+				&& vecNear(p23RestoredComponent->getRelativeTransform().location, p23Base.location.x, p23Base.location.y, p23Base.location.z)
+				&& p23RestoredComponent->getWorldPosition().x == 0.0f && p23RestoredComponent->getWorldPosition().y == 0.0f && p23RestoredComponent->getWorldPosition().z == 0.0f;
+			const bool redoTransformOk = p23Stack.redo() && p23RestoredComponent != nullptr
+				&& vecNear(p23RestoredComponent->getRelativeTransform().location, 3.0f, 4.0f, 5.0f);
+			const bool redoDeleteOk = p23Stack.redo() && p23Level != nullptr && p23Level->getActors().empty()
+				&& p23Scene->getChildren().empty();
+			const bool undoFinalOk = p23Stack.undo() && p23Level != nullptr && p23Level->getActors().size() == 1;
+			undoAfterDeleteOk = movedOk && deletedOk && undoDeleteOk && restoredOk && undoTransformOk && redoTransformOk && redoDeleteOk && undoFinalOk;
+		}
+
+		// 12) Creating in an empty world: blank name falls back to a default and
+		//     undo empties the world again.
+		{
+			GLengine::World emptyWorld("Editor Structure Empty Probe");
+			GLengine::Level* emptyLevel = emptyWorld.getPersistentLevel();
+			if (emptyLevel == nullptr)
+			{
+				emptyLevel = &emptyWorld.createPersistentLevel();
+			}
+			EditCommandStack emptyStack{};
+			std::string error;
+			std::unique_ptr<EditCommand> command = makeCreateEditorActorCommand(emptyWorld, generation, "   ", &error);
+			const CommandApplyResult applied = emptyStack.push(std::move(command));
+			GLengine::Actor* actor = findActorByName(emptyWorld, "Editor Actor");
+			const bool createdOk = applied.ok && actor != nullptr && actor->getRootComponent() != nullptr
+				&& actor->getRootComponent()->getName() == "Editor Actor Root"
+				&& emptyLevel != nullptr && emptyLevel->getActors().size() == 1;
+			const std::string actorId = actor != nullptr ? actor->getPersistentId() : std::string{};
+			const bool undoOk = emptyStack.undo() && emptyLevel != nullptr && emptyLevel->getActors().empty();
+			const bool redoOk = emptyStack.redo() && findActorByName(emptyWorld, "Editor Actor") != nullptr
+				&& findEditorActorByPersistentId(emptyWorld, actorId) != nullptr;
+			emptyWorldCreateOk = createdOk && undoOk && redoOk;
+		}
+
+		const bool passed = createOk && renameOk && duplicateOk && deleteRestoreOk && reparentOk
+			&& undoAfterDeleteOk && selectionPrunedOk && mirrorClonedOk
+			&& cycleRejectedOk && missingParentRejectedOk && invalidNameRejectedOk
+			&& noSelectionRejectedOk && readOnlyRejectedOk && duplicateIdRejectedOk
+			&& staleGenerationRejectedOk && failedKeepsStackOk && emptyWorldCreateOk;
+		reportLine(std::string("Editor structure stats: create=") + yesNo(createOk)
+			+ ", rename=" + yesNo(renameOk)
+			+ ", duplicate=" + yesNo(duplicateOk)
+			+ ", deleteRestore=" + yesNo(deleteRestoreOk)
+			+ ", reparent=" + yesNo(reparentOk)
+			+ ", undoAfterDelete=" + yesNo(undoAfterDeleteOk)
+			+ ", selectionPruned=" + yesNo(selectionPrunedOk)
+			+ ", mirrorCloned=" + yesNo(mirrorClonedOk)
+			+ ", cycleRejected=" + yesNo(cycleRejectedOk)
+			+ ", missingParentRejected=" + yesNo(missingParentRejectedOk)
+			+ ", invalidNameRejected=" + yesNo(invalidNameRejectedOk)
+			+ ", noSelectionRejected=" + yesNo(noSelectionRejectedOk)
+			+ ", readOnlyRejected=" + yesNo(readOnlyRejectedOk)
+			+ ", duplicateIdRejected=" + yesNo(duplicateIdRejectedOk)
+			+ ", staleGenerationRejected=" + yesNo(staleGenerationRejectedOk)
+			+ ", failedKeepsStack=" + yesNo(failedKeepsStackOk)
+			+ ", emptyWorldCreate=" + yesNo(emptyWorldCreateOk)
+			+ ", passed=" + yesNo(passed));
+		if (!passed)
+		{
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+		}
+	}
+  // F4-4/F4-5/F4-6/F4-7: Light and Camera full-field property closure through
+  // the same Inspector schema -> pending staging -> Set*FieldCommand ->
+  // save-time writeback -> reopen path the panels use. Headless: no GL context,
+  // and the runtime viewport camera is never written except by the explicit
+  // one-way applyDocumentCamera sync assertion at the end.
+  void reportEditorProperties()
+  {
+    using GLframework::DirectionalLight;
+    using GLframework::PointLight;
+    using GLengine::Actor;
+    using GLengine::CameraComponent;
+    using GLengine::LightComponent;
+    using GLengine::SceneComponent;
+    using GLengine::Serialization::SceneAsset;
+    using GLengine::Serialization::SceneAssetCamera;
+    using GLengine::Serialization::SceneAssetLight;
+    using GLengine::Serialization::SceneAssetWorldBuilder;
+
+    const float eps = 1.0e-4f;
+    const auto near = [eps](float lhs, float rhs) { return std::fabs(lhs - rhs) <= eps; };
+    const auto nearVec = [eps](const glm::vec3& lhs, const glm::vec3& rhs)
+    {
+      return std::fabs(lhs.x - rhs.x) <= eps && std::fabs(lhs.y - rhs.y) <= eps &&
+        std::fabs(lhs.z - rhs.z) <= eps;
+    };
+    const auto nearAssetVec = [eps](const GLengine::Vector3& lhs, const glm::vec3& rhs)
+    {
+      return std::fabs(lhs.x - rhs.x) <= eps && std::fabs(lhs.y - rhs.y) <= eps &&
+        std::fabs(lhs.z - rhs.z) <= eps;
+    };
+
+    bool propertyFieldsExposedOk = false;
+    bool fieldMatrixOk = false;
+    bool readOnlyGateOk = false;
+    bool lightStagedOk = false;
+    bool lightAppliedOk = false;
+    bool cameraStagedOk = false;
+    bool cameraAppliedOk = false;
+    bool directionalLightOk = false;
+    bool writeBackOk = false;
+    bool savedCleanOk = false;
+    bool reopenedFieldsOk = false;
+    bool undoAfterSaveOk = false;
+    bool redoAfterSaveOk = false;
+    bool undoFailureRollbackOk = false;
+    bool stalePendingDiscardedOk = false;
+    bool staleCommandRejectedOk = false;
+    bool invalidValueRejectedOk = false;
+    bool writeFailureRollbackOk = false;
+    bool runtimeCameraSyncedOk = false;
+
+    GL_EDITOR::EditCommandStack stack{};
+    GL_EDITOR::EditTransactionLog transactions{};
+    GL_EDITOR::EditorDocument document(&transactions);
+    std::string documentError;
+    const bool documentReady = document.newDocument("Editor Properties Probe", &documentError);
+    SceneAsset& asset = document.sceneAsset();
+
+    SceneAssetLight pointEntry{};
+    pointEntry.id = 11;
+    pointEntry.className = "PointLight";
+    pointEntry.name = "Warm Key Light";
+    pointEntry.position = GLengine::Vector3{ 1.0f, 2.0f, 3.0f };
+    pointEntry.color = GLengine::Vector3{ 1.0f, 0.9f, 0.8f };
+    pointEntry.intensity = 1.0f;
+    pointEntry.specularIntensity = 1.0f;
+    pointEntry.k0 = 0.0f;
+    pointEntry.k1 = 0.0f;
+    pointEntry.k2 = 1.0f;
+    pointEntry.castShadow = true;
+    asset.lights.push_back(pointEntry);
+
+    SceneAssetLight directionalEntry{};
+    directionalEntry.id = 12;
+    directionalEntry.className = "DirectionalLight";
+    directionalEntry.name = "Key Sun";
+    directionalEntry.position = GLengine::Vector3{ 0.0f, 5.0f, 0.0f };
+    directionalEntry.color = GLengine::Vector3{ 0.9f, 0.95f, 1.0f };
+    directionalEntry.intensity = 1.2f;
+    directionalEntry.specularIntensity = 0.5f;
+    directionalEntry.castShadow = true;
+    asset.lights.push_back(directionalEntry);
+
+    SceneAssetCamera cameraEntry{};
+    cameraEntry.id = 21;
+    cameraEntry.className = "PerspectiveCamera";
+    cameraEntry.name = "Main Camera";
+    cameraEntry.position = GLengine::Vector3{ 0.0f, 2.0f, 8.0f };
+    cameraEntry.up = GLengine::Vector3{ 0.0f, 1.0f, 0.0f };
+    cameraEntry.right = GLengine::Vector3{ 1.0f, 0.0f, 0.0f };
+    cameraEntry.fov = 50.0f;
+    cameraEntry.aspect = 1.6f;
+    cameraEntry.nearClip = 0.2f;
+    cameraEntry.farClip = 500.0f;
+    asset.cameras.push_back(cameraEntry);
+
+    GLengine::World world("Editor Properties Probe World");
+    GLengine::Serialization::SceneAssetBuildStats buildStats{};
+    std::string buildError;
+    const bool built = SceneAssetWorldBuilder::build(asset, world, &buildStats, &buildError);
+    LightComponent* pointComponent = nullptr;
+    LightComponent* directionalComponent = nullptr;
+    CameraComponent* cameraComponent = nullptr;
+    if (built && world.getPersistentLevel() != nullptr)
+    {
+      for (const std::unique_ptr<Actor>& actor : world.getPersistentLevel()->getActors())
+      {
+        if (!actor)
+        {
+          continue;
+        }
+        SceneComponent* root = actor->getRootComponent();
+        if (auto* lightComponent = dynamic_cast<LightComponent*>(root))
+        {
+          if (dynamic_cast<PointLight*>(lightComponent->getLight().get()) != nullptr)
+          {
+            pointComponent = lightComponent;
+          }
+          else if (dynamic_cast<DirectionalLight*>(lightComponent->getLight().get()) != nullptr)
+          {
+            directionalComponent = lightComponent;
+          }
+        }
+        else if (auto* camera = dynamic_cast<CameraComponent*>(root))
+        {
+          cameraComponent = camera;
+        }
+      }
+    }
+    if (!documentReady || !built || pointComponent == nullptr || directionalComponent == nullptr ||
+        cameraComponent == nullptr || cameraComponent->getCamera() == nullptr)
+    {
+      reportLine(std::string("Editor properties stats: documentReady=") + yesNo(documentReady)
+        + ", worldBuilt=" + yesNo(built)
+        + ", pointLight=" + yesNo(pointComponent != nullptr)
+        + ", directionalLight=" + yesNo(directionalComponent != nullptr)
+        + ", camera=" + yesNo(cameraComponent != nullptr && cameraComponent->getCamera() != nullptr)
+        + ", passed=no");
+      GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+      return;
+    }
+
+    GL_EDITOR::PendingRelativeTransformEdit pendingTransform{};
+    GL_EDITOR::PendingLightEdit pendingLight{};
+    GL_EDITOR::PendingCameraEdit pendingCamera{};
+    const auto buildSchema = [&](GLengine::ActorComponent& component, bool editable, GL_EDITOR::EditCommandStack* commands)
+    {
+      return GL_EDITOR::buildComponentPropertySchema(
+        component, editable, nullptr, commands, &pendingTransform, &pendingLight, &pendingCamera);
+    };
+    const auto findEditable = [](const GL_EDITOR::PropertyBuilder& builder, const char* label) -> const GL_EDITOR::PropertyDescriptor*
+    {
+      for (const GL_EDITOR::PropertyDescriptor& property : builder.getProperties())
+      {
+        if (property.kind != GL_EDITOR::PropertyKind::Section && !property.readOnly && property.label == label)
+        {
+          return &property;
+        }
+      }
+      return nullptr;
+    };
+    const auto findAny = [](const GL_EDITOR::PropertyBuilder& builder, const char* label) -> const GL_EDITOR::PropertyDescriptor*
+    {
+      for (const GL_EDITOR::PropertyDescriptor& property : builder.getProperties())
+      {
+        if (property.kind != GL_EDITOR::PropertyKind::Section && property.label == label)
+        {
+          return &property;
+        }
+      }
+      return nullptr;
+    };
+    const auto allEditable = [&findEditable](const GL_EDITOR::PropertyBuilder& builder, std::initializer_list<const char*> labels)
+    {
+      for (const char* label : labels)
+      {
+        if (findEditable(builder, label) == nullptr)
+        {
+          return false;
+        }
+      }
+      return true;
+    };
+    const auto allReadOnly = [&findAny](const GL_EDITOR::PropertyBuilder& builder, std::initializer_list<const char*> labels)
+    {
+      for (const char* label : labels)
+      {
+        const GL_EDITOR::PropertyDescriptor* property = findAny(builder, label);
+        if (property == nullptr || !property->readOnly)
+        {
+          return false;
+        }
+      }
+      return true;
+    };
+    const auto noEditable = [&findEditable](const GL_EDITOR::PropertyBuilder& builder, std::initializer_list<const char*> labels)
+    {
+      for (const char* label : labels)
+      {
+        if (findEditable(builder, label) != nullptr)
+        {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const std::initializer_list<const char*> pointLabels = { "Name", "Color", "Intensity", "Specular Intensity", "k0", "k1", "k2", "Cast Shadow" };
+    const std::initializer_list<const char*> directionalLabels = { "Name", "Color", "Intensity", "Specular Intensity", "Cast Shadow" };
+    const std::initializer_list<const char*> cameraLabels = { "Name", "Position", "Up", "Right", "Fov", "Aspect", "Near", "Far" };
+
+    // ---- schema: editable field matrix + read-only gate ----
+    {
+      const GL_EDITOR::PropertyBuilder pointEditable = buildSchema(*pointComponent, true, &stack);
+      const GL_EDITOR::PropertyBuilder directionalEditable = buildSchema(*directionalComponent, true, &stack);
+      const GL_EDITOR::PropertyBuilder cameraEditable = buildSchema(*cameraComponent, true, &stack);
+      propertyFieldsExposedOk = allEditable(pointEditable, pointLabels)
+        && allEditable(directionalEditable, directionalLabels)
+        && allEditable(cameraEditable, cameraLabels);
+      fieldMatrixOk = propertyFieldsExposedOk
+        && findEditable(directionalEditable, "k0") == nullptr
+        && findEditable(directionalEditable, "k2") == nullptr;
+
+      const GL_EDITOR::PropertyBuilder pointReadOnly = buildSchema(*pointComponent, false, &stack);
+      const GL_EDITOR::PropertyBuilder directionalReadOnly = buildSchema(*directionalComponent, false, &stack);
+      const GL_EDITOR::PropertyBuilder cameraReadOnly = buildSchema(*cameraComponent, false, &stack);
+      const GL_EDITOR::PropertyBuilder pointNoStack = buildSchema(*pointComponent, true, nullptr);
+      const GL_EDITOR::PropertyBuilder cameraNoStack = buildSchema(*cameraComponent, true, nullptr);
+      readOnlyGateOk = allReadOnly(pointReadOnly, pointLabels)
+        && allReadOnly(directionalReadOnly, directionalLabels)
+        && allReadOnly(cameraReadOnly, cameraLabels)
+        && noEditable(pointReadOnly, pointLabels)
+        && noEditable(cameraReadOnly, cameraLabels)
+        && noEditable(pointNoStack, pointLabels)
+        && noEditable(cameraNoStack, cameraLabels);
+    }
+
+    const GL_EDITOR::LightFieldSnapshot pointBefore = GL_EDITOR::readLightFieldSnapshot(*pointComponent);
+    const GL_EDITOR::LightFieldSnapshot directionalBefore = GL_EDITOR::readLightFieldSnapshot(*directionalComponent);
+    const GL_EDITOR::CameraFieldSnapshot cameraBefore = GL_EDITOR::readCameraFieldSnapshot(*cameraComponent);
+    const std::uint64_t revisionStart = stack.getStateRevision();
+    const std::uint64_t serialStart = stack.getOperationSerial();
+
+    // ---- PointLight: stage all 8 fields, commit exactly one command ----
+    {
+      const GL_EDITOR::PropertyBuilder pointSchema = buildSchema(*pointComponent, true, &stack);
+      const GL_EDITOR::PropertyDescriptor* name = findEditable(pointSchema, "Name");
+      const GL_EDITOR::PropertyDescriptor* color = findEditable(pointSchema, "Color");
+      const GL_EDITOR::PropertyDescriptor* intensity = findEditable(pointSchema, "Intensity");
+      const GL_EDITOR::PropertyDescriptor* specular = findEditable(pointSchema, "Specular Intensity");
+      const GL_EDITOR::PropertyDescriptor* k0 = findEditable(pointSchema, "k0");
+      const GL_EDITOR::PropertyDescriptor* k1 = findEditable(pointSchema, "k1");
+      const GL_EDITOR::PropertyDescriptor* k2 = findEditable(pointSchema, "k2");
+      const GL_EDITOR::PropertyDescriptor* castShadow = findEditable(pointSchema, "Cast Shadow");
+      const bool propsReady = name && color && intensity && specular && k0 && k1 && k2 && castShadow;
+      if (propsReady)
+      {
+        name->setText("Warm Key Light A");
+        color->setVec3(glm::vec3(1.0f, 0.8f, 0.6f));
+        intensity->setFloat(3.5f);
+        specular->setFloat(0.75f);
+        k0->setFloat(0.25f);
+        k1->setFloat(0.5f);
+        k2->setFloat(2.0f);
+        castShadow->setBool(false);
+      }
+      const GL_EDITOR::LightFieldSnapshot preview = GL_EDITOR::previewPendingLightSnapshot(
+        &pendingLight, *pointComponent, GL_EDITOR::readLightFieldSnapshot(*pointComponent));
+      lightStagedOk = propsReady && pendingLight.active
+        && stack.getDepth() == 0u && stack.getStateRevision() == revisionStart && stack.getOperationSerial() == serialStart
+        && !stack.isDirty() && !document.isDirty()
+        && GL_EDITOR::lightFieldSnapshotsEqual(GL_EDITOR::readLightFieldSnapshot(*pointComponent), pointBefore, eps)
+        && preview.actorName == "Warm Key Light A"
+        && nearVec(preview.color, glm::vec3(1.0f, 0.8f, 0.6f))
+        && near(preview.intensity, 3.5f) && near(preview.specularIntensity, 0.75f)
+        && near(preview.k0, 0.25f) && near(preview.k1, 0.5f) && near(preview.k2, 2.0f)
+        && !preview.castShadow;
+    }
+    {
+      GL_EDITOR::LightEditBridge bridge{ &stack, &pendingLight };
+      const bool committed = GL_EDITOR::commitPendingLightEdit(bridge);
+      if (committed)
+      {
+        document.markDirty();
+      }
+      const GL_EDITOR::LightFieldSnapshot after = GL_EDITOR::readLightFieldSnapshot(*pointComponent);
+      lightAppliedOk = committed && !pendingLight.active
+        && stack.getDepth() == 1u
+        && stack.getStateRevision() == revisionStart + 1u
+        && stack.getOperationSerial() == serialStart + 1u
+        && stack.isDirty() && document.isDirty()
+        && after.actorName == "Warm Key Light A"
+        && nearVec(after.color, glm::vec3(1.0f, 0.8f, 0.6f))
+        && near(after.intensity, 3.5f) && near(after.specularIntensity, 0.75f)
+        && near(after.k0, 0.25f) && near(after.k1, 0.5f) && near(after.k2, 2.0f)
+        && !after.castShadow;
+    }
+
+    // ---- Camera: stage all 8 fields, commit exactly one command ----
+    {
+      const GL_EDITOR::PropertyBuilder cameraSchema = buildSchema(*cameraComponent, true, &stack);
+      const GL_EDITOR::PropertyDescriptor* name = findEditable(cameraSchema, "Name");
+      const GL_EDITOR::PropertyDescriptor* position = findEditable(cameraSchema, "Position");
+      const GL_EDITOR::PropertyDescriptor* up = findEditable(cameraSchema, "Up");
+      const GL_EDITOR::PropertyDescriptor* right = findEditable(cameraSchema, "Right");
+      const GL_EDITOR::PropertyDescriptor* fov = findEditable(cameraSchema, "Fov");
+      const GL_EDITOR::PropertyDescriptor* aspect = findEditable(cameraSchema, "Aspect");
+      const GL_EDITOR::PropertyDescriptor* nearClip = findEditable(cameraSchema, "Near");
+      const GL_EDITOR::PropertyDescriptor* farClip = findEditable(cameraSchema, "Far");
+      const bool propsReady = name && position && up && right && fov && aspect && nearClip && farClip;
+      if (propsReady)
+      {
+        name->setText("Main Camera A");
+        position->setVec3(glm::vec3(0.5f, 1.5f, 9.0f));
+        up->setVec3(glm::vec3(0.0f, 1.0f, 0.0f));
+        right->setVec3(glm::vec3(1.0f, 0.0f, 0.0f));
+        fov->setFloat(60.0f);
+        aspect->setFloat(1.5f);
+        nearClip->setFloat(0.25f);
+        farClip->setFloat(400.0f);
+      }
+      const GL_EDITOR::CameraFieldSnapshot preview = GL_EDITOR::previewPendingCameraSnapshot(
+        &pendingCamera, *cameraComponent, GL_EDITOR::readCameraFieldSnapshot(*cameraComponent));
+      cameraStagedOk = propsReady && pendingCamera.active
+        && stack.getDepth() == 1u && stack.getStateRevision() == revisionStart + 1u
+        && GL_EDITOR::cameraFieldSnapshotsEqual(GL_EDITOR::readCameraFieldSnapshot(*cameraComponent), cameraBefore, eps)
+        && preview.actorName == "Main Camera A"
+        && nearVec(preview.position, glm::vec3(0.5f, 1.5f, 9.0f))
+        && nearVec(preview.up, glm::vec3(0.0f, 1.0f, 0.0f))
+        && nearVec(preview.right, glm::vec3(1.0f, 0.0f, 0.0f))
+        && near(preview.fov, 60.0f) && near(preview.aspect, 1.5f)
+        && near(preview.nearClip, 0.25f) && near(preview.farClip, 400.0f);
+    }
+    {
+      GL_EDITOR::CameraEditBridge bridge{ &stack, &pendingCamera };
+      const bool committed = GL_EDITOR::commitPendingCameraEdit(bridge);
+      if (committed)
+      {
+        document.markDirty();
+      }
+      const GL_EDITOR::CameraFieldSnapshot after = GL_EDITOR::readCameraFieldSnapshot(*cameraComponent);
+      cameraAppliedOk = committed && !pendingCamera.active
+        && stack.getDepth() == 2u
+        && stack.getStateRevision() == revisionStart + 2u
+        && stack.getOperationSerial() == serialStart + 2u
+        && after.actorName == "Main Camera A"
+        && nearVec(after.position, glm::vec3(0.5f, 1.5f, 9.0f))
+        && nearVec(after.up, glm::vec3(0.0f, 1.0f, 0.0f))
+        && nearVec(after.right, glm::vec3(1.0f, 0.0f, 0.0f))
+        && near(after.fov, 60.0f) && near(after.aspect, 1.5f)
+        && near(after.nearClip, 0.25f) && near(after.farClip, 400.0f);
+    }
+
+    // ---- DirectionalLight: no k0/k1/k2 fields but the same command path ----
+    {
+      const GL_EDITOR::PropertyBuilder directionalSchema = buildSchema(*directionalComponent, true, &stack);
+      const GL_EDITOR::PropertyDescriptor* name = findEditable(directionalSchema, "Name");
+      const GL_EDITOR::PropertyDescriptor* color = findEditable(directionalSchema, "Color");
+      const GL_EDITOR::PropertyDescriptor* intensity = findEditable(directionalSchema, "Intensity");
+      const GL_EDITOR::PropertyDescriptor* specular = findEditable(directionalSchema, "Specular Intensity");
+      const GL_EDITOR::PropertyDescriptor* castShadow = findEditable(directionalSchema, "Cast Shadow");
+      const bool propsReady = name && color && intensity && specular && castShadow;
+      if (propsReady)
+      {
+        name->setText("Key Sun A");
+        color->setVec3(glm::vec3(0.85f, 0.9f, 1.0f));
+        intensity->setFloat(2.5f);
+        specular->setFloat(0.4f);
+        castShadow->setBool(false);
+      }
+      GL_EDITOR::LightEditBridge bridge{ &stack, &pendingLight };
+      const bool committed = propsReady && GL_EDITOR::commitPendingLightEdit(bridge);
+      if (committed)
+      {
+        document.markDirty();
+      }
+      const GL_EDITOR::LightFieldSnapshot after = GL_EDITOR::readLightFieldSnapshot(*directionalComponent);
+      directionalLightOk = committed && !pendingLight.active
+        && stack.getDepth() == 3u
+        && stack.getStateRevision() == revisionStart + 3u
+        && after.actorName == "Key Sun A"
+        && nearVec(after.color, glm::vec3(0.85f, 0.9f, 1.0f))
+        && near(after.intensity, 2.5f) && near(after.specularIntensity, 0.4f)
+        && !after.castShadow;
+    }
+
+    // ---- save-time writeback: World components -> [scene.light.N] / [scene.camera.N] ----
+    const std::string probePath = "out/editor_properties_probe.scene";
+    std::string saveError;
+    std::uint64_t savedRevision = 0;
+    {
+      const GL_EDITOR::WorldPropertyWriteBackStats stats =
+        GL_EDITOR::captureLightAndCameraFieldsIntoDocument(world, document.sceneAsset());
+      const SceneAsset& written = document.sceneAsset();
+      bool assetOk = false;
+      bool assetPointOk = false;
+      bool assetDirectionalOk = false;
+      bool assetCameraOk = false;
+      if (written.lights.size() == 2u && written.cameras.size() == 1u)
+      {
+        const SceneAssetLight& point = written.lights[0];
+        assetPointOk = point.name == "Warm Key Light A"
+          && nearAssetVec(point.color, glm::vec3(1.0f, 0.8f, 0.6f))
+          && near(point.intensity, 3.5f) && near(point.specularIntensity, 0.75f)
+          && near(point.k0, 0.25f) && near(point.k1, 0.5f) && near(point.k2, 2.0f)
+          && !point.castShadow;
+        const SceneAssetLight& directional = written.lights[1];
+        assetDirectionalOk = directional.name == "Key Sun A"
+          && nearAssetVec(directional.color, glm::vec3(0.85f, 0.9f, 1.0f))
+          && near(directional.intensity, 2.5f) && near(directional.specularIntensity, 0.4f)
+          && !directional.castShadow;
+        const SceneAssetCamera& camera = written.cameras[0];
+        assetCameraOk = camera.name == "Main Camera A"
+          && nearAssetVec(camera.position, glm::vec3(0.5f, 1.5f, 9.0f))
+          && nearAssetVec(camera.up, glm::vec3(0.0f, 1.0f, 0.0f))
+          && nearAssetVec(camera.right, glm::vec3(1.0f, 0.0f, 0.0f))
+          && near(camera.fov, 60.0f) && near(camera.aspect, 1.5f)
+          && near(camera.nearClip, 0.25f) && near(camera.farClip, 400.0f);
+      }
+      assetOk = assetPointOk && assetDirectionalOk && assetCameraOk;
+      writeBackOk = stats.lightsSynced == 2 && stats.lightsMissing == 0 && stats.camerasSynced == 1 &&
+        stats.camerasMissing == 0 && assetOk;
+      stack.markSaved();
+      const bool saved = document.save(probePath, &saveError);
+      savedRevision = stack.getStateRevision();
+      savedCleanOk = saved && !stack.isDirty() && !document.isDirty()
+        && stack.getSavedStateRevision() == savedRevision && stack.getStateRevision() == savedRevision;
+    }
+
+    // ---- reopen: every edited field survives the text roundtrip ----
+    {
+      GL_EDITOR::EditTransactionLog reopenedTransactions{};
+      GL_EDITOR::EditorDocument reopened(&reopenedTransactions);
+      std::string openError;
+      const bool opened = reopened.open(probePath, &openError);
+      const SceneAsset& loaded = reopened.sceneAsset();
+      bool pointOk = false;
+      bool directionalOk = false;
+      bool cameraOk = false;
+      if (opened && loaded.lights.size() == 2u && loaded.cameras.size() == 1u)
+      {
+        const SceneAssetLight& point = loaded.lights[0];
+        pointOk = point.className == "PointLight" && point.name == "Warm Key Light A"
+          && nearAssetVec(point.color, glm::vec3(1.0f, 0.8f, 0.6f))
+          && near(point.intensity, 3.5f) && near(point.specularIntensity, 0.75f)
+          && near(point.k0, 0.25f) && near(point.k1, 0.5f) && near(point.k2, 2.0f)
+          && !point.castShadow;
+        const SceneAssetLight& directional = loaded.lights[1];
+        directionalOk = directional.className == "DirectionalLight" && directional.name == "Key Sun A"
+          && nearAssetVec(directional.color, glm::vec3(0.85f, 0.9f, 1.0f))
+          && near(directional.intensity, 2.5f) && near(directional.specularIntensity, 0.4f)
+          && !directional.castShadow;
+        const SceneAssetCamera& camera = loaded.cameras[0];
+        cameraOk = camera.className == "PerspectiveCamera" && camera.name == "Main Camera A"
+          && nearAssetVec(camera.position, glm::vec3(0.5f, 1.5f, 9.0f))
+          && nearAssetVec(camera.up, glm::vec3(0.0f, 1.0f, 0.0f))
+          && nearAssetVec(camera.right, glm::vec3(1.0f, 0.0f, 0.0f))
+          && near(camera.fov, 60.0f) && near(camera.aspect, 1.5f)
+          && near(camera.nearClip, 0.25f) && near(camera.farClip, 400.0f);
+      }
+      reopenedFieldsOk = opened && pointOk && directionalOk && cameraOk;
+    }
+
+    // ---- undo / redo after save keep history; the saved revision is clean again ----
+    {
+      const bool undone = stack.undo();
+      const GL_EDITOR::LightFieldSnapshot afterUndo = GL_EDITOR::readLightFieldSnapshot(*directionalComponent);
+      undoAfterSaveOk = undone && stack.isDirty() && stack.getDepth() == 2u
+        && GL_EDITOR::lightFieldSnapshotsEqual(afterUndo, directionalBefore, eps);
+      const bool redone = stack.redo();
+      const GL_EDITOR::LightFieldSnapshot afterRedo = GL_EDITOR::readLightFieldSnapshot(*directionalComponent);
+      redoAfterSaveOk = redone && !stack.isDirty() && stack.getDepth() == 3u
+        && afterRedo.actorName == "Key Sun A"
+        && near(afterRedo.intensity, 2.5f) && near(afterRedo.specularIntensity, 0.4f)
+        && !afterRedo.castShadow && stack.getStateRevision() == savedRevision;
+    }
+
+    // ---- stale pending edit (document generation moved on) is discarded, not applied ----
+    {
+      const GL_EDITOR::CameraFieldSnapshot current = GL_EDITOR::readCameraFieldSnapshot(*cameraComponent);
+      GL_EDITOR::CameraFieldSnapshot staged = current;
+      staged.fov = 70.0f;
+      const bool stagedOk = GL_EDITOR::stagePendingCameraSnapshot(
+        GL_EDITOR::CameraEditBridge{ &stack, &pendingCamera }, *cameraComponent, staged);
+      if (stagedOk)
+      {
+        pendingCamera.documentGeneration = GL_EDITOR::sharedDocumentGeneration() + 1u;
+      }
+      const std::size_t depthBefore = stack.getDepth();
+      const bool committed = GL_EDITOR::commitPendingCameraEdit(GL_EDITOR::CameraEditBridge{ &stack, &pendingCamera });
+      stalePendingDiscardedOk = stagedOk && committed && !pendingCamera.active && stack.getDepth() == depthBefore
+        && GL_EDITOR::cameraFieldSnapshotsEqual(GL_EDITOR::readCameraFieldSnapshot(*cameraComponent), current, eps);
+    }
+
+    // ---- stale command (generation moved on) is rejected with a structured reason ----
+    {
+      const GL_EDITOR::CameraFieldSnapshot before = GL_EDITOR::readCameraFieldSnapshot(*cameraComponent);
+      GL_EDITOR::CameraFieldSnapshot after = before;
+      after.farClip = 450.0f;
+      GL_EDITOR::EditCommandStack staleStack{};
+      std::unique_ptr<GL_EDITOR::SetCameraFieldCommand> command = GL_EDITOR::makeSetCameraFieldCommand(
+        *cameraComponent, GL_EDITOR::sharedDocumentGeneration() + 1u, before, after);
+      const GL_EDITOR::CommandApplyResult rejected = staleStack.push(std::move(command));
+      staleCommandRejectedOk = !rejected.ok && rejected.reason == "target-unavailable"
+        && staleStack.getDepth() == 0u && !staleStack.isDirty()
+        && GL_EDITOR::cameraFieldSnapshotsEqual(GL_EDITOR::readCameraFieldSnapshot(*cameraComponent), before, eps);
+    }
+
+    // ---- invalid field value (fov 200) never reaches the authority or the stack ----
+    {
+      const GL_EDITOR::CameraFieldSnapshot before = GL_EDITOR::readCameraFieldSnapshot(*cameraComponent);
+      GL_EDITOR::CameraFieldSnapshot invalid = before;
+      invalid.fov = 200.0f;
+      const bool staged = GL_EDITOR::stagePendingCameraSnapshot(
+        GL_EDITOR::CameraEditBridge{ &stack, &pendingCamera }, *cameraComponent, invalid);
+      const std::size_t depthBefore = stack.getDepth();
+      const std::uint64_t revisionBefore = stack.getStateRevision();
+      const bool committed = GL_EDITOR::commitPendingCameraEdit(GL_EDITOR::CameraEditBridge{ &stack, &pendingCamera });
+      invalidValueRejectedOk = staged && !committed && !pendingCamera.active
+        && stack.getDepth() == depthBefore && stack.getStateRevision() == revisionBefore
+        && GL_EDITOR::cameraFieldSnapshotsEqual(GL_EDITOR::readCameraFieldSnapshot(*cameraComponent), before, eps);
+    }
+
+    // ---- F4-6: a writer that mutates then fails is rolled back to the before snapshot ----
+    {
+      GL_EDITOR::EditCommandStack failingStack{};
+      const GL_EDITOR::CameraFieldSnapshot before = GL_EDITOR::readCameraFieldSnapshot(*cameraComponent);
+      GL_EDITOR::CameraFieldSnapshot after = before;
+      after.farClip = 450.0f;
+      const GL_EDITOR::DocumentGeneration generation = GL_EDITOR::sharedDocumentGeneration();
+      GL_EDITOR::SetCameraFieldCommand::Writer mutatingRejectingWriter =
+        [](GLengine::CameraComponent& component, const GL_EDITOR::CameraFieldSnapshot& snapshot)
+        {
+          if (Camera* camera = component.getCamera())
+          {
+            camera->mFar = snapshot.farClip + 1.0f;
+          }
+          return false;
+        };
+      std::unique_ptr<GL_EDITOR::SetCameraFieldCommand> command = std::make_unique<GL_EDITOR::SetCameraFieldCommand>(
+        std::string("Camera Far"),
+        [cameraComponent, generation]() -> GLengine::CameraComponent*
+        {
+          return GL_EDITOR::sharedDocumentGeneration() == generation ? cameraComponent : nullptr;
+        },
+        mutatingRejectingWriter,
+        before,
+        after);
+      const GL_EDITOR::CommandApplyResult result = failingStack.push(std::move(command));
+      writeFailureRollbackOk = !result.ok && result.reason == "write-failed"
+        && failingStack.getDepth() == 0u && failingStack.getStateRevision() == 1u && !failingStack.isDirty()
+        && GL_EDITOR::cameraFieldSnapshotsEqual(GL_EDITOR::readCameraFieldSnapshot(*cameraComponent), before, eps);
+    }
+
+    // ---- undo that the writer refuses leaves the stack, revision and serial untouched ----
+    {
+      GL_EDITOR::EditCommandStack undoFailingStack{};
+      const GL_EDITOR::CameraFieldSnapshot before = GL_EDITOR::readCameraFieldSnapshot(*cameraComponent);
+      GL_EDITOR::CameraFieldSnapshot after = before;
+      after.farClip = 460.0f;
+      const GL_EDITOR::DocumentGeneration generation = GL_EDITOR::sharedDocumentGeneration();
+      int writerCalls = 0;
+      GL_EDITOR::SetCameraFieldCommand::Writer secondCallFails =
+        [&writerCalls](GLengine::CameraComponent& component, const GL_EDITOR::CameraFieldSnapshot& snapshot)
+        {
+          ++writerCalls;
+          if (writerCalls >= 2)
+          {
+            return false;
+          }
+          return GL_EDITOR::writeCameraFieldSnapshot(component, snapshot);
+        };
+      std::unique_ptr<GL_EDITOR::SetCameraFieldCommand> command = std::make_unique<GL_EDITOR::SetCameraFieldCommand>(
+        std::string("Camera Far"),
+        [cameraComponent, generation]() -> GLengine::CameraComponent*
+        {
+          return GL_EDITOR::sharedDocumentGeneration() == generation ? cameraComponent : nullptr;
+        },
+        secondCallFails,
+        before,
+        after);
+      const GL_EDITOR::CommandApplyResult applied = undoFailingStack.push(std::move(command));
+      const std::size_t depthAfterApply = undoFailingStack.getDepth();
+      const std::uint64_t revisionAfterApply = undoFailingStack.getStateRevision();
+      const std::uint64_t serialAfterApply = undoFailingStack.getOperationSerial();
+      const bool undone = undoFailingStack.undo();
+      const GL_EDITOR::CameraFieldSnapshot afterUndo = GL_EDITOR::readCameraFieldSnapshot(*cameraComponent);
+      undoFailureRollbackOk = applied.ok && depthAfterApply == 1u && revisionAfterApply == 2u && serialAfterApply == 2u
+        && !undone && undoFailingStack.getDepth() == 1u
+        && undoFailingStack.getStateRevision() == revisionAfterApply
+        && undoFailingStack.getOperationSerial() == serialAfterApply
+        && GL_EDITOR::cameraFieldSnapshotsEqual(afterUndo, after, eps);
+    }
+
+    // ---- runtime camera is synced one way from the document (never edited by Inspector) ----
+    {
+      PerspectiveCamera runtimeCamera(glm::vec3(0.0f, 0.0f, 5.0f), glm::vec3(0.0f, 1.0f, 0.0f),
+        glm::vec3(1.0f, 0.0f, 0.0f), 30.0f, 1.0f, 0.5f, 100.0f);
+      GLframework::AppRuntimeContext runtimeContext{};
+      runtimeContext.cameraLights.camera = &runtimeCamera;
+      const bool applied = GL_RUNTIME::applyDocumentCamera(document.sceneAsset(), runtimeContext);
+      runtimeCameraSyncedOk = applied
+        && runtimeCamera.mPosition.x == 0.5f && runtimeCamera.mPosition.y == 1.5f && runtimeCamera.mPosition.z == 9.0f
+        && runtimeCamera.mUp.x == 0.0f && runtimeCamera.mUp.y == 1.0f && runtimeCamera.mUp.z == 0.0f
+        && runtimeCamera.mRight.x == 1.0f && runtimeCamera.mRight.y == 0.0f && runtimeCamera.mRight.z == 0.0f
+        && runtimeCamera.getFovy() == 60.0f && runtimeCamera.getAspect() == 1.5f
+        && runtimeCamera.mNear == 0.25f && runtimeCamera.mFar == 400.0f;
+    }
+
+    const bool passed = propertyFieldsExposedOk && fieldMatrixOk && readOnlyGateOk
+      && lightStagedOk && lightAppliedOk && cameraStagedOk && cameraAppliedOk && directionalLightOk
+      && writeBackOk && savedCleanOk && reopenedFieldsOk
+      && undoAfterSaveOk && redoAfterSaveOk && undoFailureRollbackOk
+      && stalePendingDiscardedOk && staleCommandRejectedOk && invalidValueRejectedOk
+      && writeFailureRollbackOk && runtimeCameraSyncedOk;
+    reportLine(std::string("Editor properties stats: propertyFieldsExposed=") + yesNo(propertyFieldsExposedOk)
+      + ", fieldMatrix=" + yesNo(fieldMatrixOk)
+      + ", readOnlyGate=" + yesNo(readOnlyGateOk)
+      + ", lightStaged=" + yesNo(lightStagedOk)
+      + ", lightApplied=" + yesNo(lightAppliedOk)
+      + ", cameraStaged=" + yesNo(cameraStagedOk)
+      + ", cameraApplied=" + yesNo(cameraAppliedOk)
+      + ", directionalLight=" + yesNo(directionalLightOk)
+      + ", writeBack=" + yesNo(writeBackOk)
+      + ", savedClean=" + yesNo(savedCleanOk)
+      + ", reopenedFields=" + yesNo(reopenedFieldsOk)
+      + ", undoAfterSave=" + yesNo(undoAfterSaveOk)
+      + ", redoAfterSave=" + yesNo(redoAfterSaveOk)
+      + ", undoFailureRollback=" + yesNo(undoFailureRollbackOk)
+      + ", stalePendingDiscarded=" + yesNo(stalePendingDiscardedOk)
+      + ", staleCommandRejected=" + yesNo(staleCommandRejectedOk)
+      + ", invalidValueRejected=" + yesNo(invalidValueRejectedOk)
+      + ", writeFailureRollback=" + yesNo(writeFailureRollbackOk)
+      + ", runtimeCameraSynced=" + yesNo(runtimeCameraSyncedOk)
+      + ", passed=" + yesNo(passed));
+    if (!passed)
+    {
+      GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+    }
+  }
 }
 
 namespace GL_RUNTIME
@@ -7481,6 +8842,16 @@ namespace GL_RUNTIME
     if (config.scene.enableEditorTransformEdit)
     {
       reportEditorTransformEdit();
+    }
+
+    if (config.scene.enableEditorStructure)
+    {
+      reportEditorStructure();
+    }
+
+    if (config.scene.enableEditorProperties)
+    {
+      reportEditorProperties();
     }
 
     if (config.scene.enableGeneratorSolar)

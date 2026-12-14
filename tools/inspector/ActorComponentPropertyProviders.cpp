@@ -1,6 +1,7 @@
 #include "ActorComponentPropertyProviders.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -256,40 +257,262 @@ namespace
 		return dynamic_cast<GLengine::LightComponent*>(&context.component) != nullptr;
 	}
 
-	void buildLightComponentProperties(
-		GL_EDITOR::PropertyBuilder& builder,
-		const GL_EDITOR::ActorComponentPropertyProviderContext& context
-	)
+void buildLightComponentProperties(
+	GL_EDITOR::PropertyBuilder& builder,
+	const GL_EDITOR::ActorComponentPropertyProviderContext& context
+)
+{
+	auto* lightComponent = dynamic_cast<GLengine::LightComponent*>(&context.component);
+	if (!lightComponent)
 	{
-		auto* lightComponent = dynamic_cast<GLengine::LightComponent*>(&context.component);
-		if (!lightComponent)
+		return;
+	}
+
+	builder.addSection("Light Adapter");
+	builder.addReadOnlyString("Light", getLegacyObjectDisplayName(lightComponent->getLight()));
+	builder.addSection("Light");
+	if (!lightComponent->getLight())
+	{
+		builder.addReadOnlyString("Light", "None");
+		return;
+	}
+
+	const GL_EDITOR::ActorComponentPropertyProviderContext& providerContext = context;
+	const bool canEdit = providerContext.engineWorldEditable && providerContext.editCommands != nullptr &&
+		providerContext.pendingLightEdit != nullptr;
+	const bool hasAttenuation = GL_EDITOR::lightComponentHasAttenuation(*lightComponent);
+	auto snapshot = [lightComponent, providerContext]()
+	{
+		return GL_EDITOR::previewPendingLightSnapshot(
+			providerContext.pendingLightEdit,
+			*lightComponent,
+			GL_EDITOR::readLightFieldSnapshot(*lightComponent));
+	};
+	auto stage = [lightComponent, providerContext](const std::string& fieldLabel, const std::function<void(GL_EDITOR::LightFieldSnapshot&)>& mutate)
+	{
+		GL_EDITOR::LightFieldSnapshot value = GL_EDITOR::previewPendingLightSnapshot(
+			providerContext.pendingLightEdit,
+			*lightComponent,
+			GL_EDITOR::readLightFieldSnapshot(*lightComponent));
+		mutate(value);
+		const GL_EDITOR::LightEditBridge bridge{ providerContext.editCommands, providerContext.pendingLightEdit };
+		if (!GL_EDITOR::stagePendingLightSnapshot(bridge, *lightComponent, value))
 		{
-			return;
+			(void)fieldLabel;
 		}
+	};
 
-		builder.addSection("Light Adapter");
-		builder.addReadOnlyString("Light", getLegacyObjectDisplayName(lightComponent->getLight()));
-	}
-
-	bool isCameraComponent(const GL_EDITOR::ActorComponentPropertyProviderContext& context)
+	if (canEdit)
 	{
-		return dynamic_cast<GLengine::CameraComponent*>(&context.component) != nullptr;
-	}
-
-	void buildCameraComponentProperties(
-		GL_EDITOR::PropertyBuilder& builder,
-		const GL_EDITOR::ActorComponentPropertyProviderContext& context
-	)
-	{
-		auto* cameraComponent = dynamic_cast<GLengine::CameraComponent*>(&context.component);
-		if (!cameraComponent)
+		// F4-4: every persisted [scene.light.N] field is editable through the
+		// command path. The setter only stages the snapshot; the coordinator
+		// commits one SetLightFieldCommand when the Inspector settles.
+		builder.addString(
+			"Name",
+			[snapshot]() { return snapshot().actorName; },
+			[stage](const std::string& newValue)
+			{
+				stage("Name", [&newValue](GL_EDITOR::LightFieldSnapshot& value) { value.actorName = newValue; });
+			});
+		builder.addColor3(
+			"Color",
+			[snapshot]() { return snapshot().color; },
+			[stage](glm::vec3 newValue)
+			{
+				stage("Color", [newValue](GL_EDITOR::LightFieldSnapshot& value) { value.color = newValue; });
+			});
+		builder.addInputFloat(
+			"Intensity",
+			[snapshot]() { return snapshot().intensity; },
+			[stage](float newValue)
+			{
+				stage("Intensity", [newValue](GL_EDITOR::LightFieldSnapshot& value) { value.intensity = newValue; });
+			});
+		builder.addInputFloat(
+			"Specular Intensity",
+			[snapshot]() { return snapshot().specularIntensity; },
+			[stage](float newValue)
+			{
+				stage("SpecularIntensity", [newValue](GL_EDITOR::LightFieldSnapshot& value) { value.specularIntensity = newValue; });
+			});
+		if (hasAttenuation)
 		{
-			return;
+			builder.addInputFloat(
+				"k0",
+				[snapshot]() { return snapshot().k0; },
+				[stage](float newValue)
+				{
+					stage("k0", [newValue](GL_EDITOR::LightFieldSnapshot& value) { value.k0 = newValue; });
+				});
+			builder.addInputFloat(
+				"k1",
+				[snapshot]() { return snapshot().k1; },
+				[stage](float newValue)
+				{
+					stage("k1", [newValue](GL_EDITOR::LightFieldSnapshot& value) { value.k1 = newValue; });
+				});
+			builder.addInputFloat(
+				"k2",
+				[snapshot]() { return snapshot().k2; },
+				[stage](float newValue)
+				{
+					stage("k2", [newValue](GL_EDITOR::LightFieldSnapshot& value) { value.k2 = newValue; });
+				});
 		}
-
-		builder.addSection("Camera Adapter");
-		builder.addReadOnlyBool("Bound Camera", cameraComponent->getCamera() != nullptr);
+		builder.addBool(
+			"Cast Shadow",
+			[snapshot]() { return snapshot().castShadow; },
+			[stage](bool newValue)
+			{
+				stage("CastShadow", [newValue](GL_EDITOR::LightFieldSnapshot& value) { value.castShadow = newValue; });
+			});
 	}
+	else
+	{
+		const GL_EDITOR::LightFieldSnapshot current = GL_EDITOR::readLightFieldSnapshot(*lightComponent);
+		builder.addReadOnlyString("Name", current.actorName);
+		builder.addReadOnlyVec3("Color", current.color);
+		builder.addReadOnlyFloat("Intensity", current.intensity);
+		builder.addReadOnlyFloat("Specular Intensity", current.specularIntensity);
+		if (hasAttenuation)
+		{
+			builder.addReadOnlyFloat("k0", current.k0);
+			builder.addReadOnlyFloat("k1", current.k1);
+			builder.addReadOnlyFloat("k2", current.k2);
+		}
+		builder.addReadOnlyBool("Cast Shadow", current.castShadow);
+	}
+}
+
+bool isCameraComponent(const GL_EDITOR::ActorComponentPropertyProviderContext& context)
+{
+	return dynamic_cast<GLengine::CameraComponent*>(&context.component) != nullptr;
+}
+
+void buildCameraComponentProperties(
+	GL_EDITOR::PropertyBuilder& builder,
+	const GL_EDITOR::ActorComponentPropertyProviderContext& context
+)
+{
+	auto* cameraComponent = dynamic_cast<GLengine::CameraComponent*>(&context.component);
+	if (!cameraComponent)
+	{
+		return;
+	}
+
+	builder.addSection("Camera Adapter");
+	builder.addReadOnlyBool("Bound Camera", cameraComponent->getCamera() != nullptr);
+	builder.addSection("Camera");
+	if (!cameraComponent->getCamera())
+	{
+		builder.addReadOnlyString("Camera", "None");
+		return;
+	}
+
+	const GL_EDITOR::ActorComponentPropertyProviderContext& providerContext = context;
+	const bool canEdit = providerContext.engineWorldEditable && providerContext.editCommands != nullptr &&
+		providerContext.pendingCameraEdit != nullptr;
+	const bool perspective = GL_EDITOR::cameraComponentIsPerspective(*cameraComponent);
+	auto snapshot = [cameraComponent, providerContext]()
+	{
+		return GL_EDITOR::previewPendingCameraSnapshot(
+			providerContext.pendingCameraEdit,
+			*cameraComponent,
+			GL_EDITOR::readCameraFieldSnapshot(*cameraComponent));
+	};
+	auto stage = [cameraComponent, providerContext](const std::function<void(GL_EDITOR::CameraFieldSnapshot&)>& mutate)
+	{
+		GL_EDITOR::CameraFieldSnapshot value = GL_EDITOR::previewPendingCameraSnapshot(
+			providerContext.pendingCameraEdit,
+			*cameraComponent,
+			GL_EDITOR::readCameraFieldSnapshot(*cameraComponent));
+		mutate(value);
+		const GL_EDITOR::CameraEditBridge bridge{ providerContext.editCommands, providerContext.pendingCameraEdit };
+		GL_EDITOR::stagePendingCameraSnapshot(bridge, *cameraComponent, value);
+	};
+
+	if (canEdit)
+	{
+		// F4-5: camera edits write the World CameraComponent (the authority);
+		// they never touch the runtime viewport camera directly. Save/reload
+		// pushes the document camera into the runtime camera through
+		// GL_RUNTIME::applyDocumentCamera().
+		builder.addString(
+			"Name",
+			[snapshot]() { return snapshot().actorName; },
+			[stage](const std::string& newValue)
+			{
+				stage([&newValue](GL_EDITOR::CameraFieldSnapshot& value) { value.actorName = newValue; });
+			});
+		builder.addVec3(
+			"Position",
+			[snapshot]() { return snapshot().position; },
+			[stage](glm::vec3 newValue)
+			{
+				stage([newValue](GL_EDITOR::CameraFieldSnapshot& value) { value.position = newValue; });
+			});
+		builder.addVec3(
+			"Up",
+			[snapshot]() { return snapshot().up; },
+			[stage](glm::vec3 newValue)
+			{
+				stage([newValue](GL_EDITOR::CameraFieldSnapshot& value) { value.up = newValue; });
+			});
+		builder.addVec3(
+			"Right",
+			[snapshot]() { return snapshot().right; },
+			[stage](glm::vec3 newValue)
+			{
+				stage([newValue](GL_EDITOR::CameraFieldSnapshot& value) { value.right = newValue; });
+			});
+		if (perspective)
+		{
+			builder.addInputFloat(
+				"Fov",
+				[snapshot]() { return snapshot().fov; },
+				[stage](float newValue)
+				{
+					stage([newValue](GL_EDITOR::CameraFieldSnapshot& value) { value.fov = newValue; });
+				});
+			builder.addInputFloat(
+				"Aspect",
+				[snapshot]() { return snapshot().aspect; },
+				[stage](float newValue)
+				{
+					stage([newValue](GL_EDITOR::CameraFieldSnapshot& value) { value.aspect = newValue; });
+				});
+		}
+		builder.addInputFloat(
+			"Near",
+			[snapshot]() { return snapshot().nearClip; },
+			[stage](float newValue)
+			{
+				stage([newValue](GL_EDITOR::CameraFieldSnapshot& value) { value.nearClip = newValue; });
+			});
+		builder.addInputFloat(
+			"Far",
+			[snapshot]() { return snapshot().farClip; },
+			[stage](float newValue)
+			{
+				stage([newValue](GL_EDITOR::CameraFieldSnapshot& value) { value.farClip = newValue; });
+			});
+	}
+	else
+	{
+		const GL_EDITOR::CameraFieldSnapshot current = GL_EDITOR::readCameraFieldSnapshot(*cameraComponent);
+		builder.addReadOnlyString("Name", current.actorName);
+		builder.addReadOnlyVec3("Position", current.position);
+		builder.addReadOnlyVec3("Up", current.up);
+		builder.addReadOnlyVec3("Right", current.right);
+		if (perspective)
+		{
+			builder.addReadOnlyFloat("Fov", current.fov);
+			builder.addReadOnlyFloat("Aspect", current.aspect);
+		}
+		builder.addReadOnlyFloat("Near", current.nearClip);
+		builder.addReadOnlyFloat("Far", current.farClip);
+	}
+}
 
 	bool isLegacyObjectComponent(const GL_EDITOR::ActorComponentPropertyProviderContext& context)
 	{

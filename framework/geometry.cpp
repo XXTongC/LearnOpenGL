@@ -224,6 +224,11 @@ glm::vec3 Geometry::getBoundsMax() const
 	return mBoundsMax;
 }
 
+void Geometry::prepareBounds() const
+{
+	ensureBounds();
+}
+
 Geometry::Geometry(
     std::shared_ptr<GLframework::Shader> shader,
     const std::vector<float>& positions,

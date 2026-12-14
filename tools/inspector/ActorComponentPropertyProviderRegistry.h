@@ -17,6 +17,8 @@ namespace GL_EDITOR
 	class EditCommandStack;
 	class EditTransactionLog;
 	struct PendingRelativeTransformEdit;
+	struct PendingLightEdit;
+	struct PendingCameraEdit;
 
 	struct ActorComponentPropertyProviderContext
 	{
@@ -25,6 +27,8 @@ namespace GL_EDITOR
 		EditTransactionLog* editTransactions{ nullptr };
 		EditCommandStack* editCommands{ nullptr };
 		PendingRelativeTransformEdit* pendingTransformEdit{ nullptr };
+		PendingLightEdit* pendingLightEdit{ nullptr };
+		PendingCameraEdit* pendingCameraEdit{ nullptr };
 	};
 
 	using ActorComponentPropertyCanBuild = std::function<bool(const ActorComponentPropertyProviderContext&)>;

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include <sstream>
+#include <cstdio>
 
 #include "../../framework/object.h"
 #include "../../framework/scene.h"
@@ -53,10 +54,894 @@ namespace
 		stream << std::fixed << value;
 		return stream.str();
 	}
+
 }
 
 namespace GL_EDITOR
 {
+
+	// ---------------------------------------------------------------------
+	// FIX-3 / ISS-E37: scene pick acceleration.
+	//
+	// pickSceneAt() used to rebuild the full candidate list on every click and
+	// then linearly filter 1250 candidates (Debug|x64: ~9.5 ms p50). The cache
+	// below keeps a compact, flat snapshot of the scene-side pick data and a
+	// static BVH over the candidates' world AABBs. A snapshot is rebuilt only
+	// when one of the observed revisions changes:
+	//   - Object::getTransformRevision() (any transform / hierarchy change),
+	//   - the scene identity or the document generation,
+	//   - the per-host topology / geometry / instance revisions.
+	// The public collectScenePickCandidates()/pickNearest() path stays
+	// untouched and keeps its exact per-candidate semantics (the synthetic
+	// picking verification drives it directly).
+	// ---------------------------------------------------------------------
+
+	struct PickCacheHost
+	{
+		const GLframework::Object* object{ nullptr };
+		std::uint32_t type{ 0 }; // 1 mesh, 2 instanced mesh
+		std::uint64_t serialId{ 0 };
+		const void* geometry{ nullptr };
+		std::uint64_t instanceRevision{ 0 };
+		std::uint64_t instanceSetEpoch{ 0 };
+		std::uint64_t visibleRevision{ 0 };
+		std::size_t visibleCount{ 0 };
+		std::size_t stableCount{ 0 };
+	};
+
+	struct PickCacheCandidate
+	{
+		glm::vec3 localMin{ 0.0f }; // widened local bounds (exact model test)
+		glm::vec3 localMax{ 0.0f };
+		glm::mat4 inverseWorld{ 1.0f };
+		float worldMin[3]{ 0.0f, 0.0f, 0.0f };
+		float worldMax[3]{ 0.0f, 0.0f, 0.0f };
+		std::uint64_t serialId{ 0 };
+		std::uint32_t objectIndex{ 0 };
+		std::uint32_t stableInstanceIndex{ 0 };
+		std::uint64_t instanceSetEpoch{ 0 };
+		bool hasInstance{ false };
+		bool invalid{ false };
+	};
+
+	struct PickCacheNode
+	{
+		float min[3]{ 0.0f, 0.0f, 0.0f };
+		float max[3]{ 0.0f, 0.0f, 0.0f };
+		// Leaf: [first, first + count) into order[]. Inner: count == 0 and
+		// left/right are child node indices.
+		std::uint32_t first{ 0 };
+		std::uint32_t count{ 0 };
+		std::uint32_t left{ 0 };
+		std::uint32_t right{ 0 };
+	};
+
+	struct ScenePickCache
+	{
+		std::shared_ptr<GLframework::Scene> scene{};
+		std::uint64_t documentGeneration{ 0 };
+		std::uint64_t transformRevision{ 0 };
+		std::vector<PickCacheHost> hosts{};
+		std::vector<PickCacheCandidate> candidates{};
+		std::vector<std::shared_ptr<GLframework::Object>> objects{}; // unique mesh hosts (strong refs)
+		std::vector<std::uint32_t> order{}; // valid candidate indices, permuted by the BVH build
+		std::vector<PickCacheNode> nodes{};
+		std::vector<glm::vec3> centroids{}; // parallel to candidates (build only)
+		std::uint32_t root{ 0 };
+		bool hasRoot{ false };
+		std::uint32_t singularCount{ 0 };
+	};
+
+	ScenePickCache& scenePickCache()
+	{
+		// The editor (GUI and headless verification) drives picking from one
+		// thread; the cache is a single-slot snapshot like the rest of the
+		// editor-side transient state.
+		static ScenePickCache cache;
+		return cache;
+	}
+
+	bool pickCacheTopologyMatches(
+		const ScenePickCache& cache,
+		std::size_t& cursor,
+		const std::shared_ptr<GLframework::Object>& object
+	)
+	{
+		if (!object)
+		{
+			return true;
+		}
+		const GLframework::ObjectType type = object->getType();
+		const bool isMesh = type == GLframework::ObjectType::Mesh
+			|| type == GLframework::ObjectType::InstancedMesh;
+		if (isMesh)
+		{
+			if (cursor >= cache.hosts.size())
+			{
+				return false;
+			}
+			const PickCacheHost& expected = cache.hosts[cursor];
+			++cursor;
+			const std::uint32_t kind = type == GLframework::ObjectType::InstancedMesh ? 2u : 1u;
+			if (expected.object != object.get() || expected.type != kind
+				|| expected.serialId != object->getSerialId())
+			{
+				return false;
+			}
+			auto mesh = std::static_pointer_cast<GLframework::Mesh>(object);
+			if (expected.geometry != mesh->getGeometry().get())
+			{
+				return false;
+			}
+			if (kind == 2u)
+			{
+				auto instanced = std::static_pointer_cast<GLframework::InstancedMesh>(object);
+				if (expected.instanceRevision != instanced->getInstanceRevision()
+					|| expected.instanceSetEpoch != instanced->getInstanceSetEpoch()
+					|| expected.visibleRevision != instanced->getVisibleRevision()
+					|| expected.visibleCount != instanced->getVisibleInstanceIndices().size()
+					|| expected.stableCount != instanced->getCpuInstanceMatrices().size())
+				{
+					return false;
+				}
+			}
+		}
+		for (const auto& child : object->getChildren())
+		{
+			if (!pickCacheTopologyMatches(cache, cursor, child))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	bool pickCacheMatches(
+		const ScenePickCache& cache,
+		const std::shared_ptr<GLframework::Scene>& scene,
+		std::uint64_t documentGeneration
+	)
+	{
+		if (!scene || cache.scene.get() != scene.get() || cache.documentGeneration != documentGeneration)
+		{
+			return false;
+		}
+		if (cache.transformRevision != GLframework::Object::getTransformRevision())
+		{
+			return false;
+		}
+		std::size_t cursor = 0;
+		if (!pickCacheTopologyMatches(cache, cursor, std::static_pointer_cast<GLframework::Object>(scene)))
+		{
+			return false;
+		}
+		return cursor == cache.hosts.size();
+	}
+
+	void pickCacheBuildNode(ScenePickCache& cache, std::uint32_t begin, std::uint32_t end, std::uint32_t nodeIndex)
+	{
+		const std::uint32_t count = end - begin;
+		if (count <= 4)
+		{
+			cache.nodes[nodeIndex].first = begin;
+			cache.nodes[nodeIndex].count = count;
+			return;
+		}
+		float centroidMin[3] = { std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity() };
+		float centroidMax[3] = { -std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity() };
+		for (std::uint32_t index = begin; index < end; ++index)
+		{
+			const glm::vec3& centroid = cache.centroids[cache.order[index]];
+			for (int axis = 0; axis < 3; ++axis)
+			{
+				if (centroid[axis] < centroidMin[axis]) centroidMin[axis] = centroid[axis];
+				if (centroid[axis] > centroidMax[axis]) centroidMax[axis] = centroid[axis];
+			}
+		}
+		int splitAxis = 0;
+		float bestExtent = -1.0f;
+		for (int axis = 0; axis < 3; ++axis)
+		{
+			const float extent = centroidMax[axis] - centroidMin[axis];
+			if (extent > bestExtent)
+			{
+				bestExtent = extent;
+				splitAxis = axis;
+			}
+		}
+		if (!(bestExtent > 1e-6f))
+		{
+			cache.nodes[nodeIndex].first = begin;
+			cache.nodes[nodeIndex].count = count;
+			return;
+		}
+		const std::uint32_t mid = begin + count / 2;
+		std::nth_element(
+			cache.order.begin() + begin,
+			cache.order.begin() + mid,
+			cache.order.begin() + end,
+			[&cache, splitAxis](std::uint32_t left, std::uint32_t right)
+			{
+				return cache.centroids[left][splitAxis] < cache.centroids[right][splitAxis];
+			});
+		const std::uint32_t leftIndex = static_cast<std::uint32_t>(cache.nodes.size());
+		cache.nodes.push_back(PickCacheNode{});
+		const std::uint32_t rightIndex = static_cast<std::uint32_t>(cache.nodes.size());
+		cache.nodes.push_back(PickCacheNode{});
+		cache.nodes[nodeIndex].count = 0;
+		cache.nodes[nodeIndex].left = leftIndex;
+		cache.nodes[nodeIndex].right = rightIndex;
+		pickCacheBuildNode(cache, begin, mid, leftIndex);
+		pickCacheBuildNode(cache, mid, end, rightIndex);
+	}
+
+	void pickCacheComputeBounds(ScenePickCache& cache, std::uint32_t nodeIndex)
+	{
+		float minX = std::numeric_limits<float>::infinity();
+		float minY = std::numeric_limits<float>::infinity();
+		float minZ = std::numeric_limits<float>::infinity();
+		float maxX = -std::numeric_limits<float>::infinity();
+		float maxY = -std::numeric_limits<float>::infinity();
+		float maxZ = -std::numeric_limits<float>::infinity();
+		const PickCacheNode& node = cache.nodes[nodeIndex];
+		if (node.count > 0)
+		{
+			for (std::uint32_t index = 0; index < node.count; ++index)
+			{
+				const PickCacheCandidate& candidate = cache.candidates[cache.order[node.first + index]];
+				minX = std::min(minX, candidate.worldMin[0]);
+				minY = std::min(minY, candidate.worldMin[1]);
+				minZ = std::min(minZ, candidate.worldMin[2]);
+				maxX = std::max(maxX, candidate.worldMax[0]);
+				maxY = std::max(maxY, candidate.worldMax[1]);
+				maxZ = std::max(maxZ, candidate.worldMax[2]);
+			}
+		}
+		else
+		{
+			pickCacheComputeBounds(cache, node.left);
+			pickCacheComputeBounds(cache, node.right);
+			const PickCacheNode& left = cache.nodes[node.left];
+			const PickCacheNode& right = cache.nodes[node.right];
+			minX = std::min(left.min[0], right.min[0]);
+			minY = std::min(left.min[1], right.min[1]);
+			minZ = std::min(left.min[2], right.min[2]);
+			maxX = std::max(left.max[0], right.max[0]);
+			maxY = std::max(left.max[1], right.max[1]);
+			maxZ = std::max(left.max[2], right.max[2]);
+		}
+		// Conservative node bounds: inflate by a tiny relative epsilon so the
+		// slab prefilters can never prune a leaf due to rounding.
+		PickCacheNode& target = cache.nodes[nodeIndex];
+		const float mins[3] = { minX, minY, minZ };
+		const float maxs[3] = { maxX, maxY, maxZ };
+		for (int axis = 0; axis < 3; ++axis)
+		{
+			const float epsilon = 1e-4f * (1.0f + std::max(std::fabs(mins[axis]), std::fabs(maxs[axis])));
+			target.min[axis] = mins[axis] - epsilon;
+			target.max[axis] = maxs[axis] + epsilon;
+		}
+	}
+
+	// Column-major 4x4 product used to compose instanced candidates without
+	// going through glm's debug-build expression templates (the cache build is
+	// dominated by this multiply in Debug).
+	void pickCacheMultiplyMat4(const float* left, const float* right, float* out)
+	{
+		for (int column = 0; column < 4; ++column)
+		{
+			for (int row = 0; row < 4; ++row)
+			{
+				out[column * 4 + row] =
+					left[0 * 4 + row] * right[column * 4 + 0]
+					+ left[1 * 4 + row] * right[column * 4 + 1]
+					+ left[2 * 4 + row] * right[column * 4 + 2]
+					+ left[3 * 4 + row] * right[column * 4 + 3];
+			}
+		}
+	}
+
+	bool buildPickCache(
+		ScenePickCache& cache,
+		const std::shared_ptr<GLframework::Scene>& scene,
+		std::uint64_t documentGeneration,
+		std::string& error
+	)
+	{
+		// Invalidate first so a failed rebuild can never leave a stale-but-valid
+		// claim behind.
+		cache.scene.reset();
+		cache.documentGeneration = 0;
+		cache.transformRevision = 0;
+		cache.hosts.clear();
+		cache.candidates.clear();
+		cache.objects.clear();
+		cache.order.clear();
+		cache.nodes.clear();
+		cache.centroids.clear();
+		cache.root = 0;
+		cache.hasRoot = false;
+		cache.singularCount = 0;
+		if (!scene)
+		{
+			error = "scene-null";
+			return false;
+		}
+
+		bool ok = true;
+		const auto objectIndexFor = [&cache](const std::shared_ptr<GLframework::Object>& host) -> std::uint32_t
+		{
+			for (std::size_t index = 0; index < cache.objects.size(); ++index)
+			{
+				if (cache.objects[index] == host)
+				{
+					return static_cast<std::uint32_t>(index);
+				}
+			}
+			cache.objects.push_back(host);
+			return static_cast<std::uint32_t>(cache.objects.size() - 1);
+		};
+
+		const auto walk = [&](const auto& self, const std::shared_ptr<GLframework::Object>& object) -> void
+		{
+			if (!object)
+			{
+				return;
+			}
+			const GLframework::ObjectType type = object->getType();
+			const bool isMesh = type == GLframework::ObjectType::Mesh
+				|| type == GLframework::ObjectType::InstancedMesh;
+			if (isMesh)
+			{
+				auto mesh = std::static_pointer_cast<GLframework::Mesh>(object);
+				if (!mesh->getGeometry())
+				{
+					ok = false;
+					error = "mesh-without-geometry";
+				}
+				else
+				{
+					const bool instancedType = type == GLframework::ObjectType::InstancedMesh;
+					PickCacheHost host{};
+					host.object = object.get();
+					host.type = instancedType ? 2u : 1u;
+					host.serialId = object->getSerialId();
+					host.geometry = mesh->getGeometry().get();
+					if (instancedType)
+					{
+						auto instanced = std::static_pointer_cast<GLframework::InstancedMesh>(object);
+						host.instanceRevision = instanced->getInstanceRevision();
+						host.instanceSetEpoch = instanced->getInstanceSetEpoch();
+						host.visibleRevision = instanced->getVisibleRevision();
+						host.visibleCount = instanced->getVisibleInstanceIndices().size();
+						host.stableCount = instanced->getCpuInstanceMatrices().size();
+					}
+					cache.hosts.push_back(host);
+
+					const glm::vec3 boundsMin = mesh->getGeometry()->getBoundsMin();
+					const glm::vec3 boundsMax = mesh->getGeometry()->getBoundsMax();
+					const std::uint64_t serialId = object->getSerialId();
+					const std::uint32_t objectIndex = objectIndexFor(object);
+					const glm::mat4 hostWorld = object->getModelMatrix();
+
+					const auto appendCandidate = [&](const float* matrix, bool hasInstance, std::uint32_t stableIndex, std::uint64_t epoch)
+					{
+						PickCacheCandidate candidate{};
+						candidate.serialId = serialId;
+						candidate.objectIndex = objectIndex;
+						candidate.hasInstance = hasInstance;
+						candidate.stableInstanceIndex = stableIndex;
+						candidate.instanceSetEpoch = epoch;
+						// The exact model test widens degenerate axes exactly like
+						// intersectPickSegmentModelAabb() does.
+						glm::vec3 localMin = glm::min(boundsMin, boundsMax);
+						glm::vec3 localMax = glm::max(boundsMin, boundsMax);
+						for (int axis = 0; axis < 3; ++axis)
+						{
+							if (std::fabs(localMax[axis] - localMin[axis]) <= 1e-9f)
+							{
+								localMin[axis] -= 1e-6f;
+								localMax[axis] += 1e-6f;
+							}
+						}
+						candidate.localMin = localMin;
+						candidate.localMax = localMax;
+
+						const float m00 = matrix[0];
+						const float m01 = matrix[4];
+						const float m02 = matrix[8];
+						const float m10 = matrix[1];
+						const float m11 = matrix[5];
+						const float m12 = matrix[9];
+						const float m20 = matrix[2];
+						const float m21 = matrix[6];
+						const float m22 = matrix[10];
+						const float determinant3 =
+							m00 * (m11 * m22 - m12 * m21)
+							- m01 * (m10 * m22 - m12 * m20)
+							+ m02 * (m10 * m21 - m11 * m20);
+						if (!std::isfinite(determinant3) || std::fabs(determinant3) <= 1e-12f)
+						{
+							candidate.invalid = true;
+							++cache.singularCount;
+							cache.centroids.push_back(glm::vec3(0.0f));
+							cache.candidates.push_back(candidate);
+							return;
+						}
+						const glm::mat4 inverseWorld = glm::inverse(glm::make_mat4(matrix));
+						if (!isFiniteMatrix(inverseWorld))
+						{
+							candidate.invalid = true;
+							++cache.singularCount;
+							cache.centroids.push_back(glm::vec3(0.0f));
+							cache.candidates.push_back(candidate);
+							return;
+						}
+						candidate.inverseWorld = inverseWorld;
+						// Tight world AABB of the transformed local box (same
+						// arithmetic as pickNearest's hot loop).
+						const float centerX = (boundsMin.x + boundsMax.x) * 0.5f;
+						const float centerY = (boundsMin.y + boundsMax.y) * 0.5f;
+						const float centerZ = (boundsMin.z + boundsMax.z) * 0.5f;
+						const float extentX = std::fabs(boundsMax.x - boundsMin.x) * 0.5f;
+						const float extentY = std::fabs(boundsMax.y - boundsMin.y) * 0.5f;
+						const float extentZ = std::fabs(boundsMax.z - boundsMin.z) * 0.5f;
+						const float worldCenterX = matrix[0] * centerX + matrix[4] * centerY + matrix[8] * centerZ + matrix[12];
+						const float worldCenterY = matrix[1] * centerX + matrix[5] * centerY + matrix[9] * centerZ + matrix[13];
+						const float worldCenterZ = matrix[2] * centerX + matrix[6] * centerY + matrix[10] * centerZ + matrix[14];
+						const float worldExtentX = std::fabs(matrix[0]) * extentX + std::fabs(matrix[4]) * extentY + std::fabs(matrix[8]) * extentZ;
+						const float worldExtentY = std::fabs(matrix[1]) * extentX + std::fabs(matrix[5]) * extentY + std::fabs(matrix[9]) * extentZ;
+						const float worldExtentZ = std::fabs(matrix[2]) * extentX + std::fabs(matrix[6]) * extentY + std::fabs(matrix[10]) * extentZ;
+						candidate.worldMin[0] = worldCenterX - worldExtentX;
+						candidate.worldMin[1] = worldCenterY - worldExtentY;
+						candidate.worldMin[2] = worldCenterZ - worldExtentZ;
+						candidate.worldMax[0] = worldCenterX + worldExtentX;
+						candidate.worldMax[1] = worldCenterY + worldExtentY;
+						candidate.worldMax[2] = worldCenterZ + worldExtentZ;
+						cache.centroids.push_back(glm::vec3(worldCenterX, worldCenterY, worldCenterZ));
+						cache.candidates.push_back(candidate);
+					};
+
+					if (instancedType)
+					{
+						auto instanced = std::static_pointer_cast<GLframework::InstancedMesh>(object);
+						const std::vector<glm::mat4>& stable = instanced->getCpuInstanceMatrices();
+						const std::vector<std::uint32_t>& visible = instanced->getVisibleInstanceIndices();
+						const std::uint64_t epoch = instanced->getInstanceSetEpoch();
+						for (const std::uint32_t stableIndex : visible)
+						{
+							if (stableIndex >= stable.size())
+							{
+								ok = false;
+								error = "instance-index-out-of-range";
+								continue;
+							}
+							float instanceWorld[16] = {};
+							pickCacheMultiplyMat4(&hostWorld[0][0], &stable[stableIndex][0][0], instanceWorld);
+							appendCandidate(instanceWorld, true, stableIndex, epoch);
+						}
+					}
+					else
+					{
+						appendCandidate(&hostWorld[0][0], false, 0, 0);
+					}
+				}
+			}
+			for (const auto& child : object->getChildren())
+			{
+				self(self, child);
+			}
+		};
+		walk(walk, std::static_pointer_cast<GLframework::Object>(scene));
+		if (!ok)
+		{
+			return false;
+		}
+
+		for (std::uint32_t index = 0; index < static_cast<std::uint32_t>(cache.candidates.size()); ++index)
+		{
+			if (!cache.candidates[index].invalid)
+			{
+				cache.order.push_back(index);
+			}
+		}
+		if (!cache.order.empty())
+		{
+			cache.nodes.reserve(cache.order.size());
+			cache.nodes.push_back(PickCacheNode{});
+			cache.root = 0;
+			pickCacheBuildNode(cache, 0, static_cast<std::uint32_t>(cache.order.size()), 0);
+			pickCacheComputeBounds(cache, 0);
+			cache.hasRoot = true;
+		}
+		cache.scene = scene;
+		cache.documentGeneration = documentGeneration;
+		cache.transformRevision = GLframework::Object::getTransformRevision();
+		return true;
+	}
+
+	std::size_t prewarmScenePickBounds(const std::shared_ptr<GLframework::Scene>& scene)
+	{
+		std::size_t visited = 0;
+		if (!scene)
+		{
+			return visited;
+		}
+		const auto walk = [&](const auto& self, const std::shared_ptr<GLframework::Object>& object) -> void
+		{
+			if (!object)
+			{
+				return;
+			}
+			const GLframework::ObjectType type = object->getType();
+			if (type == GLframework::ObjectType::Mesh || type == GLframework::ObjectType::InstancedMesh)
+			{
+				auto mesh = std::static_pointer_cast<GLframework::Mesh>(object);
+				if (mesh->getGeometry())
+				{
+					mesh->getGeometry()->prepareBounds();
+					++visited;
+				}
+			}
+			for (const auto& child : object->getChildren())
+			{
+				self(self, child);
+			}
+		};
+		walk(walk, std::static_pointer_cast<GLframework::Object>(scene));
+		return visited;
+	}
+
+	// Shared segment/AABB slab test. Returns the entry parameter in [0,1].
+	bool pickSlab(
+		const float minimum[3],
+		const float maximum[3],
+		const EditorPickRay& ray,
+		float& tEnter
+	)
+	{
+		float tMin = 0.0f;
+		float tMax = 1.0f;
+		const float origins[3] = { ray.origin.x, ray.origin.y, ray.origin.z };
+		const float deltas[3] = { ray.delta.x, ray.delta.y, ray.delta.z };
+		for (int axis = 0; axis < 3; ++axis)
+		{
+			const float origin = origins[axis];
+			const float direction = deltas[axis];
+			if (std::fabs(direction) < kSlabEpsilon)
+			{
+				if (origin < minimum[axis] || origin > maximum[axis])
+				{
+					return false;
+				}
+				continue;
+			}
+			const float inverseDirection = 1.0f / direction;
+			float axisMin = (minimum[axis] - origin) * inverseDirection;
+			float axisMax = (maximum[axis] - origin) * inverseDirection;
+			if (axisMin > axisMax)
+			{
+				const float swap = axisMin;
+				axisMin = axisMax;
+				axisMax = swap;
+			}
+			if (axisMin > tMin)
+			{
+				tMin = axisMin;
+			}
+			if (axisMax < tMax)
+			{
+				tMax = axisMax;
+			}
+			if (tMin > tMax)
+			{
+				return false;
+			}
+		}
+		if (tMax < 0.0f || tMin > 1.0f)
+		{
+			return false;
+		}
+		tEnter = tMin;
+		return true;
+	}
+
+	// Exact local-space test with the cached inverse (mirrors the body of
+	// intersectPickSegmentModelAabb after its singular-matrix check).
+	bool intersectCachedModelAabb(
+		const PickCacheCandidate& candidate,
+		const EditorPickRay& ray,
+		float& tOut,
+		bool& rayNotFinite
+	)
+	{
+		rayNotFinite = false;
+		const glm::mat4& inverse = candidate.inverseWorld;
+		const float ox = inverse[0][0] * ray.origin.x + inverse[1][0] * ray.origin.y + inverse[2][0] * ray.origin.z + inverse[3][0];
+		const float oy = inverse[0][1] * ray.origin.x + inverse[1][1] * ray.origin.y + inverse[2][1] * ray.origin.z + inverse[3][1];
+		const float oz = inverse[0][2] * ray.origin.x + inverse[1][2] * ray.origin.y + inverse[2][2] * ray.origin.z + inverse[3][2];
+		const float dx = inverse[0][0] * ray.delta.x + inverse[1][0] * ray.delta.y + inverse[2][0] * ray.delta.z;
+		const float dy = inverse[0][1] * ray.delta.x + inverse[1][1] * ray.delta.y + inverse[2][1] * ray.delta.z;
+		const float dz = inverse[0][2] * ray.delta.x + inverse[1][2] * ray.delta.y + inverse[2][2] * ray.delta.z;
+		if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz))
+		{
+			rayNotFinite = true;
+			return false;
+		}
+		float tMin = 0.0f;
+		float tMax = 1.0f;
+		const float origins[3] = { ox, oy, oz };
+		const float deltas[3] = { dx, dy, dz };
+		const float minimums[3] = { candidate.localMin.x, candidate.localMin.y, candidate.localMin.z };
+		const float maximums[3] = { candidate.localMax.x, candidate.localMax.y, candidate.localMax.z };
+		for (int axis = 0; axis < 3; ++axis)
+		{
+			const float origin = origins[axis];
+			const float direction = deltas[axis];
+			if (std::fabs(direction) < kSlabEpsilon)
+			{
+				if (origin < minimums[axis] || origin > maximums[axis])
+				{
+					return false;
+				}
+				continue;
+			}
+			const float inverseDirection = 1.0f / direction;
+			float axisMin = (minimums[axis] - origin) * inverseDirection;
+			float axisMax = (maximums[axis] - origin) * inverseDirection;
+			if (axisMin > axisMax)
+			{
+				const float swap = axisMin;
+				axisMin = axisMax;
+				axisMax = swap;
+			}
+			if (axisMin > tMin)
+			{
+				tMin = axisMin;
+			}
+			if (axisMax < tMax)
+			{
+				tMax = axisMax;
+			}
+			if (tMin > tMax)
+			{
+				return false;
+			}
+		}
+		if (tMax < 0.0f || tMin > 1.0f)
+		{
+			return false;
+		}
+		tOut = tMin;
+		return true;
+	}
+
+	// Canonical key order for scene-pick candidates: every candidate shares the
+	// same domain/kind/generation/nameSpace/docId/persistentId constants, so the
+	// ordering reduces to serialId, hasInstance, epoch, stable index (this is
+	// exactly canonicalLess() restricted to keys produced by
+	// collectScenePickCandidates()).
+	bool pickCacheKeyLess(const PickCacheCandidate& left, const PickCacheCandidate& right)
+	{
+		if (left.serialId != right.serialId)
+		{
+			return left.serialId < right.serialId;
+		}
+		if (left.hasInstance != right.hasInstance)
+		{
+			return !left.hasInstance;
+		}
+		if (left.instanceSetEpoch != right.instanceSetEpoch)
+		{
+			return left.instanceSetEpoch < right.instanceSetEpoch;
+		}
+		return left.stableInstanceIndex < right.stableInstanceIndex;
+	}
+
+	SelectionKey makeCachedSelectionKey(const PickCacheCandidate& candidate, std::uint64_t documentGeneration)
+	{
+		SelectionKey key{};
+		key.domain = SelectionDomain::Scene;
+		key.kind = SelectionTargetKind::Object;
+		key.documentGeneration = documentGeneration;
+		key.nameSpace = "primary";
+		key.docId = 0;
+		key.persistentId = "";
+		key.serialId = candidate.serialId;
+		key.hasInstance = candidate.hasInstance;
+		key.stableInstanceIndex = candidate.stableInstanceIndex;
+		key.instanceSetEpoch = candidate.instanceSetEpoch;
+		return key;
+	}
+
+	struct PickCacheHit
+	{
+		float t{ 0.0f };
+		std::uint32_t index{ 0 };
+	};
+
+	EditorPickResult pickNearestCached(
+		const ScenePickCache& cache,
+		const EditorPickRay& ray,
+		std::uint64_t documentGeneration,
+		std::uint32_t& hitCandidateIndex
+	)
+	{
+		EditorPickResult result{};
+		result.candidateCount = static_cast<std::uint32_t>(cache.candidates.size());
+		hitCandidateIndex = 0xFFFFFFFFu;
+		std::vector<PickCacheHit> hits;
+		hits.reserve(8);
+		std::uint32_t tested = 0;
+		std::uint32_t invalidLocal = 0;
+		if (cache.hasRoot)
+		{
+			struct StackEntry
+			{
+				std::uint32_t node;
+				float tEnter;
+			};
+			StackEntry stack[64];
+			int stackSize = 0;
+			float rootEnter = 0.0f;
+			if (pickSlab(cache.nodes[cache.root].min, cache.nodes[cache.root].max, ray, rootEnter))
+			{
+				stack[stackSize].node = cache.root;
+				stack[stackSize].tEnter = rootEnter;
+				++stackSize;
+			}
+			bool anyHit = false;
+			float minT = std::numeric_limits<float>::infinity();
+			while (stackSize > 0)
+			{
+				const StackEntry entry = stack[--stackSize];
+				// Anything entering beyond the tie band of the best t seen so
+				// far can neither be closer nor win a canonical tie-break.
+				if (anyHit && entry.tEnter > minT + kTieRelativeTolerance * std::max(1.0f, minT))
+				{
+					continue;
+				}
+				const PickCacheNode& node = cache.nodes[entry.node];
+				if (node.count == 0)
+				{
+					const PickCacheNode& left = cache.nodes[node.left];
+					const PickCacheNode& right = cache.nodes[node.right];
+					float leftEnter = 0.0f;
+					float rightEnter = 0.0f;
+					const bool hitLeft = pickSlab(left.min, left.max, ray, leftEnter);
+					const bool hitRight = pickSlab(right.min, right.max, ray, rightEnter);
+					const float limit = anyHit
+						? minT + kTieRelativeTolerance * std::max(1.0f, minT)
+						: std::numeric_limits<float>::infinity();
+					const bool useLeft = hitLeft && leftEnter <= limit;
+					const bool useRight = hitRight && rightEnter <= limit;
+					// Nearer subtree is pushed last so it is visited first.
+					if (useLeft && useRight)
+					{
+						if (leftEnter <= rightEnter)
+						{
+							stack[stackSize].node = node.right;
+							stack[stackSize].tEnter = rightEnter;
+							++stackSize;
+							stack[stackSize].node = node.left;
+							stack[stackSize].tEnter = leftEnter;
+							++stackSize;
+						}
+						else
+						{
+							stack[stackSize].node = node.left;
+							stack[stackSize].tEnter = leftEnter;
+							++stackSize;
+							stack[stackSize].node = node.right;
+							stack[stackSize].tEnter = rightEnter;
+							++stackSize;
+						}
+					}
+					else if (useLeft)
+					{
+						stack[stackSize].node = node.left;
+						stack[stackSize].tEnter = leftEnter;
+						++stackSize;
+					}
+					else if (useRight)
+					{
+						stack[stackSize].node = node.right;
+						stack[stackSize].tEnter = rightEnter;
+						++stackSize;
+					}
+				}
+				else
+				{
+					for (std::uint32_t index = 0; index < node.count; ++index)
+					{
+						const std::uint32_t candidateIndex = cache.order[node.first + index];
+						const PickCacheCandidate& candidate = cache.candidates[candidateIndex];
+						if (candidate.invalid)
+						{
+							continue;
+						}
+						float worldEnter = 0.0f;
+						if (!pickSlab(candidate.worldMin, candidate.worldMax, ray, worldEnter))
+						{
+							continue;
+						}
+						++tested;
+						float t = 0.0f;
+						bool rayNotFinite = false;
+						if (!intersectCachedModelAabb(candidate, ray, t, rayNotFinite))
+						{
+							if (rayNotFinite)
+							{
+								++invalidLocal;
+							}
+							continue;
+						}
+						hits.push_back(PickCacheHit{ t, candidateIndex });
+						anyHit = true;
+						if (t < minT)
+						{
+							minT = t;
+						}
+					}
+				}
+			}
+		}
+		result.testedCount = tested;
+		// The accelerated path does not perform per-candidate frustum culling;
+		// the BVH ray pruning replaces it. Frustum culling statistics remain
+		// available through pickNearest().
+		result.frustumCulledCount = 0;
+		if (hits.empty())
+		{
+			if (cache.singularCount > 0 || invalidLocal > 0)
+			{
+				result.status = ResolveStatus::Invalid;
+				result.reason = "no-valid-candidates";
+			}
+			else
+			{
+				result.status = ResolveStatus::Miss;
+				result.reason = "no-hit";
+			}
+			return result;
+		}
+		// Deterministic reduction: order hits by (t, canonical key), then run
+		// the same closer/tied rule as pickNearest().
+		std::sort(hits.begin(), hits.end(), [&cache](const PickCacheHit& left, const PickCacheHit& right)
+		{
+			if (left.t != right.t)
+			{
+				return left.t < right.t;
+			}
+			return pickCacheKeyLess(cache.candidates[left.index], cache.candidates[right.index]);
+		});
+		std::uint32_t bestIndex = hits[0].index;
+		float bestT = hits[0].t;
+		for (std::size_t index = 1; index < hits.size(); ++index)
+		{
+			const float t = hits[index].t;
+			const PickCacheCandidate& candidate = cache.candidates[hits[index].index];
+			const PickCacheCandidate& best = cache.candidates[bestIndex];
+			const bool closer = t < bestT;
+			const float tolerance = kTieRelativeTolerance * std::max(1.0f, std::fmin(bestT, t));
+			const bool tied = std::fabs(t - bestT) <= tolerance;
+			if (closer && !tied)
+			{
+				bestT = t;
+				bestIndex = hits[index].index;
+			}
+			else if (tied && pickCacheKeyLess(candidate, best))
+			{
+				bestT = t;
+				bestIndex = hits[index].index;
+			}
+		}
+		hitCandidateIndex = bestIndex;
+		result.status = ResolveStatus::Hit;
+		result.hit = EditorPickHit{ makeCachedSelectionKey(cache.candidates[bestIndex], documentGeneration), bestT };
+		result.reason.clear();
+		return result;
+	}
 	std::string canonicalKeyText(const SelectionKey& key)
 	{
 		std::ostringstream stream;
@@ -719,7 +1604,8 @@ namespace GL_EDITOR
 		const auto start = std::chrono::steady_clock::now();
 		// A click outside the scene content rectangle is Invalid (never Miss):
 		// it must not be allowed to clear the current selection. Reject it
-		// before walking the scene so the error is independent of scene state.
+		// before touching the scene cache so the error is independent of scene
+		// state.
 		EditorPickRay ray{};
 		std::string rayError;
 		if (!buildPickRay(frame, static_cast<float>(contentX), static_cast<float>(contentY), ray, &rayError))
@@ -728,33 +1614,31 @@ namespace GL_EDITOR
 			outcome.result.reason = rayError.empty() ? "pick-ray-failed" : rayError;
 			return outcome;
 		}
-		std::vector<EditorPickCandidate> candidates;
-		std::string collectError;
-		if (!collectScenePickCandidates(scene, frame.documentGeneration, candidates, &collectError))
+		ScenePickCache& cache = scenePickCache();
+		if (!pickCacheMatches(cache, scene, frame.documentGeneration))
 		{
-			outcome.result.status = ResolveStatus::Invalid;
-			outcome.result.reason = collectError.empty() ? "candidate-collection-failed" : collectError;
-			return outcome;
+			std::string buildError;
+			if (!buildPickCache(cache, scene, frame.documentGeneration, buildError))
+			{
+				outcome.result.status = ResolveStatus::Invalid;
+				outcome.result.reason = buildError.empty() ? "candidate-collection-failed" : buildError;
+				outcome.result.pickMicroseconds = std::chrono::duration<double, std::micro>(
+					std::chrono::steady_clock::now() - start).count();
+				return outcome;
+			}
 		}
-		EditorPickQuery query{};
-		query.documentGeneration = frame.documentGeneration;
-		outcome.result = pickNearest(frame, ray, candidates, query);
+		std::uint32_t hitCandidateIndex = 0xFFFFFFFFu;
+		outcome.result = pickNearestCached(cache, ray, frame.documentGeneration, hitCandidateIndex);
 		const double elapsedMicros = std::chrono::duration<double, std::micro>(
 			std::chrono::steady_clock::now() - start).count();
 		outcome.result.pickMicroseconds = elapsedMicros;
-		if (outcome.result.status == ResolveStatus::Hit && outcome.result.hit.has_value())
+		if (outcome.result.status == ResolveStatus::Hit && outcome.result.hit.has_value()
+			&& hitCandidateIndex < cache.candidates.size())
 		{
-			const std::string hitText = canonicalKeyText(outcome.result.hit->key);
-			for (const EditorPickCandidate& candidate : candidates)
-			{
-				if (canonicalKeyText(candidate.key) == hitText)
-				{
-					outcome.object = candidate.object;
-					outcome.hasInstance = candidate.key.hasInstance;
-					outcome.stableInstanceIndex = candidate.key.stableInstanceIndex;
-					break;
-				}
-			}
+			const PickCacheCandidate& candidate = cache.candidates[hitCandidateIndex];
+			outcome.object = cache.objects[candidate.objectIndex];
+			outcome.hasInstance = candidate.hasInstance;
+			outcome.stableInstanceIndex = candidate.stableInstanceIndex;
 		}
 		return outcome;
 	}

@@ -22,6 +22,11 @@ namespace GLengine
 		World* getWorld() const;
 		const std::vector<std::unique_ptr<Actor>>& getActors() const;
 
+		// F6-1: destroy the actor (and its components) right away. Returns false
+		// when the actor does not belong to this level. Callers that need undo
+		// capture a snapshot first (see EditorStructureCommands).
+		bool removeActor(Actor* actor);
+
 		template <class T, class... Args>
 		T& spawnActor(Args&&... args)
 		{

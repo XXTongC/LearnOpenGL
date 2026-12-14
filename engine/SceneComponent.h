@@ -29,7 +29,11 @@ namespace GLengine
 
 		SceneComponent* getParent() const;
 		const std::vector<SceneComponent*>& getChildren() const;
-		void attachTo(SceneComponent* parent);
+		// F6-1: returns false when the attachment would create a cycle (the
+		// caller keeps the old parent). Attaching to the current parent or to
+		// nullptr is a successful no-op / detach.
+		bool wouldCreateAttachmentCycle(const SceneComponent* newParent) const;
+		bool attachTo(SceneComponent* parent);
 		void detachFromParent();
 
 	private:

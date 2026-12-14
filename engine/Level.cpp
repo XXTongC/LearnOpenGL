@@ -79,3 +79,24 @@ void Level::addActor(std::unique_ptr<Actor> actor)
 	actor->setOwningLevel(this, mWorld);
 	mActors.push_back(std::move(actor));
 }
+
+bool Level::removeActor(Actor* actor)
+{
+	if (actor == nullptr)
+	{
+		return false;
+	}
+
+	for (auto it = mActors.begin(); it != mActors.end(); ++it)
+	{
+		if (it->get() == actor)
+		{
+			// F6-1: erasing the unique_ptr destroys the actor; SceneComponent's
+			// destructor detaches from parents and orphans children, so no
+			// dangling hierarchy links survive a subtree removal.
+			mActors.erase(it);
+			return true;
+		}
+	}
+	return false;
+}

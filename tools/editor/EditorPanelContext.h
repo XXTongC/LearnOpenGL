@@ -1,6 +1,8 @@
 #pragma once
 
+#include <functional>
 #include <memory>
+#include <string>
 #include <vector>
 
 class Camera;
@@ -24,6 +26,8 @@ namespace GL_EDITOR
 	class EditCommandStack;
 	class EditTransactionLog;
 	struct PendingRelativeTransformEdit;
+	struct PendingLightEdit;
+	struct PendingCameraEdit;
 	struct EditorUiModuleRegistries;
 
 	struct EditorPanelContext
@@ -40,6 +44,15 @@ namespace GL_EDITOR
 		EditTransactionLog* editTransactions{ nullptr };
 		EditCommandStack* editCommands{ nullptr };
 		PendingRelativeTransformEdit* pendingTransformEdit{ nullptr };
+		PendingLightEdit* pendingLightEdit{ nullptr };
+		PendingCameraEdit* pendingCameraEdit{ nullptr };
 		const EditorUiModuleRegistries* editorUiModules{ nullptr };
+		// F6-3: structure actions (create / duplicate / rename / delete /
+		// reparent) are pushed onto the shared EditCommandStack from the
+		// hierarchy context menu, the edit shortcuts and the inspector. These
+		// callbacks forward their outcome to the editor session state without
+		// the panels depending on RuntimeEditorLifecycleState.
+		std::function<void(const std::string&)> setEditStatus{};
+		std::function<void()> markEditDirty{};
 	};
 }

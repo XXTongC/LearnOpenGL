@@ -95,6 +95,15 @@ namespace GL_RUNTIME
 	// read-only gate, write-failure rollback, stale generation) for
 	// --verify-editor-transform-edit.
 	bool enableEditorTransformEdit{ false };
+	// F6-2/F6-3: structure commands (create / duplicate / rename / delete /
+	// reparent) on a real GLengine::World plus render-mirror hierarchy
+	// consistency for --verify-editor-structure.
+	bool enableEditorStructure{ false };
+	// F4-4/F4-5/F4-6/F4-7: Light/Camera full-field Inspector closure
+	// (schema -> pending staging -> field commands -> save writeback -> reopen,
+	// read-only gate, write-failure rollback, one-way runtime camera sync) for
+	// --verify-editor-properties.
+	bool enableEditorProperties{ false };
 	// F2-7 (ADR-E020): component world matrix cache and the render mirror
 		// receiving absolute matrices (empty parent, chain, rotation, scale,
 		// shear, mirror equality) for --verify-scene-world-matrix.

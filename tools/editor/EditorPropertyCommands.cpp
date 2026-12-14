@@ -13,8 +13,11 @@
 #include "../../engine/PersistentIdPolicy.h"
 #include "../../engine/SceneComponent.h"
 #include "../../engine/World.h"
+#include "../../camera/camera.h"
+#include "../../camera/perspectivecamera.h"
 #include "../../framework/object.h"
 #include "../../light/light.h"
+#include "../../light/pointLight.h"
 #include "../../mesh/mesh.h"
 
 namespace GL_EDITOR
@@ -286,13 +289,45 @@ namespace GL_EDITOR
 		const GLengine::Transform& afterTransform)
 	{
 		SetRelativeTransformCommand::Resolver resolver =
-			[&component, generation]() -> GLengine::SceneComponent*
+			// F6-2 (P2-3): resolve the live component by persistentId instead of
+			// keeping a raw pointer, so a command recorded before a structural
+			// delete keeps working after undo re-created the subtree. When the
+			// id is empty (unregistered component) or the component never had a
+			// world, fall back to the raw target as before.
+			[target = &component,
+			 generation,
+			 persistentId = component.getPersistentId(),
+			 world = (component.getOwner() ? component.getOwner()->getWorld() : nullptr)]() -> GLengine::SceneComponent*
 			{
 				if (sharedDocumentGeneration() != generation)
 				{
 					return nullptr;
 				}
-				return &component;
+				if (persistentId.empty() || world == nullptr)
+				{
+					return target;
+				}
+				const GLengine::Level* level = world->getPersistentLevel();
+				if (level == nullptr)
+				{
+					return nullptr;
+				}
+				for (const auto& actor : level->getActors())
+				{
+					if (!actor)
+					{
+						continue;
+					}
+					for (const auto& candidate : actor->getComponents())
+					{
+						auto* sceneComponent = dynamic_cast<GLengine::SceneComponent*>(candidate.get());
+						if (sceneComponent != nullptr && sceneComponent->getPersistentId() == persistentId)
+						{
+							return sceneComponent;
+						}
+					}
+				}
+				return nullptr;
 			};
 		std::string label = std::string("Transform ") + relativeTransformFieldName(field);
 		return std::make_unique<SetRelativeTransformCommand>(
@@ -620,6 +655,983 @@ namespace GL_EDITOR
 		}
 
 		stats.camerasSkipped = static_cast<int>(asset.cameras.size());
+		return stats;
+	}
+
+	// ---------------------------------------------------------------------
+	// F4-4 / F4-5: Light and Camera property commands.
+	//
+	// The engine's Light exposes one colour (diffuse), an intensity, a specular
+	// intensity, a cast-shadow flag and (PointLight only) k0/k1/k2. The engine's
+	// Camera exposes position/up/right/near/far and (PerspectiveCamera only)
+	// fov/aspect. Those are exactly the fields the [scene.light.N] /
+	// [scene.camera.N] sections persist.
+	// ---------------------------------------------------------------------
+	namespace
+	{
+		bool finiteFloat(float value)
+		{
+			return std::isfinite(value);
+		}
+
+		bool finiteVec3(const glm::vec3& value)
+		{
+			return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
+		}
+
+		bool floatNear(float lhs, float rhs, float epsilon)
+		{
+			return std::fabs(lhs - rhs) <= epsilon;
+		}
+
+		bool vec3Near(const glm::vec3& lhs, const glm::vec3& rhs, float epsilon)
+		{
+			return floatNear(lhs.x, rhs.x, epsilon) && floatNear(lhs.y, rhs.y, epsilon) && floatNear(lhs.z, rhs.z, epsilon);
+		}
+
+		unsigned int lightFieldBit(std::size_t index)
+		{
+			return 1u << static_cast<unsigned int>(index);
+		}
+
+		unsigned int cameraFieldBit(std::size_t index)
+		{
+			return 1u << static_cast<unsigned int>(index);
+		}
+
+		bool vec3HasLength(const glm::vec3& value)
+		{
+			const float lengthSquared = value.x * value.x + value.y * value.y + value.z * value.z;
+			return std::isfinite(lengthSquared) && lengthSquared > 1.0e-12f;
+		}
+
+		GLengine::LightComponent* findLightComponentByPersistentId(GLengine::World& world, const std::string& persistentId)
+		{
+			if (persistentId.empty())
+			{
+				return nullptr;
+			}
+			GLengine::Level* level = world.getPersistentLevel();
+			if (level == nullptr)
+			{
+				return nullptr;
+			}
+			for (const std::unique_ptr<GLengine::Actor>& actor : level->getActors())
+			{
+				if (!actor)
+				{
+					continue;
+				}
+				for (const std::unique_ptr<GLengine::ActorComponent>& candidate : actor->getComponents())
+				{
+					auto* lightComponent = dynamic_cast<GLengine::LightComponent*>(candidate.get());
+					if (lightComponent != nullptr && lightComponent->getPersistentId() == persistentId)
+					{
+						return lightComponent;
+					}
+				}
+			}
+			return nullptr;
+		}
+
+		GLengine::CameraComponent* findCameraComponentByPersistentId(GLengine::World& world, const std::string& persistentId)
+		{
+			if (persistentId.empty())
+			{
+				return nullptr;
+			}
+			GLengine::Level* level = world.getPersistentLevel();
+			if (level == nullptr)
+			{
+				return nullptr;
+			}
+			for (const std::unique_ptr<GLengine::Actor>& actor : level->getActors())
+			{
+				if (!actor)
+				{
+					continue;
+				}
+				for (const std::unique_ptr<GLengine::ActorComponent>& candidate : actor->getComponents())
+				{
+					auto* cameraComponent = dynamic_cast<GLengine::CameraComponent*>(candidate.get());
+					if (cameraComponent != nullptr && cameraComponent->getPersistentId() == persistentId)
+					{
+						return cameraComponent;
+					}
+				}
+			}
+			return nullptr;
+		}
+
+		GLengine::LightComponent* resolveLightTarget(
+			GLengine::LightComponent* fallback,
+			const std::string& persistentId,
+			GLengine::World* world)
+		{
+			if (persistentId.empty() || world == nullptr)
+			{
+				return fallback;
+			}
+			return findLightComponentByPersistentId(*world, persistentId);
+		}
+
+		GLengine::CameraComponent* resolveCameraTarget(
+			GLengine::CameraComponent* fallback,
+			const std::string& persistentId,
+			GLengine::World* world)
+		{
+			if (persistentId.empty() || world == nullptr)
+			{
+				return fallback;
+			}
+			return findCameraComponentByPersistentId(*world, persistentId);
+		}
+	}
+
+	const char* lightFieldName(LightField field)
+	{
+		switch (field)
+		{
+		case LightField::Name: return "Name";
+		case LightField::Color: return "Color";
+		case LightField::Intensity: return "Intensity";
+		case LightField::SpecularIntensity: return "SpecularIntensity";
+		case LightField::K0: return "k0";
+		case LightField::K1: return "k1";
+		case LightField::K2: return "k2";
+		case LightField::CastShadow: return "CastShadow";
+		default: return "Unknown";
+		}
+	}
+
+	LightFieldSnapshot readLightFieldSnapshot(const GLengine::LightComponent& component)
+	{
+		LightFieldSnapshot snapshot{};
+		if (const GLengine::Actor* owner = component.getOwner())
+		{
+			snapshot.actorName = owner->getName();
+		}
+		const std::shared_ptr<GLframework::Light>& light = component.getLight();
+		if (!light)
+		{
+			return snapshot;
+		}
+		snapshot.color = light->getColor();
+		snapshot.intensity = light->getIntensity();
+		snapshot.specularIntensity = light->getSpecularIntensity();
+		snapshot.castShadow = light->getCastShadow();
+		if (const auto* pointLight = dynamic_cast<const GLframework::PointLight*>(light.get()))
+		{
+			snapshot.k0 = pointLight->getK0();
+			snapshot.k1 = pointLight->getK1();
+			snapshot.k2 = pointLight->getK2();
+		}
+		return snapshot;
+	}
+
+	bool lightComponentHasAttenuation(const GLengine::LightComponent& component)
+	{
+		return dynamic_cast<const GLframework::PointLight*>(component.getLight().get()) != nullptr;
+	}
+
+	bool lightFieldSnapshotIsValid(const LightFieldSnapshot& snapshot)
+	{
+		if (!finiteVec3(snapshot.color))
+		{
+			return false;
+		}
+		if (!finiteFloat(snapshot.intensity) || snapshot.intensity < 0.0f)
+		{
+			return false;
+		}
+		if (!finiteFloat(snapshot.specularIntensity) || snapshot.specularIntensity < 0.0f)
+		{
+			return false;
+		}
+		if (!finiteFloat(snapshot.k0) || snapshot.k0 < 0.0f || !finiteFloat(snapshot.k1) || snapshot.k1 < 0.0f ||
+			!finiteFloat(snapshot.k2) || snapshot.k2 < 0.0f)
+		{
+			return false;
+		}
+		return true;
+	}
+
+	bool lightFieldSnapshotsEqual(const LightFieldSnapshot& lhs, const LightFieldSnapshot& rhs, float epsilon)
+	{
+		if (lhs.actorName != rhs.actorName || lhs.castShadow != rhs.castShadow)
+		{
+			return false;
+		}
+		return vec3Near(lhs.color, rhs.color, epsilon) && floatNear(lhs.intensity, rhs.intensity, epsilon) &&
+			floatNear(lhs.specularIntensity, rhs.specularIntensity, epsilon) && floatNear(lhs.k0, rhs.k0, epsilon) &&
+			floatNear(lhs.k1, rhs.k1, epsilon) && floatNear(lhs.k2, rhs.k2, epsilon);
+	}
+
+	unsigned int lightFieldChangeMask(const LightFieldSnapshot& before, const LightFieldSnapshot& after)
+	{
+		unsigned int mask = 0u;
+		if (before.actorName != after.actorName)
+		{
+			mask |= lightFieldBit(static_cast<std::size_t>(LightField::Name));
+		}
+		if (!vec3Near(before.color, after.color, kFieldEpsilon))
+		{
+			mask |= lightFieldBit(static_cast<std::size_t>(LightField::Color));
+		}
+		if (!floatNear(before.intensity, after.intensity, kFieldEpsilon))
+		{
+			mask |= lightFieldBit(static_cast<std::size_t>(LightField::Intensity));
+		}
+		if (!floatNear(before.specularIntensity, after.specularIntensity, kFieldEpsilon))
+		{
+			mask |= lightFieldBit(static_cast<std::size_t>(LightField::SpecularIntensity));
+		}
+		if (!floatNear(before.k0, after.k0, kFieldEpsilon))
+		{
+			mask |= lightFieldBit(static_cast<std::size_t>(LightField::K0));
+		}
+		if (!floatNear(before.k1, after.k1, kFieldEpsilon))
+		{
+			mask |= lightFieldBit(static_cast<std::size_t>(LightField::K1));
+		}
+		if (!floatNear(before.k2, after.k2, kFieldEpsilon))
+		{
+			mask |= lightFieldBit(static_cast<std::size_t>(LightField::K2));
+		}
+		if (before.castShadow != after.castShadow)
+		{
+			mask |= lightFieldBit(static_cast<std::size_t>(LightField::CastShadow));
+		}
+		return mask;
+	}
+
+	bool writeLightFieldSnapshot(GLengine::LightComponent& component, const LightFieldSnapshot& snapshot)
+	{
+		if (!lightFieldSnapshotIsValid(snapshot))
+		{
+			return false;
+		}
+		const std::shared_ptr<GLframework::Light>& light = component.getLight();
+		if (!light)
+		{
+			return false;
+		}
+		if (GLengine::Actor* owner = component.getOwner())
+		{
+			owner->setName(snapshot.actorName);
+		}
+		light->setColor(snapshot.color);
+		light->setIntensity(snapshot.intensity);
+		light->setSpecularIntensity(snapshot.specularIntensity);
+		light->setCastShadow(snapshot.castShadow);
+		if (auto* pointLight = dynamic_cast<GLframework::PointLight*>(light.get()))
+		{
+			pointLight->setK(snapshot.k2, snapshot.k1, snapshot.k0);
+		}
+		return true;
+	}
+
+	SetLightFieldCommand::SetLightFieldCommand(
+		std::string label,
+		Resolver resolver,
+		Writer writer,
+		LightFieldSnapshot beforeSnapshot,
+		LightFieldSnapshot afterSnapshot)
+		: mLabel(std::move(label))
+		, mResolver(std::move(resolver))
+		, mWriter(std::move(writer))
+		, mBeforeSnapshot(std::move(beforeSnapshot))
+		, mAfterSnapshot(std::move(afterSnapshot))
+	{
+	}
+
+	unsigned int SetLightFieldCommand::changedFieldMask() const
+	{
+		return lightFieldChangeMask(mBeforeSnapshot, mAfterSnapshot);
+	}
+
+	CommandApplyResult SetLightFieldCommand::apply()
+	{
+		CommandApplyResult result{};
+		GLengine::LightComponent* component = mResolver ? mResolver() : nullptr;
+		if (component == nullptr)
+		{
+			result.reason = "target-unavailable";
+			return result;
+		}
+		if (!lightFieldSnapshotIsValid(mAfterSnapshot))
+		{
+			result.reason = "invalid-value";
+			return result;
+		}
+		if (!mWriter || !mWriter(*component, mAfterSnapshot))
+		{
+			// F4-6: the authority must not keep a partially written value.
+			writeLightFieldSnapshot(*component, mBeforeSnapshot);
+			result.reason = "write-failed";
+			return result;
+		}
+		result.ok = true;
+		return result;
+	}
+
+	bool SetLightFieldCommand::undoChecked()
+	{
+		GLengine::LightComponent* component = mResolver ? mResolver() : nullptr;
+		if (component == nullptr)
+		{
+			// The target was released (stale handle): there is nothing to restore.
+			return true;
+		}
+		if (!mWriter || !mWriter(*component, mBeforeSnapshot))
+		{
+			// Keep stack and World consistent: restore the "after" state so the
+			// failed undo leaves no partially written value behind.
+			writeLightFieldSnapshot(*component, mAfterSnapshot);
+			return false;
+		}
+		return true;
+	}
+
+	void SetLightFieldCommand::undo()
+	{
+		(void)undoChecked();
+	}
+
+	std::size_t SetLightFieldCommand::byteSize() const
+	{
+		return sizeof(*this) + mLabel.size() + mBeforeSnapshot.actorName.size() + mAfterSnapshot.actorName.size();
+	}
+
+	std::unique_ptr<SetLightFieldCommand> makeSetLightFieldCommand(
+		GLengine::LightComponent& component,
+		DocumentGeneration generation,
+		const LightFieldSnapshot& beforeSnapshot,
+		const LightFieldSnapshot& afterSnapshot)
+	{
+		SetLightFieldCommand::Resolver resolver =
+			[target = &component,
+			 generation,
+			 persistentId = component.getPersistentId(),
+			 world = (component.getOwner() ? component.getOwner()->getWorld() : nullptr)]() -> GLengine::LightComponent*
+			{
+				if (sharedDocumentGeneration() != generation)
+				{
+					return nullptr;
+				}
+				return resolveLightTarget(target, persistentId, world);
+			};
+		const unsigned int mask = lightFieldChangeMask(beforeSnapshot, afterSnapshot);
+		std::string label = "Light ";
+		bool first = true;
+		for (std::size_t index = 0; index < kLightFieldCount; ++index)
+		{
+			if ((mask & lightFieldBit(index)) == 0)
+			{
+				continue;
+			}
+			if (!first)
+			{
+				label += ", ";
+			}
+			label += lightFieldName(static_cast<LightField>(index));
+			first = false;
+		}
+		if (first)
+		{
+			label += "unchanged";
+		}
+		return std::make_unique<SetLightFieldCommand>(
+			std::move(label),
+			std::move(resolver),
+			&writeLightFieldSnapshot,
+			beforeSnapshot,
+			afterSnapshot);
+	}
+
+	const char* cameraFieldName(CameraField field)
+	{
+		switch (field)
+		{
+		case CameraField::Name: return "Name";
+		case CameraField::Position: return "Position";
+		case CameraField::Up: return "Up";
+		case CameraField::Right: return "Right";
+		case CameraField::Fov: return "Fov";
+		case CameraField::Aspect: return "Aspect";
+		case CameraField::Near: return "Near";
+		case CameraField::Far: return "Far";
+		default: return "Unknown";
+		}
+	}
+
+	bool cameraComponentIsPerspective(const GLengine::CameraComponent& component)
+	{
+		return dynamic_cast<const PerspectiveCamera*>(component.getCamera()) != nullptr;
+	}
+
+	CameraFieldSnapshot readCameraFieldSnapshot(const GLengine::CameraComponent& component)
+	{
+		CameraFieldSnapshot snapshot{};
+		if (const GLengine::Actor* owner = component.getOwner())
+		{
+			snapshot.actorName = owner->getName();
+		}
+		const Camera* camera = component.getCamera();
+		if (camera == nullptr)
+		{
+			return snapshot;
+		}
+		snapshot.position = camera->mPosition;
+		snapshot.up = camera->mUp;
+		snapshot.right = camera->mRight;
+		snapshot.nearClip = camera->mNear;
+		snapshot.farClip = camera->mFar;
+		if (const auto* perspective = dynamic_cast<const PerspectiveCamera*>(camera))
+		{
+			snapshot.fov = perspective->getFovy();
+			snapshot.aspect = perspective->getAspect();
+		}
+		return snapshot;
+	}
+
+	bool cameraFieldSnapshotIsValid(const CameraFieldSnapshot& snapshot, bool perspective)
+	{
+		if (!finiteVec3(snapshot.position) || !finiteVec3(snapshot.up) || !finiteVec3(snapshot.right))
+		{
+			return false;
+		}
+		if (!vec3HasLength(snapshot.up) || !vec3HasLength(snapshot.right))
+		{
+			return false;
+		}
+		if (!finiteFloat(snapshot.nearClip) || !finiteFloat(snapshot.farClip) || snapshot.nearClip <= 0.0f ||
+			snapshot.farClip <= snapshot.nearClip)
+		{
+			return false;
+		}
+		if (perspective)
+		{
+			if (!finiteFloat(snapshot.fov) || snapshot.fov <= 0.0f || snapshot.fov >= 180.0f)
+			{
+				return false;
+			}
+			if (!finiteFloat(snapshot.aspect) || snapshot.aspect <= 0.0f)
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	bool cameraFieldSnapshotsEqual(const CameraFieldSnapshot& lhs, const CameraFieldSnapshot& rhs, float epsilon)
+	{
+		if (lhs.actorName != rhs.actorName)
+		{
+			return false;
+		}
+		return vec3Near(lhs.position, rhs.position, epsilon) && vec3Near(lhs.up, rhs.up, epsilon) &&
+			vec3Near(lhs.right, rhs.right, epsilon) && floatNear(lhs.fov, rhs.fov, epsilon) &&
+			floatNear(lhs.aspect, rhs.aspect, epsilon) && floatNear(lhs.nearClip, rhs.nearClip, epsilon) &&
+			floatNear(lhs.farClip, rhs.farClip, epsilon);
+	}
+
+	unsigned int cameraFieldChangeMask(const CameraFieldSnapshot& before, const CameraFieldSnapshot& after)
+	{
+		unsigned int mask = 0u;
+		if (before.actorName != after.actorName)
+		{
+			mask |= cameraFieldBit(static_cast<std::size_t>(CameraField::Name));
+		}
+		if (!vec3Near(before.position, after.position, kFieldEpsilon))
+		{
+			mask |= cameraFieldBit(static_cast<std::size_t>(CameraField::Position));
+		}
+		if (!vec3Near(before.up, after.up, kFieldEpsilon))
+		{
+			mask |= cameraFieldBit(static_cast<std::size_t>(CameraField::Up));
+		}
+		if (!vec3Near(before.right, after.right, kFieldEpsilon))
+		{
+			mask |= cameraFieldBit(static_cast<std::size_t>(CameraField::Right));
+		}
+		if (!floatNear(before.fov, after.fov, kFieldEpsilon))
+		{
+			mask |= cameraFieldBit(static_cast<std::size_t>(CameraField::Fov));
+		}
+		if (!floatNear(before.aspect, after.aspect, kFieldEpsilon))
+		{
+			mask |= cameraFieldBit(static_cast<std::size_t>(CameraField::Aspect));
+		}
+		if (!floatNear(before.nearClip, after.nearClip, kFieldEpsilon))
+		{
+			mask |= cameraFieldBit(static_cast<std::size_t>(CameraField::Near));
+		}
+		if (!floatNear(before.farClip, after.farClip, kFieldEpsilon))
+		{
+			mask |= cameraFieldBit(static_cast<std::size_t>(CameraField::Far));
+		}
+		return mask;
+	}
+
+	bool writeCameraFieldSnapshot(GLengine::CameraComponent& component, const CameraFieldSnapshot& snapshot)
+	{
+		const bool perspective = cameraComponentIsPerspective(component);
+		CameraFieldSnapshot fullSnapshot = snapshot;
+		if (!perspective)
+		{
+			// A plain Camera does not carry fov/aspect; validate with defaults so a
+			// stale fov/aspect pair from a former PerspectiveCamera never blocks it.
+			fullSnapshot.fov = 45.0f;
+			fullSnapshot.aspect = 16.0f / 9.0f;
+		}
+		if (!cameraFieldSnapshotIsValid(fullSnapshot, perspective))
+		{
+			return false;
+		}
+		Camera* camera = component.getCamera();
+		if (camera == nullptr)
+		{
+			return false;
+		}
+		if (GLengine::Actor* owner = component.getOwner())
+		{
+			owner->setName(snapshot.actorName);
+		}
+		camera->mPosition = snapshot.position;
+		camera->mUp = snapshot.up;
+		camera->mRight = snapshot.right;
+		camera->mNear = snapshot.nearClip;
+		camera->mFar = snapshot.farClip;
+		if (auto* perspectiveCamera = dynamic_cast<PerspectiveCamera*>(camera))
+		{
+			// PerspectiveCamera::setAspect is a no-op in this engine build (the
+			// mAspect member is public and the projection reads it directly), so
+			// the camera field command writes the members the same way the
+			// serialization path does; readCameraFieldSnapshot reads them back.
+			perspectiveCamera->mFovy = snapshot.fov;
+			perspectiveCamera->mAspect = snapshot.aspect;
+		}
+		return true;
+	}
+
+	SetCameraFieldCommand::SetCameraFieldCommand(
+		std::string label,
+		Resolver resolver,
+		Writer writer,
+		CameraFieldSnapshot beforeSnapshot,
+		CameraFieldSnapshot afterSnapshot)
+		: mLabel(std::move(label))
+		, mResolver(std::move(resolver))
+		, mWriter(std::move(writer))
+		, mBeforeSnapshot(std::move(beforeSnapshot))
+		, mAfterSnapshot(std::move(afterSnapshot))
+	{
+	}
+
+	unsigned int SetCameraFieldCommand::changedFieldMask() const
+	{
+		return cameraFieldChangeMask(mBeforeSnapshot, mAfterSnapshot);
+	}
+
+	CommandApplyResult SetCameraFieldCommand::apply()
+	{
+		CommandApplyResult result{};
+		GLengine::CameraComponent* component = mResolver ? mResolver() : nullptr;
+		if (component == nullptr)
+		{
+			result.reason = "target-unavailable";
+			return result;
+		}
+		if (!cameraFieldSnapshotIsValid(mAfterSnapshot, cameraComponentIsPerspective(*component)))
+		{
+			result.reason = "invalid-value";
+			return result;
+		}
+		if (!mWriter || !mWriter(*component, mAfterSnapshot))
+		{
+			// F4-6: roll the authority back to the value it had before the command.
+			writeCameraFieldSnapshot(*component, mBeforeSnapshot);
+			result.reason = "write-failed";
+			return result;
+		}
+		result.ok = true;
+		return result;
+	}
+
+	bool SetCameraFieldCommand::undoChecked()
+	{
+		GLengine::CameraComponent* component = mResolver ? mResolver() : nullptr;
+		if (component == nullptr)
+		{
+			return true;
+		}
+		if (!mWriter || !mWriter(*component, mBeforeSnapshot))
+		{
+			writeCameraFieldSnapshot(*component, mAfterSnapshot);
+			return false;
+		}
+		return true;
+	}
+
+	void SetCameraFieldCommand::undo()
+	{
+		(void)undoChecked();
+	}
+
+	std::size_t SetCameraFieldCommand::byteSize() const
+	{
+		return sizeof(*this) + mLabel.size() + mBeforeSnapshot.actorName.size() + mAfterSnapshot.actorName.size();
+	}
+
+	std::unique_ptr<SetCameraFieldCommand> makeSetCameraFieldCommand(
+		GLengine::CameraComponent& component,
+		DocumentGeneration generation,
+		const CameraFieldSnapshot& beforeSnapshot,
+		const CameraFieldSnapshot& afterSnapshot)
+	{
+		SetCameraFieldCommand::Resolver resolver =
+			[target = &component,
+			 generation,
+			 persistentId = component.getPersistentId(),
+			 world = (component.getOwner() ? component.getOwner()->getWorld() : nullptr)]() -> GLengine::CameraComponent*
+			{
+				if (sharedDocumentGeneration() != generation)
+				{
+					return nullptr;
+				}
+				return resolveCameraTarget(target, persistentId, world);
+			};
+		const unsigned int mask = cameraFieldChangeMask(beforeSnapshot, afterSnapshot);
+		std::string label = "Camera ";
+		bool first = true;
+		for (std::size_t index = 0; index < kCameraFieldCount; ++index)
+		{
+			if ((mask & cameraFieldBit(index)) == 0)
+			{
+				continue;
+			}
+			if (!first)
+			{
+				label += ", ";
+			}
+			label += cameraFieldName(static_cast<CameraField>(index));
+			first = false;
+		}
+		if (first)
+		{
+			label += "unchanged";
+		}
+		return std::make_unique<SetCameraFieldCommand>(
+			std::move(label),
+			std::move(resolver),
+			&writeCameraFieldSnapshot,
+			beforeSnapshot,
+			afterSnapshot);
+	}
+
+	const LightFieldSnapshot& previewPendingLightSnapshot(
+		const PendingLightEdit* pending,
+		const GLengine::LightComponent& component,
+		const LightFieldSnapshot& current)
+	{
+		if (pending == nullptr || !pending->active || pending->documentGeneration != sharedDocumentGeneration())
+		{
+			return current;
+		}
+		const bool sameTarget = pending->component == &component ||
+			(!pending->targetPersistentId.empty() && pending->targetPersistentId == component.getPersistentId());
+		return sameTarget ? pending->pending : current;
+	}
+
+	bool pendingLightEditIsStale(const PendingLightEdit& pending)
+	{
+		return pending.documentGeneration != sharedDocumentGeneration();
+	}
+
+	bool stagePendingLightSnapshot(
+		const LightEditBridge& bridge,
+		GLengine::LightComponent& component,
+		const LightFieldSnapshot& value)
+	{
+		if (bridge.pending == nullptr)
+		{
+			return false;
+		}
+		PendingLightEdit& pending = *bridge.pending;
+		const DocumentGeneration generation = sharedDocumentGeneration();
+		if (pending.active && pendingLightEditIsStale(pending))
+		{
+			discardPendingLightEdit(pending);
+		}
+		if (pending.active && pending.component != &component)
+		{
+			commitPendingLightEdit(bridge);
+			pending = PendingLightEdit{};
+		}
+		if (!pending.active)
+		{
+			pending.active = true;
+			pending.component = &component;
+			pending.targetPersistentId = component.getPersistentId();
+			pending.documentGeneration = generation;
+			pending.before = readLightFieldSnapshot(component);
+			pending.pending = pending.before;
+		}
+		pending.pending = value;
+		return true;
+	}
+
+	bool commitPendingLightEdit(const LightEditBridge& bridge)
+	{
+		if (bridge.pending == nullptr || !bridge.pending->active)
+		{
+			return true;
+		}
+		PendingLightEdit& pending = *bridge.pending;
+		if (pendingLightEditIsStale(pending))
+		{
+			discardPendingLightEdit(pending);
+			return true;
+		}
+		GLengine::LightComponent* component = pending.component;
+		const LightFieldSnapshot before = pending.before;
+		const LightFieldSnapshot after = pending.pending;
+		const DocumentGeneration generation = pending.documentGeneration;
+		discardPendingLightEdit(pending);
+		if (component == nullptr)
+		{
+			return false;
+		}
+		if (lightFieldSnapshotsEqual(before, after))
+		{
+			return true;
+		}
+		if (bridge.commands == nullptr)
+		{
+			return false;
+		}
+		std::unique_ptr<SetLightFieldCommand> command = makeSetLightFieldCommand(*component, generation, before, after);
+		const CommandApplyResult result = bridge.commands->push(std::move(command));
+		return result.ok;
+	}
+
+	bool discardPendingLightEdit(PendingLightEdit& pending)
+	{
+		if (!pending.active)
+		{
+			return true;
+		}
+		pending = PendingLightEdit{};
+		return true;
+	}
+
+	bool discardPendingLightEdit(const LightEditBridge& bridge)
+	{
+		if (bridge.pending == nullptr)
+		{
+			return false;
+		}
+		return discardPendingLightEdit(*bridge.pending);
+	}
+
+	const CameraFieldSnapshot& previewPendingCameraSnapshot(
+		const PendingCameraEdit* pending,
+		const GLengine::CameraComponent& component,
+		const CameraFieldSnapshot& current)
+	{
+		if (pending == nullptr || !pending->active || pending->documentGeneration != sharedDocumentGeneration())
+		{
+			return current;
+		}
+		const bool sameTarget = pending->component == &component ||
+			(!pending->targetPersistentId.empty() && pending->targetPersistentId == component.getPersistentId());
+		return sameTarget ? pending->pending : current;
+	}
+
+	bool pendingCameraEditIsStale(const PendingCameraEdit& pending)
+	{
+		return pending.documentGeneration != sharedDocumentGeneration();
+	}
+
+	bool stagePendingCameraSnapshot(
+		const CameraEditBridge& bridge,
+		GLengine::CameraComponent& component,
+		const CameraFieldSnapshot& value)
+	{
+		if (bridge.pending == nullptr)
+		{
+			return false;
+		}
+		PendingCameraEdit& pending = *bridge.pending;
+		const DocumentGeneration generation = sharedDocumentGeneration();
+		if (pending.active && pendingCameraEditIsStale(pending))
+		{
+			discardPendingCameraEdit(pending);
+		}
+		if (pending.active && pending.component != &component)
+		{
+			commitPendingCameraEdit(bridge);
+			pending = PendingCameraEdit{};
+		}
+		if (!pending.active)
+		{
+			pending.active = true;
+			pending.component = &component;
+			pending.targetPersistentId = component.getPersistentId();
+			pending.documentGeneration = generation;
+			pending.before = readCameraFieldSnapshot(component);
+			pending.pending = pending.before;
+		}
+		pending.pending = value;
+		return true;
+	}
+
+	bool commitPendingCameraEdit(const CameraEditBridge& bridge)
+	{
+		if (bridge.pending == nullptr || !bridge.pending->active)
+		{
+			return true;
+		}
+		PendingCameraEdit& pending = *bridge.pending;
+		if (pendingCameraEditIsStale(pending))
+		{
+			discardPendingCameraEdit(pending);
+			return true;
+		}
+		GLengine::CameraComponent* component = pending.component;
+		const CameraFieldSnapshot before = pending.before;
+		const CameraFieldSnapshot after = pending.pending;
+		const DocumentGeneration generation = pending.documentGeneration;
+		discardPendingCameraEdit(pending);
+		if (component == nullptr)
+		{
+			return false;
+		}
+		if (cameraFieldSnapshotsEqual(before, after))
+		{
+			return true;
+		}
+		if (bridge.commands == nullptr)
+		{
+			return false;
+		}
+		std::unique_ptr<SetCameraFieldCommand> command = makeSetCameraFieldCommand(*component, generation, before, after);
+		const CommandApplyResult result = bridge.commands->push(std::move(command));
+		return result.ok;
+	}
+
+	bool discardPendingCameraEdit(PendingCameraEdit& pending)
+	{
+		if (!pending.active)
+		{
+			return true;
+		}
+		pending = PendingCameraEdit{};
+		return true;
+	}
+
+	bool discardPendingCameraEdit(const CameraEditBridge& bridge)
+	{
+		if (bridge.pending == nullptr)
+		{
+			return false;
+		}
+		return discardPendingCameraEdit(*bridge.pending);
+	}
+
+	WorldPropertyWriteBackStats captureLightAndCameraFieldsIntoDocument(
+		GLengine::World& world,
+		GLengine::Serialization::SceneAsset& asset)
+	{
+		WorldPropertyWriteBackStats stats{};
+		std::map<std::string, GLengine::SceneComponent*> componentsByPersistentId;
+		if (GLengine::Level* level = world.getPersistentLevel())
+		{
+			for (const std::unique_ptr<GLengine::Actor>& actor : level->getActors())
+			{
+				if (!actor)
+				{
+					continue;
+				}
+				GLengine::SceneComponent* root = actor->getRootComponent();
+				if (root != nullptr)
+				{
+					componentsByPersistentId[root->getPersistentId()] = root;
+				}
+			}
+		}
+
+		for (GLengine::Serialization::SceneAssetLight& light : asset.lights)
+		{
+			const std::string idSegment = std::to_string(light.id);
+			const std::string persistentId = GLengine::makePersistentId(
+				"component",
+				GLengine::PersistentIdSource::PresetAssigned,
+				"scene-asset",
+				{ "light", idSegment });
+			const auto found = componentsByPersistentId.find(persistentId);
+			auto* lightComponent = (found != componentsByPersistentId.end() && found->second != nullptr)
+				? dynamic_cast<GLengine::LightComponent*>(found->second)
+				: nullptr;
+			if (lightComponent == nullptr || !lightComponent->getLight())
+			{
+				++stats.lightsMissing;
+				continue;
+			}
+			const LightFieldSnapshot snapshot = readLightFieldSnapshot(*lightComponent);
+			light.name = snapshot.actorName;
+			light.color = GLengine::Vector3{ snapshot.color.x, snapshot.color.y, snapshot.color.z };
+			light.intensity = snapshot.intensity;
+			light.specularIntensity = snapshot.specularIntensity;
+			light.castShadow = snapshot.castShadow;
+			const bool hasAttenuation = lightComponentHasAttenuation(*lightComponent);
+			if (hasAttenuation)
+			{
+				light.k0 = snapshot.k0;
+				light.k1 = snapshot.k1;
+				light.k2 = snapshot.k2;
+			}
+			if (light.className.empty())
+			{
+				light.className = hasAttenuation ? "PointLight" : "DirectionalLight";
+			}
+			++stats.lightsSynced;
+		}
+
+		for (GLengine::Serialization::SceneAssetCamera& camera : asset.cameras)
+		{
+			const std::string idSegment = std::to_string(camera.id);
+			const std::string persistentId = GLengine::makePersistentId(
+				"component",
+				GLengine::PersistentIdSource::PresetAssigned,
+				"scene-asset",
+				{ "camera", idSegment });
+			const auto found = componentsByPersistentId.find(persistentId);
+			auto* cameraComponent = (found != componentsByPersistentId.end() && found->second != nullptr)
+				? dynamic_cast<GLengine::CameraComponent*>(found->second)
+				: nullptr;
+			if (cameraComponent == nullptr || cameraComponent->getCamera() == nullptr)
+			{
+				++stats.camerasMissing;
+				continue;
+			}
+			const CameraFieldSnapshot snapshot = readCameraFieldSnapshot(*cameraComponent);
+			camera.name = snapshot.actorName;
+			camera.position = GLengine::Vector3{ snapshot.position.x, snapshot.position.y, snapshot.position.z };
+			camera.up = GLengine::Vector3{ snapshot.up.x, snapshot.up.y, snapshot.up.z };
+			camera.right = GLengine::Vector3{ snapshot.right.x, snapshot.right.y, snapshot.right.z };
+			camera.fov = snapshot.fov;
+			camera.aspect = snapshot.aspect;
+			camera.nearClip = snapshot.nearClip;
+			camera.farClip = snapshot.farClip;
+			if (camera.className.empty())
+			{
+				camera.className = cameraComponentIsPerspective(*cameraComponent) ? "PerspectiveCamera" : "Camera";
+			}
+			++stats.camerasSynced;
+		}
+
 		return stats;
 	}
 }

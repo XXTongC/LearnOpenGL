@@ -426,6 +426,7 @@
     <ClCompile Include="tools\editor\EditorSelectionOverlay.cpp" />
     <ClCompile Include="tools\editor\EditorGizmo.cpp" />
     <ClCompile Include="tools\editor\EditorPropertyCommands.cpp" />
+    <ClCompile Include="tools\editor\EditorStructureCommands.cpp" />
     <ClCompile Include="tools\editor\EditorDocument.cpp" />
     <ClCompile Include="tools\editor\EditorFileMenu.cpp" />
     <ClCompile Include="tools\editor\EditorAutosave.cpp" />
@@ -1114,6 +1115,7 @@
     <ClInclude Include="tools\editor\EditorSelectionOverlay.h" />
     <ClInclude Include="tools\editor\EditorGizmo.h" />
     <ClInclude Include="tools\editor\EditorPropertyCommands.h" />
+    <ClInclude Include="tools\editor\EditorStructureCommands.h" />
     <ClInclude Include="tools\editor\EditorSelectionState.h" />
     <ClInclude Include="tools\editor\DocumentGeneration.h" />
     <ClInclude Include="tools\editor\EditorSettingsPanel.h" />

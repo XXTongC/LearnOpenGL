@@ -17,6 +17,8 @@
 namespace GLengine
 {
 	class SceneComponent;
+	class LightComponent;
+	class CameraComponent;
 	class World;
 }
 
@@ -248,6 +250,290 @@ namespace GL_EDITOR
 	};
 
 	WorldTransformWriteBackStats captureWorldTransformsIntoDocument(
+		GLengine::World& world,
+		GLengine::Serialization::SceneAsset& asset);
+
+	// ---------------------------------------------------------------------
+	// F4-4 / F4-5: Light and Camera property commands.
+	//
+	// Field matrix (edit-system 02-design §11.2): the World component (the
+	// GLframework::Light / ::Camera owned by the World actor) is the single
+	// authority for the editable values; the SceneAsset section
+	// ([scene.light.N] / [scene.camera.N]) is the persisted projection written
+	// back by captureLightAndCameraFieldsIntoDocument(). The runtime viewport
+	// camera is never written by these commands: it is refreshed from the
+	// document by GL_RUNTIME::applyDocumentCamera() on save/open/reload, so the
+	// Inspector has exactly one write direction (World component -> document ->
+	// runtime camera).
+	// ---------------------------------------------------------------------
+	enum class LightField
+	{
+		Name = 0,
+		Color = 1,
+		Intensity = 2,
+		SpecularIntensity = 3,
+		K0 = 4,
+		K1 = 5,
+		K2 = 6,
+		CastShadow = 7,
+	};
+
+	inline constexpr std::size_t kLightFieldCount = 8;
+
+	const char* lightFieldName(LightField field);
+
+	// Snapshot of every editable field of a LightComponent. The engine's Light
+	// has no separate Ambient/Diffuse pair: `color` is the single diffuse
+	// colour, `intensity` scales it and `specularIntensity` scales the
+	// specular term. k0/k1/k2 only exist on PointLight; SpotLight inner/outer
+	// angles and AmbientLight have no persisted slot in [scene.light.N] and
+	// stay runtime-only (documented in 05/06).
+	struct LightFieldSnapshot
+	{
+		std::string actorName{};
+		glm::vec3 color{ 1.0f, 1.0f, 1.0f };
+		float intensity{ 1.0f };
+		float specularIntensity{ 1.0f };
+		float k0{ 0.0f };
+		float k1{ 0.0f };
+		float k2{ 1.0f };
+		bool castShadow{ true };
+	};
+
+	LightFieldSnapshot readLightFieldSnapshot(const GLengine::LightComponent& component);
+	bool lightFieldSnapshotIsValid(const LightFieldSnapshot& snapshot);
+	bool lightFieldSnapshotsEqual(
+		const LightFieldSnapshot& lhs,
+		const LightFieldSnapshot& rhs,
+		float epsilon = 1.0e-6f);
+	unsigned int lightFieldChangeMask(const LightFieldSnapshot& before, const LightFieldSnapshot& after);
+	// Default writer: validates the snapshot, writes the World Light (color,
+	// intensity, specular, PointLight k0/k1/k2, cast shadow) and the owning
+	// actor name. Returns false without touching anything when the snapshot is
+	// invalid or the component has no light.
+	bool writeLightFieldSnapshot(GLengine::LightComponent& component, const LightFieldSnapshot& snapshot);
+	bool lightComponentHasAttenuation(const GLengine::LightComponent& component);
+
+	class SetLightFieldCommand final : public EditCommand
+	{
+	public:
+		using Resolver = std::function<GLengine::LightComponent*()>;
+		using Writer = std::function<bool(GLengine::LightComponent&, const LightFieldSnapshot&)>;
+
+		SetLightFieldCommand(
+			std::string label,
+			Resolver resolver,
+			Writer writer,
+			LightFieldSnapshot beforeSnapshot,
+			LightFieldSnapshot afterSnapshot);
+
+		CommandApplyResult apply() override;
+		void undo() override;
+		bool undoChecked() override;
+		const char* name() const override
+		{
+			return "SetLightField";
+		}
+		std::size_t byteSize() const override;
+
+		const std::string& label() const
+		{
+			return mLabel;
+		}
+		const LightFieldSnapshot& beforeSnapshot() const
+		{
+			return mBeforeSnapshot;
+		}
+		const LightFieldSnapshot& afterSnapshot() const
+		{
+			return mAfterSnapshot;
+		}
+		unsigned int changedFieldMask() const;
+
+	private:
+		std::string mLabel{};
+		Resolver mResolver{};
+		Writer mWriter{};
+		LightFieldSnapshot mBeforeSnapshot{};
+		LightFieldSnapshot mAfterSnapshot{};
+	};
+
+	std::unique_ptr<SetLightFieldCommand> makeSetLightFieldCommand(
+		GLengine::LightComponent& component,
+		DocumentGeneration generation,
+		const LightFieldSnapshot& beforeSnapshot,
+		const LightFieldSnapshot& afterSnapshot);
+
+	enum class CameraField
+	{
+		Name = 0,
+		Position = 1,
+		Up = 2,
+		Right = 3,
+		Fov = 4,
+		Aspect = 5,
+		Near = 6,
+		Far = 7,
+	};
+
+	inline constexpr std::size_t kCameraFieldCount = 8;
+
+	const char* cameraFieldName(CameraField field);
+
+	// Snapshot of the persisted [scene.camera.N] fields. Fov/Aspect only exist
+	// on PerspectiveCamera; a plain Camera keeps its default projection pair
+	// and those two fields stay read-only in the Inspector.
+	struct CameraFieldSnapshot
+	{
+		std::string actorName{};
+		glm::vec3 position{ 0.0f, 0.0f, 5.0f };
+		glm::vec3 up{ 0.0f, 1.0f, 0.0f };
+		glm::vec3 right{ 1.0f, 0.0f, 0.0f };
+		float fov{ 45.0f };
+		float aspect{ 16.0f / 9.0f };
+		float nearClip{ 0.1f };
+		float farClip{ 1000.0f };
+	};
+
+	CameraFieldSnapshot readCameraFieldSnapshot(const GLengine::CameraComponent& component);
+	bool cameraFieldSnapshotIsValid(const CameraFieldSnapshot& snapshot, bool perspective);
+	bool cameraFieldSnapshotsEqual(
+		const CameraFieldSnapshot& lhs,
+		const CameraFieldSnapshot& rhs,
+		float epsilon = 1.0e-6f);
+	unsigned int cameraFieldChangeMask(const CameraFieldSnapshot& before, const CameraFieldSnapshot& after);
+	bool cameraComponentIsPerspective(const GLengine::CameraComponent& component);
+	// Default writer: validates the snapshot and writes the World camera
+	// (position/up/right/near/far, PerspectiveCamera fov/aspect) plus the
+	// owning actor name. It never touches the runtime viewport camera.
+	bool writeCameraFieldSnapshot(GLengine::CameraComponent& component, const CameraFieldSnapshot& snapshot);
+
+	class SetCameraFieldCommand final : public EditCommand
+	{
+	public:
+		using Resolver = std::function<GLengine::CameraComponent*()>;
+		using Writer = std::function<bool(GLengine::CameraComponent&, const CameraFieldSnapshot&)>;
+
+		SetCameraFieldCommand(
+			std::string label,
+			Resolver resolver,
+			Writer writer,
+			CameraFieldSnapshot beforeSnapshot,
+			CameraFieldSnapshot afterSnapshot);
+
+		CommandApplyResult apply() override;
+		void undo() override;
+		bool undoChecked() override;
+		const char* name() const override
+		{
+			return "SetCameraField";
+		}
+		std::size_t byteSize() const override;
+
+		const std::string& label() const
+		{
+			return mLabel;
+		}
+		const CameraFieldSnapshot& beforeSnapshot() const
+		{
+			return mBeforeSnapshot;
+		}
+		const CameraFieldSnapshot& afterSnapshot() const
+		{
+			return mAfterSnapshot;
+		}
+		unsigned int changedFieldMask() const;
+
+	private:
+		std::string mLabel{};
+		Resolver mResolver{};
+		Writer mWriter{};
+		CameraFieldSnapshot mBeforeSnapshot{};
+		CameraFieldSnapshot mAfterSnapshot{};
+	};
+
+	std::unique_ptr<SetCameraFieldCommand> makeSetCameraFieldCommand(
+		GLengine::CameraComponent& component,
+		DocumentGeneration generation,
+		const CameraFieldSnapshot& beforeSnapshot,
+		const CameraFieldSnapshot& afterSnapshot);
+
+	// F4-4/F4-5 prompt-style staging: an Inspector input stages the whole
+	// field snapshot in a pending edit; commit produces exactly one command.
+	// Staging never writes the World component or the document.
+	struct PendingLightEdit
+	{
+		bool active{ false };
+		GLengine::LightComponent* component{ nullptr };
+		std::string targetPersistentId{};
+		DocumentGeneration documentGeneration{ kInitialDocumentGeneration };
+		LightFieldSnapshot before{};
+		LightFieldSnapshot pending{};
+	};
+
+	struct LightEditBridge
+	{
+		EditCommandStack* commands{ nullptr };
+		PendingLightEdit* pending{ nullptr };
+	};
+
+	const LightFieldSnapshot& previewPendingLightSnapshot(
+		const PendingLightEdit* pending,
+		const GLengine::LightComponent& component,
+		const LightFieldSnapshot& current);
+	bool pendingLightEditIsStale(const PendingLightEdit& pending);
+	bool stagePendingLightSnapshot(
+		const LightEditBridge& bridge,
+		GLengine::LightComponent& component,
+		const LightFieldSnapshot& value);
+	bool commitPendingLightEdit(const LightEditBridge& bridge);
+	bool discardPendingLightEdit(const LightEditBridge& bridge);
+	bool discardPendingLightEdit(PendingLightEdit& pending);
+
+	struct PendingCameraEdit
+	{
+		bool active{ false };
+		GLengine::CameraComponent* component{ nullptr };
+		std::string targetPersistentId{};
+		DocumentGeneration documentGeneration{ kInitialDocumentGeneration };
+		CameraFieldSnapshot before{};
+		CameraFieldSnapshot pending{};
+	};
+
+	struct CameraEditBridge
+	{
+		EditCommandStack* commands{ nullptr };
+		PendingCameraEdit* pending{ nullptr };
+	};
+
+	const CameraFieldSnapshot& previewPendingCameraSnapshot(
+		const PendingCameraEdit* pending,
+		const GLengine::CameraComponent& component,
+		const CameraFieldSnapshot& current);
+	bool pendingCameraEditIsStale(const PendingCameraEdit& pending);
+	bool stagePendingCameraSnapshot(
+		const CameraEditBridge& bridge,
+		GLengine::CameraComponent& component,
+		const CameraFieldSnapshot& value);
+	bool commitPendingCameraEdit(const CameraEditBridge& bridge);
+	bool discardPendingCameraEdit(const CameraEditBridge& bridge);
+	bool discardPendingCameraEdit(PendingCameraEdit& pending);
+
+	// F4-4/F4-5 save-time writeback: World Light and CameraComponent fields are
+	// authoritative; the document asset is their persisted projection. Matches
+	// entries through the persistentId bridge
+	// "component:preset:scene-asset:<light|camera>:<id>" and copies the editable
+	// fields into [scene.light.N] / [scene.camera.N]. Entries without a live
+	// World actor are left untouched and counted as missing.
+	struct WorldPropertyWriteBackStats
+	{
+		int lightsSynced{ 0 };
+		int lightsMissing{ 0 };
+		int camerasSynced{ 0 };
+		int camerasMissing{ 0 };
+	};
+
+	WorldPropertyWriteBackStats captureLightAndCameraFieldsIntoDocument(
 		GLengine::World& world,
 		GLengine::Serialization::SceneAsset& asset);
 }

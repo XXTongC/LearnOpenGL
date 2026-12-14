@@ -129,6 +129,10 @@ namespace GLframework
 		unsigned int getStableInstanceCount() const { return static_cast<unsigned int>(mInstanceMatrices.size()); }
 		std::uint64_t getInstanceRevision() const { return mInstanceRevision; }
 		std::uint64_t getInstanceSetEpoch() const { return mInstanceSetEpoch; }
+		// ISS-E37: bumped whenever the visible index list (or the visible
+		// matrices derived from it) changes, so the editor pick cache can tell a
+		// visibility-only edit apart from unchanged instance data.
+		std::uint64_t getVisibleRevision() const { return mVisibleRevision; }
 		const std::string& getLastError() const { return mLastError; }
 		// Maps an uploaded slot back to its stable index, or returns false when the
 		// slot is out of the visible range.
@@ -165,6 +169,7 @@ namespace GLframework
 				++mInstanceSetEpoch;
 			}
 			++mInstanceRevision;
+			++mVisibleRevision;
 			mLastError.clear();
 		}
 		bool setVisibleInstancesInternal(const std::vector<std::uint32_t>& stableIndices, bool allowEmpty)
@@ -199,6 +204,7 @@ namespace GLframework
 				++mInstanceRevision;
 			}
 			mVisibleInstanceIndices = stableIndices;
+			++mVisibleRevision;
 			mVisibleMatrices = std::move(next);
 			mInstanceCount = static_cast<unsigned int>(mVisibleInstanceIndices.size());
 			mLastError.clear();
@@ -237,6 +243,7 @@ namespace GLframework
 		std::vector<std::uint32_t> mVisibleInstanceIndices{};
 		std::uint64_t	mInstanceRevision{ 1 };
 		std::uint64_t	mInstanceSetEpoch{ 1 };
+		std::uint64_t	mVisibleRevision{ 1 };
 		std::string		mLastError{};
 		//1 : uniformway, 0 : attribway
 		int				mMatricesUpdateState = 1;

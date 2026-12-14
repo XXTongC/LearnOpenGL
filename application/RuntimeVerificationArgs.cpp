@@ -83,6 +83,8 @@ bool sceneEditorGizmo{ false };
 bool sceneEditorTransformEdit{ false };
 bool sceneWorldMatrix{ false };
 		bool sceneIds{ false };
+		bool sceneEditorStructure{ false };
+		bool sceneEditorProperties{ false };
 	};
 
 	constexpr unsigned int kDeferredPbrOptions =
@@ -149,6 +151,8 @@ bool sceneWorldMatrix{ false };
 { .argument = "--verify-editor-transform-edit", .capturePath = "out/editor_transform_edit_verification.ppm", .sceneEditorTransformEdit = true },
 { .argument = "--verify-scene-world-matrix", .capturePath = "out/scene_world_matrix_verification.ppm", .sceneWorldMatrix = true },
 		{ .argument = "--verify-scene-ids", .capturePath = "out/scene_ids_verification.ppm", .sceneIds = true },
+		{ .argument = "--verify-editor-structure", .capturePath = "out/editor_structure_verification.ppm", .sceneEditorStructure = true },
+		{ .argument = "--verify-editor-properties", .capturePath = "out/editor_properties_verification.ppm", .sceneEditorProperties = true },
 		{ .argument = "--verify-scene-reload-failure", .capturePath = "out/scene_reload_failure_verification.ppm", .sceneReloadFailure = true },
 		{ "--verify-solar-system", "out/solar_system_verification.ppm", OptionSolarSystemScene },
 		{ "--verify-solar-system-earth", "out/solar_system_earth_verification.ppm", OptionSolarSystemScene | OptionSolarSystemEarthFocus },
@@ -310,6 +314,8 @@ scene.enableEditorGizmo |= mode.sceneEditorGizmo;
 scene.enableEditorTransformEdit |= mode.sceneEditorTransformEdit;
 scene.enableSceneWorldMatrix |= mode.sceneWorldMatrix;
 		scene.enableSceneIds |= mode.sceneIds;
+		scene.enableEditorStructure |= mode.sceneEditorStructure;
+		scene.enableEditorProperties |= mode.sceneEditorProperties;
 	}
 
 	bool applyRequestedRuntimeVerificationModes(

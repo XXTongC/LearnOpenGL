@@ -145,4 +145,11 @@ namespace GL_EDITOR
 
 	// Canonical text of a key (only for diagnostics/tie tests).
 	std::string canonicalKeyText(const SelectionKey& key);
+
+	// FIX-3 / selection-design §6.4: warm the lazily computed local geometry
+	// bounds of every mesh host reachable from `scene` *outside* the click path
+	// (resource-ready point). The pick cache build then only reads cached bounds
+	// and never issues a synchronous GPU readback. Returns the number of mesh
+	// hosts visited. Safe to call repeatedly and on a null scene.
+	std::size_t prewarmScenePickBounds(const std::shared_ptr<GLframework::Scene>& scene);
 }

@@ -129,6 +129,10 @@ namespace GLframework
 		// keeping a second CPU copy of every mesh's vertices.
 		glm::vec3 getBoundsMin() const;
 		glm::vec3 getBoundsMax() const;
+		// FIX-3 / selection-design §6.4: warm the cached local bounds outside the
+		// click path (resource-ready point) so a pick never has to perform the
+		// lazy GPU readback. Safe to call repeatedly; a no-op once bounds are ready.
+		void prepareBounds() const;
 
 
 	};

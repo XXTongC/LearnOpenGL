@@ -16,6 +16,8 @@ namespace GL_EDITOR
 	class EditCommandStack;
 	class EditTransactionLog;
 	struct PendingRelativeTransformEdit;
+	struct PendingLightEdit;
+	struct PendingCameraEdit;
 
 	std::string getActorTypeName(const GLengine::Actor& actor);
 	std::string getComponentTypeName(const GLengine::ActorComponent& component);
@@ -27,7 +29,9 @@ namespace GL_EDITOR
 		bool engineWorldEditable,
 		EditTransactionLog* editTransactions,
 		EditCommandStack* editCommands = nullptr,
-		PendingRelativeTransformEdit* pendingTransformEdit = nullptr
+		PendingRelativeTransformEdit* pendingTransformEdit = nullptr,
+		PendingLightEdit* pendingLightEdit = nullptr,
+		PendingCameraEdit* pendingCameraEdit = nullptr
 	);
 
 	bool undoLatestSceneComponentVec3Edit(EditTransactionLog& editTransactions);

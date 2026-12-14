@@ -268,6 +268,29 @@ void Object::addParent(std::shared_ptr<Object> obj)
 	markWorldDirty();
 }
 
+bool Object::removeChild(const std::shared_ptr<Object>& obj)
+{
+	if (!obj)
+	{
+		return false;
+	}
+
+	const auto it = std::find(mChildren.begin(), mChildren.end(), obj);
+	if (it == mChildren.end())
+	{
+		return false;
+	}
+	mChildren.erase(it);
+	// F6: only clear the back link when it still points at this parent; the
+	// child is usually going to be re-attached to another parent right away.
+	if (const auto parent = obj->mParent.lock(); parent.get() == this)
+	{
+		obj->mParent.reset();
+	}
+	obj->markWorldDirty();
+	return true;
+}
+
 ObjectType Object::getType() const
 {
 	return mType;

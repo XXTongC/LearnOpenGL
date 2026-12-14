@@ -94,6 +94,14 @@ namespace
 		}
 		frame.contentKey = "editor-scene";
 		router.capturePickFrame(frame);
+		// FIX-3 / selection-design §6.4: warm geometry bounds here on the frame
+		// path (resource-ready) instead of lazily inside a click. The first click
+		// on a freshly loaded scene therefore never triggers the synchronous GPU
+		// readback; repeated calls are no-ops once the bounds are cached.
+		if (const std::shared_ptr<GLframework::Scene> displayedScene = context.renderResources.sceneOffScreen())
+		{
+			(void)GL_EDITOR::prewarmScenePickBounds(displayedScene);
+		}
 	}
 
 	// F5-4b: a completed viewport click is resolved against the frame snapshot
