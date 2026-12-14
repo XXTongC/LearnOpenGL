@@ -11859,3 +11859,13 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - 验证：`Editor pick stats: centerHit=yes, hitTStable=yes, nearestWins=yes, tieBreakCanonical=yes, missEmpty=yes, missOutside=yes, invalidFrame=yes, staleGeneration=yes, singularInvalid=yes, frustumCulled=yes, instancedStableIndex=yes, instanceOverflowRejected=yes, instanceEpoch=yes, instanceRevision=yes, candidateCount=2, frustumCulledCount=1, pickUs=1569, passed=yes`；scene 22 模式 `Scene verification: passed`；PBR `Result: passed`（34 模式，8 条 solar 基线未重采）。
 - 文档：edit-system 03/06 §8.4/README、Render README、work.md/worked.md 更新。
 - 状态：FIX-1 与 F5-4 核心完成；下一步 F5-4b（点击→拾取→选择接线）与 F5-5（实例快照/高亮）。
+
+### 2026-12-14 F5-4b/F5-5 点击→拾取→选择接线与高亮叠加层（编辑系统）
+
+- 输入接线：`RuntimeWindowLifecycle` 左键按下/抬起/光标移动回调接 `EditorInputRouter::onPointerDown/onPointerUp/onPointerMove`；`ClickCompleted` 事件入 `gPendingEditorClicks`（`consumeEditorClicks/clearEditorClicks`）；`RuntimeEditorLifecycleState` 持 `EditorInputRouter`。
+- 点击应用：`RuntimeEditorLifecycle::applyEditorViewportClicks` 用 `router.pickFrame()` + `context.renderResources.sceneOffScreen()` → `pickSceneAt` → `objectSelection.applyViewportPick(result, object, ctrl, Viewport)`；状态栏 `Pick: <name> [N candidates, T us]`（Ctrl 追加 `(toggled)`）。
+- 高亮：`drawEditorSelectionOverlay` 按 `frame` 行主序重建 `viewProjection`，对 `orderedObjects()` 的 Mesh/InstancedMesh 组 `EditorOverlayBox`（最后选中为主选），`buildSelectionOverlaySegments` → `drawSelectionOverlay`（主选橙、次选蓝）；`--verify-editor-overlay` 接入（23 模式）。
+- 修复（GUI 实测发现）：ISS-E35 `captureDisplayedPickFrame` 转置约定错误（memcpy 列主序 vs 行主序消费者；已改逐元素转置）；ISS-E36 `Object::mSerialId` 从未分配、SelectionKey 全冲突 → 命中总解析到首个候选（已在 `Object` 构造函数 `mSerialId(allocateSerialId())`，`--verify-editor-picking` 增 `serialIdsAssigned=yes`）。
+- GUI 实测：点 (900,350) Front Wall；(945,560) Center Box（橙色 AABB 线框）；(1700,600) Right Wall；Ctrl+点 Right Wall → `toggle selection (count=2)`，主选橙 + 次选蓝同显；右键拖拽仍转相机、左键不转相机。
+- 验证：`--verify-editor-picking`/`--verify-editor-input`/`--verify-editor-overlay`/`--verify-editor-selection` passed；scene 23 模式 `passed`；PBR 34 模式 `Result: passed`（8 条 solar 基线未重采）。
+- 状态：F5-4b/F5-5 完成；下一步 F5-6（p95 测量）、F5-G（gizmo）。

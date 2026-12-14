@@ -8618,3 +8618,5 @@
 第 630 轮（2026-12-14）：编辑系统 F5-3（S3a）输入仲裁与显示帧快照 —— 新增 `EditorInputRouter.{h,cpp}`（四态、4 逻辑像素×DPI 阈值、UI 捕获/滚轮/失焦/代际取消并吞释放、序号单调）与 `PickFrame`（frameId/generation/内容矩形/DPI/显示帧矩阵）；`RuntimeEditorLifecycleState` 持 router，`RuntimeWindowLifecycle` 左键先仲裁、越阈值才向相机补发按下，右键/中键不变；新增 `--verify-editor-input` 与 `verify_scene.ps1` 21 行；scene 21 模式 passed、34 渲染模式 passed、8 条 solar 基线未重采；GUI 左键双点逐像素相同、左拖不转相机、右拖正常记录 camera move。
 
 第 634 轮（2026-12-14）：编辑系统 FIX-1 + F5-4 —— `InstancedMesh` 稳定实例索引/可见映射双视图（setInstanceSet/setVisibleInstances、revision/epoch、超容量拒绝、RAII）；新增 `EditorPicking.{h,cpp}`（inverse(P*V) 射线、模型空间 AABB 近似拾取、视锥粗筛、Invalid/Stale/Miss、同距规范化键、实例 stableIndex 候选）；新增 `--verify-editor-picking` 14 项断言 passed，scene 22 模式、PBR 34 模式全绿，8 条 solar 基线未重采。
+
+第 635 轮（2026-12-14）：编辑系统 F5-4b + F5-5 —— 左键点击经 `EditorInputRouter` 队列到 `applyEditorViewportClicks` → `pickSceneAt` → `applyViewportPick`，选中后每帧绘制主选橙/次选蓝 AABB 叠加层（`--verify-editor-overlay` 入 23 模式）；GUI 实测发现并修 ISS-E35（`captureDisplayedPickFrame` 矩阵转置约定）与 ISS-E36（`Object::mSerialId` 从未分配致 SelectionKey 冲突）；`--verify-editor-picking` 增 `serialIdsAssigned=yes`；scene 23 模式 `passed`、34 模式 `Result: passed`、8 条 solar 基线未重采。

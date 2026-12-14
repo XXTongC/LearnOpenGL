@@ -508,6 +508,7 @@ namespace GL_EDITOR
 							candidate.worldMatrix = object->getModelMatrix() * stable[stableIndex];
 							candidate.localBoundsMin = boundsMin;
 							candidate.localBoundsMax = boundsMax;
+							candidate.object = object;
 							candidates.push_back(candidate);
 						}
 					}
@@ -518,6 +519,7 @@ namespace GL_EDITOR
 						candidate.worldMatrix = object->getModelMatrix();
 						candidate.localBoundsMin = boundsMin;
 						candidate.localBoundsMax = boundsMax;
+						candidate.object = object;
 						candidates.push_back(candidate);
 					}
 				}
@@ -546,5 +548,62 @@ namespace GL_EDITOR
 			return false;
 		}
 		return true;
+	}
+
+	EditorPickClickOutcome pickSceneAt(
+		const PickFrame& frame,
+		double contentX,
+		double contentY,
+		const std::shared_ptr<GLframework::Scene>& scene
+	)
+	{
+		EditorPickClickOutcome outcome{};
+		if (!frame.valid)
+		{
+			outcome.result.status = ResolveStatus::Invalid;
+			outcome.result.reason = "pick-frame-invalid";
+			return outcome;
+		}
+		const auto start = std::chrono::steady_clock::now();
+		// A click outside the scene content rectangle is Invalid (never Miss):
+		// it must not be allowed to clear the current selection. Reject it
+		// before walking the scene so the error is independent of scene state.
+		EditorPickRay ray{};
+		std::string rayError;
+		if (!buildPickRay(frame, static_cast<float>(contentX), static_cast<float>(contentY), ray, &rayError))
+		{
+			outcome.result.status = ResolveStatus::Invalid;
+			outcome.result.reason = rayError.empty() ? "pick-ray-failed" : rayError;
+			return outcome;
+		}
+		std::vector<EditorPickCandidate> candidates;
+		std::string collectError;
+		if (!collectScenePickCandidates(scene, frame.documentGeneration, candidates, &collectError))
+		{
+			outcome.result.status = ResolveStatus::Invalid;
+			outcome.result.reason = collectError.empty() ? "candidate-collection-failed" : collectError;
+			return outcome;
+		}
+		EditorPickQuery query{};
+		query.documentGeneration = frame.documentGeneration;
+		outcome.result = pickNearest(frame, ray, candidates, query);
+		const double elapsedMicros = std::chrono::duration<double, std::micro>(
+			std::chrono::steady_clock::now() - start).count();
+		outcome.result.pickMicroseconds = elapsedMicros;
+		if (outcome.result.status == ResolveStatus::Hit && outcome.result.hit.has_value())
+		{
+			const std::string hitText = canonicalKeyText(outcome.result.hit->key);
+			for (const EditorPickCandidate& candidate : candidates)
+			{
+				if (canonicalKeyText(candidate.key) == hitText)
+				{
+					outcome.object = candidate.object;
+					outcome.hasInstance = candidate.key.hasInstance;
+					outcome.stableInstanceIndex = candidate.key.stableInstanceIndex;
+					break;
+				}
+			}
+		}
+		return outcome;
 	}
 }

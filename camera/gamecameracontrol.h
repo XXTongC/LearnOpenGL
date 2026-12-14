@@ -10,6 +10,9 @@ public:
 	{}
 	~GameCameraControl();
 	void update() override;
+	// UE/Maya style: WASD only moves the camera while a navigation
+	// modifier is held (right mouse button or Alt).
+	bool isNavigationModifierHeld() const;
 	void onCursor(double xpos, double ypos) override;
 	void setMoveSpeed(float speed) { mMoveSpeed = speed; }
 	// True when user input moved or rotated the camera since the last call.

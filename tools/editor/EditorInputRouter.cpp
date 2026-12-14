@@ -145,7 +145,6 @@ namespace GL_EDITOR
 
 	EditorMouseRouting EditorInputRouter::onPointerUp(EditorPointerButton button, double x, double y, int mods)
 	{
-		(void)mods;
 		EditorMouseRouting routing;
 		if (button != EditorPointerButton::Left)
 		{
@@ -193,6 +192,7 @@ namespace GL_EDITOR
 				click.startX = mPressX;
 				click.startY = mPressY;
 				click.frameId = mPickFrame.frameId;
+				click.mods = mods;
 				routing.events.push_back(std::move(click));
 				routing.swallowed = false;
 				routing.forwardToCamera = false;

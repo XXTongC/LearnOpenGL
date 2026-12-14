@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -48,6 +49,10 @@ namespace GL_EDITOR
 		glm::mat4 worldMatrix{ 1.0f };
 		glm::vec3 localBoundsMin{ 0.0f };
 		glm::vec3 localBoundsMax{ 0.0f };
+		// F5-4b: the object the key was built from, so a click can be applied to
+		// the selection model without resolving the serialId back through a
+		// separate table. Instanced candidates point at the host object.
+		std::shared_ptr<GLframework::Object> object{};
 	};
 
 	struct EditorPickQuery
@@ -70,6 +75,15 @@ namespace GL_EDITOR
 		std::uint32_t testedCount{ 0 };
 		std::uint32_t frustumCulledCount{ 0 };
 		double pickMicroseconds{ 0.0 };
+	};
+
+	// F5-4b: one viewport click resolved against the displayed frame.
+	struct EditorPickClickOutcome
+	{
+		EditorPickResult result{};
+		std::shared_ptr<GLframework::Object> object{};
+		bool hasInstance{ false };
+		std::uint64_t stableInstanceIndex{ 0 };
 	};
 
 	// Builds the world-space segment for a content-rect point (top-left origin,
@@ -116,6 +130,17 @@ namespace GL_EDITOR
 		std::uint64_t documentGeneration,
 		std::vector<EditorPickCandidate>& candidates,
 		std::string* error = nullptr
+	);
+
+	// F5-4b: one-shot viewport click pick (collect candidates from the live
+	// scene, build the ray from the displayed frame, return the nearest hit and
+	// the object it belongs to). Content coordinates are top-left origin, y down
+	// in *logical* window pixels; the frame must be valid and current.
+	EditorPickClickOutcome pickSceneAt(
+		const PickFrame& frame,
+		double contentX,
+		double contentY,
+		const std::shared_ptr<GLframework::Scene>& scene
 	);
 
 	// Canonical text of a key (only for diagnostics/tie tests).

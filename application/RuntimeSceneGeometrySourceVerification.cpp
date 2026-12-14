@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "../camera/perspectivecamera.h"
+#include "../camera/gamecameracontrol.h"
 #include "../engine/ActorAdapters.h"
 #include "../engine/AssetRegistry.h"
 #include "../engine/AssetSubsystem.h"
@@ -50,6 +51,7 @@
 #include "../tools/editor/ObjectSelectionModel.h"
 #include "../tools/editor/EditorInputRouter.h"
 #include "../tools/editor/EditorPicking.h"
+#include "../tools/editor/EditorSelectionOverlay.h"
 #include "../tools/Logger/LogManager.h"
 #include "../tools/sceneSetup/WorldSceneBuilder.h"
 #include "AppRuntimeContext.h"
@@ -2656,6 +2658,33 @@ namespace
 			&& strayRouter.clickCount() == 0
 			&& !strayUp.swallowed;
 
+		// 10) F5 camera navigation: bare WASD must not move the camera. Movement
+		// requires a held navigation modifier: right mouse button (UE-style
+		// viewport) or Alt (Maya-style viewport).
+		PerspectiveCamera navCamera(
+			glm::vec3{ 0.0f, 0.0f, 5.0f }, glm::vec3{ 0.0f, 1.0f, 0.0f }, glm::vec3{ 1.0f, 0.0f, 0.0f },
+			60.0f, 1.0f, 0.1f, 100.0f);
+		GameCameraControl navControl;
+		navControl.setCamera(&navCamera);
+		navControl.setMoveSpeed(1.0f);
+		navControl.onKey(GLFW_KEY_W, GLFW_PRESS, 0);
+		navControl.update();
+		const bool bareWasdIgnored = glm::length(navCamera.mPosition - glm::vec3{ 0.0f, 0.0f, 5.0f }) < 1e-5f;
+		navControl.onKey(GLFW_KEY_LEFT_ALT, GLFW_PRESS, 0);
+		navControl.update();
+		const glm::vec3 afterAlt = navCamera.mPosition;
+		const bool altModifierMoves = glm::length(afterAlt - glm::vec3{ 0.0f, 0.0f, 4.0f }) < 1e-4f;
+		navControl.onKey(GLFW_KEY_LEFT_ALT, GLFW_RELEASE, 0);
+		navControl.update();
+		const bool modifierReleaseStops = glm::length(navCamera.mPosition - afterAlt) < 1e-5f;
+		navControl.onMouse(GLFW_MOUSE_BUTTON_RIGHT, GLFW_PRESS, 0.0, 0.0);
+		navControl.update();
+		const bool rmbModifierMoves = glm::length(navCamera.mPosition - (afterAlt + glm::vec3{ 0.0f, 0.0f, -1.0f })) < 1e-4f;
+		navControl.onMouse(GLFW_MOUSE_BUTTON_RIGHT, GLFW_RELEASE, 0.0, 0.0);
+		navControl.onKey(GLFW_KEY_W, GLFW_RELEASE, 0);
+		navControl.update();
+		const bool wasdRequiresModifier = bareWasdIgnored && altModifierMoves && modifierReleaseStops && rmbModifierMoves;
+
 		const bool passed = clickBelowThreshold
 			&& pickFrameKeepsMatrices
 			&& pendingBecomesCameraDrag
@@ -2665,7 +2694,8 @@ namespace
 			&& cancelSwallowsRelease
 			&& generationChangeInvalidatesFrame
 			&& serialStrictlyIncreasing
-			&& releaseWithoutPressIgnored;
+			&& releaseWithoutPressIgnored
+			&& wasdRequiresModifier;
 
 		const std::string report = "Editor input router stats: clickBelowThreshold=" + yesNo(clickBelowThreshold)
 			+ ", pickFrameKeepsMatrices=" + yesNo(pickFrameKeepsMatrices)
@@ -2677,6 +2707,10 @@ namespace
 			+ ", generationChangeInvalidatesFrame=" + yesNo(generationChangeInvalidatesFrame)
 			+ ", serialStrictlyIncreasing=" + yesNo(serialStrictlyIncreasing)
 			+ ", releaseWithoutPressIgnored=" + yesNo(releaseWithoutPressIgnored)
+			+ ", wasdRequiresModifier=" + yesNo(wasdRequiresModifier)
+			+ ", altModifierMoves=" + yesNo(altModifierMoves)
+			+ ", rmbModifierMoves=" + yesNo(rmbModifierMoves)
+			+ ", modifierReleaseStops=" + yesNo(modifierReleaseStops)
 			+ ", passed=" + yesNo(passed);
 		reportLine(report);
 		if (!passed)
@@ -2959,10 +2993,91 @@ namespace
 			}
 		}
 
+		// ---- F5-4b: viewport click -> selection policy (design 2.1, S08-S10, S16) ----
+		using GL_EDITOR::ObjectSelectionModel;
+		using GL_EDITOR::SelectionSource;
+		using GL_EDITOR::ViewportPickEffect;
+		ObjectSelectionModel clickModel(3);
+		const auto clickA = std::make_shared<GLframework::Object>(glm::vec3{ 0.0f });
+		const auto clickB = std::make_shared<GLframework::Object>(glm::vec3{ 1.0f });
+		const auto clickC = std::make_shared<GLframework::Object>(glm::vec3{ 2.0f });
+		GL_EDITOR::EditorPickResult hitResult{};
+		hitResult.status = ResolveStatus::Hit;
+		hitResult.candidateCount = 2;
+		GL_EDITOR::EditorPickResult missResult{};
+		missResult.status = ResolveStatus::Miss;
+		GL_EDITOR::EditorPickResult invalidResult{};
+		invalidResult.status = ResolveStatus::Invalid;
+		invalidResult.reason = "pick-frame-invalid";
+		GL_EDITOR::EditorPickResult staleResult{};
+		staleResult.status = ResolveStatus::Stale;
+		staleResult.reason = "stale-generation";
+
+		// clickReplace: a plain click replaces [A,B] with [C].
+		const bool replaceA = clickModel.applyViewportPick(hitResult, clickA, false) == ViewportPickEffect::Replaced
+			&& clickModel.selectionCount() == 1 && clickModel.primaryObject() == clickA;
+		const bool replaceB = clickModel.applyViewportPick(hitResult, clickB, false) == ViewportPickEffect::Replaced
+			&& clickModel.selectionCount() == 1 && clickModel.primaryObject() == clickB;
+		const bool clickReplace = replaceA && replaceB
+			&& clickModel.applyViewportPick(hitResult, clickC, false) == ViewportPickEffect::Replaced
+			&& clickModel.selectionCount() == 1 && clickModel.primaryObject() == clickC;
+		// ctrlToggle: add appends and makes primary; toggling the primary removes it
+		// and promotes the last survivor; removing the last item empties.
+		const bool toggleAdd = clickModel.applyViewportPick(hitResult, clickA, true) == ViewportPickEffect::Toggled
+			&& clickModel.selectionCount() == 2 && clickModel.primaryObject() == clickA;
+		const bool toggleAddSecond = clickModel.applyViewportPick(hitResult, clickB, true) == ViewportPickEffect::Toggled
+			&& clickModel.selectionCount() == 3 && clickModel.primaryObject() == clickB;
+		const bool toggleRemovePrimary = clickModel.applyViewportPick(hitResult, clickB, true) == ViewportPickEffect::Toggled
+			&& clickModel.selectionCount() == 2 && clickModel.primaryObject() == clickA;
+		const bool toggleRemoveSecondary = clickModel.applyViewportPick(hitResult, clickC, true) == ViewportPickEffect::Toggled
+			&& clickModel.selectionCount() == 1 && clickModel.primaryObject() == clickA;
+		const bool toggleRemoveLast = clickModel.applyViewportPick(hitResult, clickA, true) == ViewportPickEffect::Toggled
+			&& clickModel.selectionCount() == 0 && clickModel.primaryObject() == nullptr;
+		const bool ctrlToggle = toggleAdd && toggleAddSecond && toggleRemovePrimary && toggleRemoveSecondary && toggleRemoveLast;
+		// A miss on empty space clears a plain selection; Ctrl+miss keeps it.
+		clickModel.applyViewportPick(hitResult, clickA, false);
+		const bool missClears = clickModel.applyViewportPick(missResult, nullptr, false) == ViewportPickEffect::Cleared
+			&& clickModel.selectionCount() == 0;
+		clickModel.applyViewportPick(hitResult, clickA, false);
+		const bool ctrlMissKeeps = clickModel.applyViewportPick(missResult, nullptr, true) == ViewportPickEffect::Kept
+			&& clickModel.selectionCount() == 1 && clickModel.primaryObject() == clickA;
+		const bool invalidKeeps = clickModel.applyViewportPick(invalidResult, nullptr, false) == ViewportPickEffect::Kept
+			&& clickModel.selectionCount() == 1 && clickModel.primaryObject() == clickA;
+		const bool staleKeeps = clickModel.applyViewportPick(staleResult, nullptr, false) == ViewportPickEffect::Kept
+			&& clickModel.selectionCount() == 1 && clickModel.primaryObject() == clickA;
+		const bool hitWithoutObjectKeeps = clickModel.applyViewportPick(hitResult, nullptr, false) == ViewportPickEffect::Kept
+			&& clickModel.selectionCount() == 1 && clickModel.primaryObject() == clickA;
+		// Ctrl+miss on an already empty selection is a no-op, not a clear broadcast.
+		clickModel.applyViewportPick(missResult, nullptr, false);
+		const bool ctrlMissOnEmptyKeeps = clickModel.applyViewportPick(missResult, nullptr, true) == ViewportPickEffect::Kept
+			&& clickModel.selectionCount() == 0;
+		// pickSceneAt guards: invalid frame and clicks outside the content rect are
+		// Invalid (never Miss, so they cannot clear the selection).
+		const GL_EDITOR::EditorPickClickOutcome outsideOutcome = GL_EDITOR::pickSceneAt(frame, -3.0, 10.0, nullptr);
+		const bool outsideContentInvalid = outsideOutcome.result.status == ResolveStatus::Invalid
+			&& outsideOutcome.result.reason == "point-outside-content" && outsideOutcome.object == nullptr;
+		PickFrame invalidPickFrame{};
+		const GL_EDITOR::EditorPickClickOutcome invalidFrameOutcome = GL_EDITOR::pickSceneAt(invalidPickFrame, 400.0, 300.0, nullptr);
+		const bool invalidPickFrameRejected = invalidFrameOutcome.result.status == ResolveStatus::Invalid
+			&& invalidFrameOutcome.result.reason == "pick-frame-invalid";
+		// Every live object receives a unique non-zero serial id from its
+		// constructor; SelectionKey derives from it, so two distinct objects must
+		// never collapse onto the same canonical key (otherwise every hit would
+		// resolve to the first candidate).
+		const std::shared_ptr<GLframework::Object> serialObjectA = std::make_shared<GLframework::Object>();
+		const std::shared_ptr<GLframework::Object> serialObjectB = std::make_shared<GLframework::Object>();
+		const bool serialIdsAssigned = serialObjectA->getSerialId() != 0
+			&& serialObjectB->getSerialId() != 0
+			&& serialObjectA->getSerialId() != serialObjectB->getSerialId();
+		const bool clickPolicy = clickReplace && ctrlToggle && missClears && ctrlMissKeeps
+			&& invalidKeeps && staleKeeps && hitWithoutObjectKeeps && ctrlMissOnEmptyKeeps
+			&& outsideContentInvalid && invalidPickFrameRejected && serialIdsAssigned;
+
 		const bool passed = centerHit && hitTStable && nearestWins && tieBreakCanonical
 			&& missEmpty && missOutside && invalidFrame && staleGeneration
 			&& singularInvalid && frustumCulled && instanceMapping
-			&& instanceOverflowRejected && instanceEpoch && instanceRevision;
+			&& instanceOverflowRejected && instanceEpoch && instanceRevision
+			&& clickPolicy;
 
 		std::cout << "Editor pick stats: centerHit=" << (centerHit ? "yes" : "no")
 			<< ", hitTStable=" << (hitTStable ? "yes" : "no")
@@ -2978,6 +3093,15 @@ namespace
 			<< ", instanceOverflowRejected=" << (instanceOverflowRejected ? "yes" : "no")
 			<< ", instanceEpoch=" << (instanceEpoch ? "yes" : "no")
 			<< ", instanceRevision=" << (instanceRevision ? "yes" : "no")
+			<< ", clickReplace=" << (clickReplace ? "yes" : "no")
+			<< ", ctrlToggle=" << (ctrlToggle ? "yes" : "no")
+			<< ", missClears=" << (missClears ? "yes" : "no")
+			<< ", ctrlMissKeeps=" << (ctrlMissKeeps ? "yes" : "no")
+			<< ", invalidKeeps=" << (invalidKeeps ? "yes" : "no")
+			<< ", staleKeeps=" << (staleKeeps ? "yes" : "no")
+			<< ", outsideContentInvalid=" << (outsideContentInvalid ? "yes" : "no")
+			<< ", clickPolicy=" << (clickPolicy ? "yes" : "no")
+			<< ", serialIdsAssigned=" << (serialIdsAssigned ? "yes" : "no")
 			<< ", candidateCount=" << candidateCount
 			<< ", frustumCulledCount=" << frustumCulledCount
 			<< ", pickUs=" << static_cast<long long>(pickMicroseconds)
@@ -2989,6 +3113,32 @@ namespace
 			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
 		}
 	}
+	void reportEditorOverlay()
+	{
+		const GL_EDITOR::EditorOverlaySelfCheck check = GL_EDITOR::runEditorSelectionOverlaySelfCheck();
+		const bool passed = check.passed && check.identityBoxEdges && check.nearClip
+			&& check.fullyBehindRejected && check.screenClip && check.nanRejected
+			&& check.primaryOrdering && check.emptyNoDraw && check.screenMapping;
+
+		std::cout << "Editor overlay stats: identityBoxEdges=" << (check.identityBoxEdges ? "yes" : "no")
+			<< ", nearClip=" << (check.nearClip ? "yes" : "no")
+			<< ", fullyBehindRejected=" << (check.fullyBehindRejected ? "yes" : "no")
+			<< ", screenClip=" << (check.screenClip ? "yes" : "no")
+			<< ", nanRejected=" << (check.nanRejected ? "yes" : "no")
+			<< ", primaryOrdering=" << (check.primaryOrdering ? "yes" : "no")
+			<< ", emptyNoDraw=" << (check.emptyNoDraw ? "yes" : "no")
+			<< ", screenMapping=" << (check.screenMapping ? "yes" : "no")
+			<< ", segments=" << check.segmentCount
+			<< ", clipped=" << check.clippedCount
+			<< ", passed=" << (passed ? "yes" : "no")
+			<< std::endl;
+		reportLine("Editor overlay stats");
+		if (!passed)
+		{
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+		}
+	}
+
 	void reportEditorSelectionModel()
 	{
 		using namespace GL_EDITOR;
@@ -5499,6 +5649,10 @@ namespace GL_RUNTIME
 		if (config.scene.enableEditorInput)
 		{
 			reportEditorInputRouter();
+		}
+		if (config.scene.enableEditorOverlay)
+		{
+			reportEditorOverlay();
 		}
 
 		if (config.scene.enableSceneDocumentReload)

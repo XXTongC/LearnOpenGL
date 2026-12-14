@@ -1,5 +1,7 @@
 #include "ObjectSelectionModel.h"
 
+#include "EditorPicking.h"
+
 #include <algorithm>
 
 #include "../framework/object.h"
@@ -135,6 +137,47 @@ namespace GL_EDITOR
 		intent.generation = mSet.generation();
 		intent.key = makeKey(object);
 		return mSet.apply(intent, mResolver);
+	}
+
+	ViewportPickEffect ObjectSelectionModel::applyViewportPick(
+		const EditorPickResult& result,
+		const Object& pickedObject,
+		bool ctrl,
+		SelectionSource source
+	)
+	{
+		switch (result.status)
+		{
+		case ResolveStatus::Hit:
+			if (!pickedObject)
+			{
+				// A hit whose object can no longer be resolved must not silently
+				// turn into a clear; keep the current selection (S16).
+				return ViewportPickEffect::Kept;
+			}
+			if (ctrl)
+			{
+				toggleObject(pickedObject, source);
+				return ViewportPickEffect::Toggled;
+			}
+			selectObject(pickedObject, source);
+			return ViewportPickEffect::Replaced;
+		case ResolveStatus::Miss:
+			if (ctrl)
+			{
+				return ViewportPickEffect::Kept;
+			}
+			if (selectionCount() == 0)
+			{
+				return ViewportPickEffect::Kept;
+			}
+			clear(source);
+			return ViewportPickEffect::Cleared;
+		case ResolveStatus::Invalid:
+		case ResolveStatus::Stale:
+		default:
+			return ViewportPickEffect::Kept;
+		}
 	}
 
 	bool ObjectSelectionModel::clear(SelectionSource source)

@@ -5,8 +5,39 @@ GameCameraControl::~GameCameraControl()
 	
 }
 
+bool GameCameraControl::isNavigationModifierHeld() const
+{
+	// UE-style viewport navigation: hold the right mouse button and use WASD.
+	// Maya-style viewport navigation: hold Alt and use WASD.  A bare WASD press
+	// must never move the camera, otherwise typing or shortcuts would steer it.
+	if (mRightMouseDown)
+	{
+		return true;
+	}
+	const auto leftAlt = mKeyMap.find(GLFW_KEY_LEFT_ALT);
+	if (leftAlt != mKeyMap.end() && leftAlt->second)
+	{
+		return true;
+	}
+	const auto rightAlt = mKeyMap.find(GLFW_KEY_RIGHT_ALT);
+	if (rightAlt != mKeyMap.end() && rightAlt->second)
+	{
+		return true;
+	}
+	return false;
+}
+
 void GameCameraControl::update()
 {
+	if (mCamera == nullptr)
+	{
+		return;
+	}
+	if (!isNavigationModifierHeld())
+	{
+		return;
+	}
+
 	//最终的移动方向
 	glm::vec3 direction(0.0f);
 	auto front = glm::cross(mCamera->mUp, mCamera->mRight);

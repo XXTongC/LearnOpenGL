@@ -15,6 +15,19 @@ namespace GLframework
 
 namespace GL_EDITOR
 {
+	struct EditorPickResult;
+
+	// F5-4b: what a viewport click did to the ordered selection (design 2.1 /
+	// S08-S10, S16).
+	enum class ViewportPickEffect
+	{
+		None,
+		Replaced,
+		Toggled,
+		Cleared,
+		Kept,
+	};
+
 	// F5-2 (S2 of edit/selection-design.md): panel-facing object selection.
 	//
 	// The scene panels (hierarchy, inspector, asset browser) used to keep a
@@ -53,6 +66,18 @@ namespace GL_EDITOR
 		bool toggleObject(const Object& object, SelectionSource source = SelectionSource::Hierarchy);
 
 		bool removeObject(const Object& object, SelectionSource source = SelectionSource::Script);
+
+		// F5-4b: apply a viewport pick result to the selection.
+		//  - Hit  -> replace with the picked object; with Ctrl -> toggle it.
+		//  - Miss -> plain click clears the selection; with Ctrl it keeps it.
+		//  - Invalid / Stale -> never clears or changes the selection (S16).
+		// Returns what happened so the caller can report it.
+		ViewportPickEffect applyViewportPick(
+			const EditorPickResult& result,
+			const Object& pickedObject,
+			bool ctrl,
+			SelectionSource source = SelectionSource::Viewport
+		);
 
 		// Selecting a non-object target (camera / actor / component / asset)
 		// drops the object selection so the panels never show two kinds at once.

@@ -91,6 +91,9 @@ namespace GL_EDITOR
 		double startX{ 0.0 };
 		double startY{ 0.0 };
 		std::uint64_t frameId{ 0 };
+		// F5-4b: modifier keys held at the release that completed the click
+		// (GLFW_MOD_CONTROL decides replace vs toggle / clear vs keep).
+		int mods{ 0 };
 		std::string reason;
 	};
 

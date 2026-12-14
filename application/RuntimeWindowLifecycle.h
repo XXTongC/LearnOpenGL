@@ -1,8 +1,11 @@
 #pragma once
 
+#include <vector>
+
 namespace GL_EDITOR
 {
 	class EditorInputRouter;
+	struct EditorPointerEvent;
 }
 
 namespace GL_RUNTIME
@@ -25,5 +28,11 @@ namespace GL_RUNTIME
 		// F5-3: attach/detach the editor input router that should arbitrate
 		// pointer events before they reach the camera control.
 		static void setEditorInputRouter(GL_EDITOR::EditorInputRouter* router);
+
+		// F5-4b: ClickCompleted events produced by the router are queued here
+		// (platform callback thread = main thread) and drained by the editor
+		// frame callback, which owns the selection model and pick frame.
+		static void consumeEditorClicks(std::vector<GL_EDITOR::EditorPointerEvent>& out);
+		static void clearEditorClicks();
 	};
 }

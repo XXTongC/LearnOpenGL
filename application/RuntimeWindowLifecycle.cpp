@@ -1,6 +1,7 @@
 #include "RuntimeWindowLifecycle.h"
 
 #include <iostream>
+#include <vector>
 
 #include "Application.h"
 #include "AppRuntimeContext.h"
@@ -16,6 +17,9 @@ namespace GL_RUNTIME
 	namespace
 	{
 		RuntimeWindowCallbackContext gCallbackContext{};
+		// F5-4b: click completions from the router wait here for the editor
+		// frame callback (same thread, consumed in the next renderUi call).
+		std::vector<GL_EDITOR::EditorPointerEvent> gPendingEditorClicks{};
 
 		RuntimeInputContext makeInputContext()
 		{
@@ -105,6 +109,13 @@ namespace GL_RUNTIME
 							y,
 							mods
 						);
+					for (const GL_EDITOR::EditorPointerEvent& event : routing.events)
+					{
+						if (event.action == GL_EDITOR::EditorPointerAction::ClickCompleted)
+						{
+							gPendingEditorClicks.push_back(event);
+						}
+					}
 					if (!routing.forwardToCamera)
 					{
 						return;
@@ -181,8 +192,20 @@ namespace GL_RUNTIME
 		gCallbackContext.editorInputRouter = router;
 	}
 
+	void RuntimeWindowLifecycle::consumeEditorClicks(std::vector<GL_EDITOR::EditorPointerEvent>& out)
+	{
+		out.insert(out.end(), gPendingEditorClicks.begin(), gPendingEditorClicks.end());
+		gPendingEditorClicks.clear();
+	}
+
+	void RuntimeWindowLifecycle::clearEditorClicks()
+	{
+		gPendingEditorClicks.clear();
+	}
+
 	void RuntimeWindowLifecycle::destroy()
 	{
+		gPendingEditorClicks.clear();
 		GL_APP->destroy();
 	}
 }

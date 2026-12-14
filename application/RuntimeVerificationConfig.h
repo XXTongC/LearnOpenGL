@@ -81,6 +81,8 @@ namespace GL_RUNTIME
 		// the displayed-frame pick snapshot for --verify-editor-input.
 		bool enableEditorInput{ false };
 	bool enableEditorPicking{ false };
+	// F5-5: selection outline overlay (screen-space AABB edges) for --verify-editor-overlay.
+	bool enableEditorOverlay{ false };
 		// F2-7 (ADR-E020): component world matrix cache and the render mirror
 		// receiving absolute matrices (empty parent, chain, rotation, scale,
 		// shear, mirror equality) for --verify-scene-world-matrix.

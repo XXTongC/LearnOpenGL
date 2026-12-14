@@ -1212,6 +1212,9 @@
     <ClCompile Include="tools\editor\EditorPicking.cpp">
       <Filter>cppfile\GLframework\tools</Filter>
     </ClCompile>
+    <ClCompile Include="tools\editor\EditorSelectionOverlay.cpp">
+      <Filter>cppfile\GLframework\tools</Filter>
+    </ClCompile>
     <ClCompile Include="tools\editor\EditorFileMenu.cpp">
       <Filter>cppfile\GLframework\tools</Filter>
     </ClCompile>
@@ -3261,6 +3264,9 @@
       <Filter>include\GLframework\tools</Filter>
     </ClInclude>
     <ClInclude Include="tools\editor\EditorPicking.h">
+      <Filter>include\GLframework\tools</Filter>
+    </ClInclude>
+    <ClInclude Include="tools\editor\EditorSelectionOverlay.h">
       <Filter>include\GLframework\tools</Filter>
     </ClInclude>
     <ClInclude Include="tools\editor\EditorSettingsPanel.h">
