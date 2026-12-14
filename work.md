@@ -11829,3 +11829,10 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - 验证（独占 exe，mtime 2026-12-14 11:18:11）：`--verify-scene-reload-failure` exit=0 `passed=yes`；`--verify-scene-document-reload` exit=0 `… generationAdvanced=yes, tickAdvances=yes, beginPlayIdempotent=yes, passed=yes`；`tools\verify_scene.ps1 -SkipBuild` → `Scene verification: passed`（20 模式，0 条 `[fail]`，22 条 stats 行 passed=yes）；`tools\verify_pbr.ps1 -SkipBuild -NoLinkDebugInfo -DiscardCaptures` → `Result: passed`（34 模式，8 条 solar 基线未重采）。
 - 环境教训：agent 并发重链 `text2.exe` 会让验证进程 `exit=-1`/日志只剩 2 行；本轮 PBR 首跑 `--verify-pbr-deferred-alpha-mask` 即因此失败，单独重跑 exit=0。所有构建必须走 `audit\build_locked.ps1`，整套验证前确认 exe mtime 且无其它进程占用。
 - 遗留：`ISS-E30`（相机拖拽合并与 `EditGesture` 两套手势实现，F5 统一）、`ISS-E31`（ActorAdapters/CameraActor 强引用）、`ISS-E32`（generation 面板接线与 reload 后旧句柄失效的端到端断言）、`ISS-E33`（strict 策略未暴露到运行时，待决策）。
+
+### 2026-12-14 F5-1 选中身份基础（编辑系统，lead）
+
+- 新增 `tools/editor/SelectionIdentity.{h,cpp}`：`SelectionKey`（namespace/实例 stableIndex/epoch/label）+ `sameSelectionIdentity`（label 不参与）+ `canonicalLess` + `SelectionSnapshot`（primary = 有序末项）+ `SelectionIntent` + `SelectionChanged` + `ResolveStatus{Hit,Miss,Invalid,Stale}` + `SelectionResolver` + `SelectionSetModel`（apply/beginBatch/endBatch/setGeneration/removeStale/addChangeListener）。
+- 语义：代际不符丢弃、非 Hit 保持、Toggle 主选规则、空集无主选、嵌套 batch 单次广播、净零批次静默、label 仅显示、generation 切换清选并通知一次、removeStale 清理他代键、规范化键 tie-break；同身份同序不升版本。
+- `--verify-editor-selection` 新增 `Editor selection model stats`（14 字段全 yes）；`audit\build_locked.ps1` exit 0；20 模式 `Scene verification: passed`；34 模式 `Result: passed`；8 条 solar 基线未重采。
+- 修复首发缺陷：`endBatch` 无条件 publish 导致净零批次仍通知，改为净零时丢弃 pending。

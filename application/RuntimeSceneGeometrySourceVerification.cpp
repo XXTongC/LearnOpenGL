@@ -44,6 +44,7 @@
 #include "../tools/editor/EditorAutosave.h"
 #include "../tools/editor/EditorFileMenu.h"
 #include "../tools/editor/EditorSelectionState.h"
+#include "../tools/editor/SelectionIdentity.h"
 #include "../tools/Logger/LogManager.h"
 #include "../tools/sceneSetup/WorldSceneBuilder.h"
 #include "AppRuntimeContext.h"
@@ -2491,6 +2492,241 @@ namespace
 		}
 	}
 
+	// F5-1 (S1 of edit/selection-design.md): ordered identity selection model.
+	// This exercises S01–S04 plus the batch/net-zero/stale/label rules without
+	// any window, panel or document dependency.
+	void reportEditorSelectionModel()
+	{
+		using namespace GL_EDITOR;
+
+		struct VerificationResolver final : SelectionResolver
+		{
+			ResolveResult resolve(const SelectionKey& key, std::uint64_t) const override
+			{
+				ResolveResult result{};
+				if (key.persistentId == "invalid")
+				{
+					result.status = ResolveStatus::Invalid;
+					result.reason = "verification: invalid key";
+					return result;
+				}
+				if (key.docId == 0u || key.docId > 100u)
+				{
+					result.status = ResolveStatus::Miss;
+					result.reason = "verification: miss";
+					return result;
+				}
+				result.status = ResolveStatus::Hit;
+				return result;
+			}
+		};
+
+		const VerificationResolver resolver{};
+		const auto makeKey = [](std::uint64_t docId, const std::string& persistentId,
+			std::uint64_t generation, const std::string& label)
+		{
+			SelectionKey key{};
+			key.domain = SelectionDomain::Scene;
+			key.kind = SelectionTargetKind::SceneComponent;
+			key.documentGeneration = generation;
+			key.nameSpace = "primary";
+			key.docId = docId;
+			key.persistentId = persistentId;
+			key.label = label;
+			return key;
+		};
+		const auto makeIntent = [](SelectionOperation operation, const SelectionKey& key, std::uint64_t generation)
+		{
+			SelectionIntent intent{};
+			intent.operation = operation;
+			intent.source = SelectionSource::Viewport;
+			intent.generation = generation;
+			intent.key = key;
+			return intent;
+		};
+		const auto primaryId = [](const SelectionSetModel& model)
+		{
+			const SelectionKey* primary = model.snapshot().primary();
+			return primary == nullptr ? std::string{} : primary->persistentId;
+		};
+		const auto orderIds = [](const SelectionSetModel& model)
+		{
+			std::string ids{};
+			for (const SelectionKey& key : model.snapshot().orderedKeys)
+			{
+				if (!ids.empty())
+				{
+					ids += ",";
+				}
+				ids += key.persistentId;
+			}
+			return ids;
+		};
+
+		const std::uint64_t generation = 7u;
+		const SelectionKey keyA = makeKey(1u, "A", generation, "A");
+		const SelectionKey keyB = makeKey(2u, "B", generation, "B");
+		const SelectionKey keyC = makeKey(3u, "C", generation, "C");
+
+		// S01: order A -> A,B -> A,B,C -> A,B (remove non-primary C) -> B.
+		SelectionSetModel orderModel{ generation };
+		bool s01Ok = true;
+		s01Ok = s01Ok && orderModel.apply(makeIntent(SelectionOperation::Replace, keyA, generation), resolver);
+		s01Ok = s01Ok && orderIds(orderModel) == "A" && primaryId(orderModel) == "A";
+		s01Ok = s01Ok && orderModel.apply(makeIntent(SelectionOperation::Toggle, keyB, generation), resolver);
+		s01Ok = s01Ok && orderIds(orderModel) == "A,B" && primaryId(orderModel) == "B";
+		s01Ok = s01Ok && orderModel.apply(makeIntent(SelectionOperation::Toggle, keyC, generation), resolver);
+		s01Ok = s01Ok && orderIds(orderModel) == "A,B,C" && primaryId(orderModel) == "C";
+		s01Ok = s01Ok && orderModel.apply(makeIntent(SelectionOperation::Toggle, keyC, generation), resolver);
+		s01Ok = s01Ok && orderIds(orderModel) == "A,B" && primaryId(orderModel) == "B";
+		s01Ok = s01Ok && orderModel.apply(makeIntent(SelectionOperation::Toggle, keyA, generation), resolver);
+		s01Ok = s01Ok && orderIds(orderModel) == "B" && primaryId(orderModel) == "B";
+		s01Ok = s01Ok && orderModel.snapshot().selectionVersion == 5u;
+		const bool ctrlRemoveKeepsPrimary = s01Ok;
+
+		// S01 tail: removing the last item leaves an empty selection with no primary.
+		const bool removeLastEmpty = orderModel.apply(makeIntent(SelectionOperation::Toggle, keyB, generation), resolver)
+			&& orderIds(orderModel).empty()
+			&& primaryId(orderModel).empty()
+			&& orderModel.snapshot().primary() == nullptr;
+
+		// S01: a plain click always converges to a single item (S01/S02 rule).
+		SelectionSetModel replaceModel{ generation };
+		replaceModel.apply(makeIntent(SelectionOperation::Replace, keyA, generation), resolver);
+		const bool replaceConverges = replaceModel.apply(makeIntent(SelectionOperation::Replace, keyB, generation), resolver)
+			&& orderIds(replaceModel) == "B";
+
+		// S02: Ctrl+click on empty space / invalid resolve keeps the selection.
+		const SelectionKey missKey = makeKey(101u, "miss", generation, "miss");
+		const SelectionKey invalidKey = makeKey(4u, "invalid", generation, "invalid");
+		const bool ctrlMissKeepsSelection =
+			!replaceModel.apply(makeIntent(SelectionOperation::Toggle, missKey, generation), resolver)
+			&& orderIds(replaceModel) == "B";
+		const bool invalidKeepsSelection =
+			!replaceModel.apply(makeIntent(SelectionOperation::Replace, invalidKey, generation), resolver)
+			&& orderIds(replaceModel) == "B";
+
+		// Stale intent (minted in another generation) is dropped whole.
+		const bool staleIntentDropped =
+			!replaceModel.apply(makeIntent(SelectionOperation::Replace, keyA, generation + 1u), resolver)
+			&& orderIds(replaceModel) == "B";
+
+		// S03: one outer batch publishes exactly one change, net zero publishes none.
+		SelectionSetModel batchModel{ generation };
+		std::size_t batchNotifications = 0u;
+		batchModel.addChangeListener([&batchNotifications](const SelectionChanged&) { batchNotifications += 1u; });
+		batchModel.beginBatch();
+		batchModel.apply(makeIntent(SelectionOperation::Toggle, keyA, generation), resolver);
+		batchModel.apply(makeIntent(SelectionOperation::Toggle, keyB, generation), resolver);
+		batchModel.apply(makeIntent(SelectionOperation::Toggle, keyA, generation), resolver);
+		const std::size_t inBatchNotifications = batchNotifications;
+		batchModel.endBatch();
+		const bool batchCoalesced = inBatchNotifications == 0u
+			&& batchNotifications == 1u
+			&& orderIds(batchModel) == "B";
+
+		SelectionSetModel netZeroModel{ generation };
+		std::size_t netZeroNotifications = 0u;
+		netZeroModel.addChangeListener([&netZeroNotifications](const SelectionChanged&) { netZeroNotifications += 1u; });
+		netZeroModel.beginBatch();
+		netZeroModel.apply(makeIntent(SelectionOperation::Toggle, keyA, generation), resolver);
+		netZeroModel.apply(makeIntent(SelectionOperation::Toggle, keyA, generation), resolver);
+		netZeroModel.endBatch();
+		const bool netZeroSilent = netZeroNotifications == 0u && netZeroModel.snapshot().empty();
+
+		// Label is display data: same identity with a new label is not a change.
+		SelectionSetModel labelModel{ generation };
+		labelModel.addChangeListener([](const SelectionChanged&) {});
+		labelModel.apply(makeIntent(SelectionOperation::Replace, keyA, generation), resolver);
+		const std::size_t labelNotificationsBefore = labelModel.notificationCount();
+		const SelectionKey relabeled = makeKey(1u, "A", generation, "A (renamed)");
+		const bool labelIsNotChange = !labelModel.apply(makeIntent(SelectionOperation::Replace, relabeled, generation), resolver);
+		const bool labelRefreshed = labelModel.notificationCount() == labelNotificationsBefore
+			&& labelModel.snapshot().orderedKeys.size() == 1u
+			&& labelModel.snapshot().orderedKeys.front().label == "A (renamed)";
+		const bool labelNotIdentity = labelIsNotChange
+			&& labelRefreshed
+			&& sameSelectionIdentity(keyA, relabeled);
+
+		// Prune removes exactly the requested key and keeps the order otherwise.
+		SelectionSetModel pruneModel{ generation };
+		pruneModel.apply(makeIntent(SelectionOperation::Toggle, keyA, generation), resolver);
+		pruneModel.apply(makeIntent(SelectionOperation::Toggle, keyB, generation), resolver);
+		const bool pruneOrdered = pruneModel.apply(makeIntent(SelectionOperation::Prune, keyA, generation), resolver)
+			&& orderIds(pruneModel) == "B";
+
+		// Commit path: adopting a new generation clears and notifies once.
+		SelectionSetModel commitModel{ generation };
+		commitModel.apply(makeIntent(SelectionOperation::Toggle, keyA, generation), resolver);
+		const std::size_t beforeCommit = commitModel.notificationCount();
+		const bool generationClears = commitModel.setGeneration(generation + 1u, SelectionSource::Reload)
+			&& commitModel.snapshot().empty()
+			&& commitModel.notificationCount() == beforeCommit + 1u
+			&& !commitModel.setGeneration(generation + 1u, SelectionSource::Reload);
+
+		// Canonical tie-break: same t picks by key order, never by insertion.
+		const SelectionKey instanceTen = [&]
+		{
+			SelectionKey key = makeKey(2u, "B", generation, "B");
+			key.hasInstance = true;
+			key.stableInstanceIndex = 10u;
+			return key;
+		}();
+		const SelectionKey instanceTwo = [&]
+		{
+			SelectionKey key = makeKey(2u, "B", generation, "B");
+			key.hasInstance = true;
+			key.stableInstanceIndex = 2u;
+			return key;
+		}();
+		const bool canonicalTieBreak = canonicalLess(instanceTwo, instanceTen)
+			&& !canonicalLess(instanceTen, instanceTwo)
+			&& !canonicalLess(keyA, relabeled)
+			&& !canonicalLess(relabeled, keyA);
+
+		// removeStale drops keys minted in other generations.
+		SelectionSetModel staleModel{ generation };
+		staleModel.apply(makeIntent(SelectionOperation::Toggle, makeKey(1u, "A", generation, "A"), generation), resolver);
+		staleModel.apply(makeIntent(SelectionOperation::Toggle, makeKey(2u, "B", generation - 1u, "B"), generation), resolver);
+		const bool staleRemoved = staleModel.removeStale(generation) == 1u
+			&& orderIds(staleModel) == "A";
+
+		const bool passed = ctrlRemoveKeepsPrimary
+			&& removeLastEmpty
+			&& replaceConverges
+			&& ctrlMissKeepsSelection
+			&& invalidKeepsSelection
+			&& staleIntentDropped
+			&& batchCoalesced
+			&& netZeroSilent
+			&& labelNotIdentity
+			&& pruneOrdered
+			&& generationClears
+			&& canonicalTieBreak
+			&& staleRemoved;
+
+		const std::string report = "Editor selection model stats: orderPrimary=" + yesNo(ctrlRemoveKeepsPrimary)
+			+ ", ctrlRemoveKeepsPrimary=" + yesNo(ctrlRemoveKeepsPrimary)
+			+ ", removeLastEmpty=" + yesNo(removeLastEmpty)
+			+ ", replaceConverges=" + yesNo(replaceConverges)
+			+ ", ctrlMissKeepsSelection=" + yesNo(ctrlMissKeepsSelection)
+			+ ", invalidKeepsSelection=" + yesNo(invalidKeepsSelection)
+			+ ", staleIntentDropped=" + yesNo(staleIntentDropped)
+			+ ", batchCoalesced=" + yesNo(batchCoalesced)
+			+ ", netZeroSilent=" + yesNo(netZeroSilent)
+			+ ", labelNotIdentity=" + yesNo(labelNotIdentity)
+			+ ", pruneOrdered=" + yesNo(pruneOrdered)
+			+ ", generationClears=" + yesNo(generationClears)
+			+ ", canonicalTieBreak=" + yesNo(canonicalTieBreak)
+			+ ", staleRemoved=" + yesNo(staleRemoved)
+			+ ", passed=" + yesNo(passed);
+		reportLine(report);
+		if (!passed)
+		{
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+		}
+	}
+
 	void reportEditorAutosave()
 	{
 		using GL_EDITOR::EditTransactionLog;
@@ -4624,6 +4860,7 @@ namespace GL_RUNTIME
 		if (config.scene.enableEditorSelection)
 		{
 			reportEditorSelectionGeneration();
+			reportEditorSelectionModel();
 		}
 
 		if (config.scene.enableSceneDocumentReload)

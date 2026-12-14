@@ -16,7 +16,7 @@
         --verify-editor-document         EditorDocument recent/autosave/undo dirty integration
         --verify-editor-file-menu        EditorFileMenu actions & unsaved-changes decisions
         --verify-editor-autosave         EditorAutosave edit/time triggers & crash recovery
-        --verify-editor-selection        document generation protocol & selection handle invalidation
+        --verify-editor-selection        generation protocol + ordered selection identity model (S01-S04)
         --verify-scene-document-reload   save -> reopen -> rebuild World/Scene -> camera restore (AC-3)
         --verify-scene-reload-failure    six rejected reload classes leave World/Scene/registry untouched (AC-E5)
         --verify-scene-asset-migration   scene.v1 & scenePackage.v1 -> v2 migration chain (AC-4)
