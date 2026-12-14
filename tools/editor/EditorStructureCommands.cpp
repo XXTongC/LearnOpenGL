@@ -329,6 +329,11 @@ namespace
 			return "CreateActor";
 		}
 
+		bool requiresBudgetHeadroom() const override
+		{
+			return true;
+		}
+
 		std::size_t byteSize() const override
 		{
 			return sizeof(*this) + mActorName.size() + mActorId.size() + mRootComponentId.size();
@@ -449,9 +454,18 @@ namespace
 			return "DuplicateActor";
 		}
 
+		bool requiresBudgetHeadroom() const override
+		{
+			return true;
+		}
+
 		std::size_t byteSize() const override
 		{
-			return sizeof(*this) + mSourcePersistentId.size() + mError.size();
+			// ISS-E40: the deep snapshots dominate the payload (source snapshot +
+			// the duplicate snapshot built on first apply).
+			return sizeof(*this) + mSourcePersistentId.size() + mError.size()
+				+ GL_EDITOR::editorStructureSnapshotByteSize(mSourceSnapshot)
+				+ GL_EDITOR::editorStructureSnapshotByteSize(mLastSnapshot);
 		}
 
 	private:
@@ -531,6 +545,11 @@ namespace
 		const char* name() const override
 		{
 			return "RenameActor";
+		}
+
+		bool requiresBudgetHeadroom() const override
+		{
+			return true;
 		}
 
 		std::size_t byteSize() const override
@@ -622,11 +641,17 @@ namespace
 			return "DeleteActor";
 		}
 
+		bool requiresBudgetHeadroom() const override
+		{
+			return true;
+		}
+
 		std::size_t byteSize() const override
 		{
+			// ISS-E40: count the deep snapshot (strings + retained mirrors), not
+			// just the flat vector headers.
 			return sizeof(*this) + mRootPersistentId.size() + mError.size()
-				+ mSnapshot.actors.size() * sizeof(GL_EDITOR::EditorStructureActorSnapshot)
-				+ mSnapshot.totalComponentCount * sizeof(GL_EDITOR::EditorStructureComponentSnapshot);
+				+ GL_EDITOR::editorStructureSnapshotByteSize(mSnapshot);
 		}
 
 		const GL_EDITOR::EditorStructureSnapshot& snapshot() const
@@ -733,6 +758,11 @@ namespace
 			return "ReparentActor";
 		}
 
+		bool requiresBudgetHeadroom() const override
+		{
+			return true;
+		}
+
 		std::size_t byteSize() const override
 		{
 			return sizeof(*this) + mActorPersistentId.size() + mNewParentPersistentId.size() + mOldParentPersistentId.size();
@@ -747,6 +777,49 @@ namespace
 		std::string mOldParentPersistentId{};
 		bool mParentWasNull{ false };
 	};
+}
+
+std::size_t GL_EDITOR::editorStructureSnapshotByteSize(const EditorStructureSnapshot& snapshot)
+{
+	// ISS-E40: deep-payload estimate. The flat part is the vector storage plus
+	// the fixed-size actor/component records; the deep part is every owned string
+	// and the render/resource wrappers the snapshot keeps alive (mirrors, cloned
+	// meshes, lights). Shared geometry / material / GPU data is not owned by the
+	// snapshot and is deliberately not counted.
+	std::size_t bytes = sizeof(EditorStructureSnapshot);
+	bytes += snapshot.actors.capacity() * sizeof(EditorStructureActorSnapshot);
+	for (const EditorStructureActorSnapshot& actorSnapshot : snapshot.actors)
+	{
+		bytes += actorSnapshot.name.size();
+		bytes += actorSnapshot.persistentId.size();
+		bytes += actorSnapshot.components.capacity() * sizeof(EditorStructureComponentSnapshot);
+		for (const EditorStructureComponentSnapshot& componentSnapshot : actorSnapshot.components)
+		{
+			bytes += componentSnapshot.name.size();
+			bytes += componentSnapshot.persistentId.size();
+			bytes += componentSnapshot.externalParentPersistentId.size();
+			if (componentSnapshot.mesh)
+			{
+				bytes += sizeof(GLframework::Mesh) + componentSnapshot.mesh->getName().size();
+			}
+			if (componentSnapshot.legacyObject)
+			{
+				bytes += sizeof(GLframework::Object) + componentSnapshot.legacyObject->getName().size();
+			}
+			if (componentSnapshot.light)
+			{
+				bytes += sizeof(GLframework::Light) + componentSnapshot.light->getName().size();
+			}
+			if (componentSnapshot.mirror
+				&& componentSnapshot.mirror.get() != componentSnapshot.mesh.get()
+				&& componentSnapshot.mirror.get() != componentSnapshot.legacyObject.get()
+				&& componentSnapshot.mirror.get() != componentSnapshot.light.get())
+			{
+				bytes += sizeof(GLframework::Object) + componentSnapshot.mirror->getName().size();
+			}
+		}
+	}
+	return bytes;
 }
 
 // ====================================================================== queries

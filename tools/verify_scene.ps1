@@ -4,7 +4,7 @@
     Runs the scene-serialization verification modes and fails on any non-passing line.
 
 .DESCRIPTION
-verify_pbr.ps1 keeps owning the 34 rendering modes. This script covers all 28 save-system
+verify_pbr.ps1 keeps owning the 34 rendering modes. This script covers all 29 save-system
     modes that live in the executable but not in that table:
         --verify-scene-geometry-source   geometry recipe / bounds / archive roundtrip / negative cases
         --verify-scene-path-layer        project root, game:/ paths, atomic write, backups, assets hash
@@ -19,6 +19,7 @@ verify_pbr.ps1 keeps owning the 34 rendering modes. This script covers all 28 sa
         --verify-editor-selection        generation protocol + ordered selection identity model (S01-S04)
         --verify-editor-input            input arbitration (pending click / camera drag) + displayed-frame pick snapshot (S3a)
         --verify-editor-picking          ray/AABB nearest-hit picking, tie-break, Invalid!=Miss, stable instance mapping (S3b)
+        --verify-instanced-mesh          instanced mesh VBO lifetime/upload, capacity rejection, CPU views, revision/epoch, slot->stable mapping (F5-V/S11)
         --verify-editor-overlay          selection outline overlay: projection, near-plane clip, screen clip, ordering (S15)
         --verify-editor-pick-perf        CPU pick latency benchmark: 50 objects + 1200 instances, 1000 queries, p95 <= 2 ms gate (FIX-3)
         --verify-editor-gizmo            gizmo layout, handle hit test and drag/apply/undo/redo through the edit command stack (F5-G)
@@ -30,6 +31,7 @@ verify_pbr.ps1 keeps owning the 34 rendering modes. This script covers all 28 sa
         --verify-scene-generator-solar   [scene.generator.solar] + [scene.camera] rig roundtrip & rebuild (AC-3)
         --verify-scene-ids               [scene.ids] nextAvailable semantics, builder persistentId write-back & migration
         --verify-scene-world-matrix     SceneComponent world matrix -> mirror matrices (absolute, shear kept, no double parent transform)
+        --verify-scene-ownership        object/component ownership graph: weak parents, no cycles, release without leaks (F2-6)
         --verify-editor-transform-edit   relative transform commands: apply/undo/redo, gesture merge, hierarchy/shear, save writeback, read-only gate, stale generation (F4-1/F4-2/F4-7)
         --verify-editor-structure        structure commands: create/duplicate/rename/delete/reparent on World, mirror hierarchy, selection prune, undo/redo (F6-2/F6-3)
         --verify-editor-properties       Light/Camera full-field Inspector closure: schema, pending staging, field commands, save writeback, reopen, undo/redo after save, read-only gate, write-failure rollback (F4-4/F4-5/F4-6/F4-7)
@@ -106,6 +108,7 @@ $checks = @(
     @{ Mode = "--verify-editor-selection"; Expect = @("Editor selection stats:.*passed=yes") },
     @{ Mode = "--verify-editor-input"; Expect = @("Editor input router stats:.*passed=yes") },
     @{ Mode = "--verify-editor-picking"; Expect = @("Editor pick stats:.*passed=yes") },
+    @{ Mode = "--verify-instanced-mesh"; Expect = @("Instanced mesh stats:.*passed=yes") },
     @{ Mode = "--verify-editor-overlay"; Expect = @("Editor overlay stats:.*passed=yes") },
     @{ Mode = "--verify-editor-pick-perf"; Expect = @("Editor pick perf stats:.*passed=yes") },
     @{ Mode = "--verify-editor-gizmo"; Expect = @("Editor gizmo stats:.*passed=yes") },

@@ -146,6 +146,30 @@ namespace GL_EDITOR
 			return rejected;
 		}
 
+		// ISS-E40: structure commands carry deep snapshots. They are admitted only
+		// when the new command fits the current retention limits; over-limit pushes
+		// are refused *before* apply() so the world, mirrors, selection, revisions
+		// and dirty flag stay untouched and trim() never has to drop history.
+		if (command->requiresBudgetHeadroom())
+		{
+			const std::size_t commandBytes = command->byteSize();
+			const std::size_t usedBytes = recordBytes(mCommands);
+			const bool bytesExceeded = commandBytes > mByteBudgetLimit
+				|| usedBytes > mByteBudgetLimit - commandBytes;
+			if (bytesExceeded)
+			{
+				CommandApplyResult rejected{};
+				rejected.reason = "structure-budget-exceeded";
+				return rejected;
+			}
+			if (mCommands.size() + 1 > mCommandLimit)
+			{
+				CommandApplyResult rejected{};
+				rejected.reason = "structure-command-limit-exceeded";
+				return rejected;
+			}
+		}
+
 		const CommandApplyResult result = command->apply();
 		if (!result.ok)
 		{
@@ -196,6 +220,22 @@ namespace GL_EDITOR
 		}
 		StackEntry entry = std::move(mRedoCommands.back());
 		mRedoCommands.pop_back();
+		// ISS-E40: redo of a structure command goes through the same headroom gate
+		// as push(); a refused redo leaves the entry, the undo stack and the
+		// revision identity exactly as they were. (With unchanged limits a redo
+		// always fits: the undo stack is a prefix of the accepted state.)
+		if (entry.command && entry.command->requiresBudgetHeadroom())
+		{
+			const std::size_t commandBytes = entry.command->byteSize();
+			const std::size_t usedBytes = recordBytes(mCommands);
+			const bool bytesExceeded = commandBytes > mByteBudgetLimit
+				|| usedBytes > mByteBudgetLimit - commandBytes;
+			if (bytesExceeded || mCommands.size() + 1 > mCommandLimit)
+			{
+				mRedoCommands.push_back(std::move(entry));
+				return false;
+			}
+		}
 		const CommandApplyResult result = entry.command ? entry.command->apply() : CommandApplyResult{};
 		if (!result.ok)
 		{
@@ -246,8 +286,12 @@ namespace GL_EDITOR
 		// over either limit. Dropping history never makes the document clean:
 		// the state identity only moves forward, so a trimmed session stays
 		// dirty until it is saved again.
-		while (mCommands.size() > kMaxCommands
-			|| (mCommands.size() > 1 && byteBudget() > kMaxBytes))
+		// ISS-E40: the limits are configurable (setByteBudget / setCommandLimit;
+		// defaults stay kMaxCommands / kMaxBytes). This trim() policy now only
+		// applies to legacy commands; structure commands are gated before apply()
+		// in push()/redo() and never rely on trimming to fit.
+		while (mCommands.size() > mCommandLimit
+			|| (mCommands.size() > 1 && byteBudget() > mByteBudgetLimit))
 		{
 			mCommands.erase(mCommands.begin());
 			++mTrimmedCount;

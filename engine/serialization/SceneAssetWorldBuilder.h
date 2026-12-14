@@ -41,6 +41,10 @@ namespace GLengine
 			int componentsCreated{ 0 };
 			int roots{ 0 };
 			int parentLinks{ 0 };
+			// ISS-E39: non-root SceneComponents recreated from [scene.component.N]
+			// rows and attached below their owner's root or another component.
+			int nestedComponentsCreated{ 0 };
+			int nestedComponentLinks{ 0 };
 			int meshesCreated{ 0 };
 			int skippedMeshes{ 0 };
 			int lightsCreated{ 0 };

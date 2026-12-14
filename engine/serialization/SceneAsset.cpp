@@ -934,6 +934,26 @@ namespace GLengine
 				stream << '\n';
 			}
 
+			// ISS-E39: non-root SceneComponents travel after the owner rows they
+			// belong to. Ordered by section index so a save is deterministic.
+			std::vector<SceneAssetComponent> orderedComponents = components;
+			std::sort(orderedComponents.begin(), orderedComponents.end(), [](const SceneAssetComponent& left, const SceneAssetComponent& right)
+			{
+				return left.index < right.index;
+			});
+			for (const SceneAssetComponent& component : orderedComponents)
+			{
+				stream << "[scene.component." << component.index << "]\n";
+				stream << "owner=" << component.ownerKind << ':' << component.ownerId << '\n';
+				stream << "persistentId=" << stringText(component.persistentId) << '\n';
+				stream << "parent=" << stringText(component.parentPersistentId) << '\n';
+				stream << "name=" << stringText(component.name) << '\n';
+				stream << "position=" << vec3Text(component.position) << '\n';
+				stream << "rotation=" << vec3Text(component.rotation) << '\n';
+				stream << "scale=" << vec3Text(component.scale) << '\n';
+				stream << '\n';
+			}
+
 			for (const std::string& section : unknownSections)
 			{
 				stream << section;
@@ -947,7 +967,7 @@ namespace GLengine
 
 		bool SceneAsset::fromText(const std::string& text, SceneAsset& out, std::string* error)
 		{
-			enum class Target { None, Scene, Settings, SolarGenerator, CameraRig, Ids, Geometry, Material, AssetManifest, Light, Camera, Object, Unknown };
+			enum class Target { None, Scene, Settings, SolarGenerator, CameraRig, Ids, Geometry, Material, AssetManifest, Light, Camera, Object, Component, Unknown };
 
 			SceneAsset asset;
 			asset.schema.clear();
@@ -962,6 +982,7 @@ namespace GLengine
 			std::set<int> seenLightIds;
 			std::set<int> seenCameraIds;
 			std::set<int> seenObjectIds;
+			std::set<int> seenComponentIndices;
 			bool seenNextObject = false;
 			bool seenNextLight = false;
 			bool seenNextCamera = false;
@@ -971,6 +992,7 @@ namespace GLengine
 			SceneAssetAssetManifest* currentAssetManifest = nullptr;
 			SceneAssetLight* currentLight = nullptr;
 			SceneAssetCamera* currentCamera = nullptr;
+			SceneAssetComponent* currentComponent = nullptr;
 			int lineNumber = 0;
 
 			// ISS-S33: strip a single leading UTF-8 BOM (exactly EF BB BF) before
@@ -1015,6 +1037,8 @@ namespace GLengine
 						return false;
 					}
 					const std::string header = raw.substr(1, close - 1);
+					// ISS-E39: every section header closes the previous component row.
+					currentComponent = nullptr;
 					if (header == "scene")
 					{
 						sawSceneSection = true;
@@ -1230,6 +1254,31 @@ namespace GLengine
 						asset.objects.push_back(object);
 						currentObject = &asset.objects.back();
 						target = Target::Object;
+					}
+					else if (startsWith(header, "scene.component."))
+					{
+						int index = 0;
+						if (!parseInteger(header.substr(std::string("scene.component.").size()), &index) || index <= 0)
+						{
+							if (error != nullptr)
+							{
+								*error = "line " + std::to_string(lineNumber) + ": bad component index in section header";
+							}
+							return false;
+						}
+						if (!seenComponentIndices.insert(index).second)
+						{
+							if (error != nullptr)
+							{
+								*error = "line " + std::to_string(lineNumber) + ": duplicate component index " + std::to_string(index);
+							}
+							return false;
+						}
+						SceneAssetComponent component;
+						component.index = index;
+						asset.components.push_back(component);
+						currentComponent = &asset.components.back();
+						target = Target::Component;
 					}
 					else
 					{
@@ -1500,6 +1549,36 @@ namespace GLengine
 					}
 					continue;
 				}
+
+				if (target == Target::Component && currentComponent != nullptr)
+				{
+					if (key == "owner")
+					{
+						const std::size_t colon = value.find(':');
+						if (colon == std::string::npos)
+						{
+							if (error != nullptr) { *error = "line " + std::to_string(lineNumber) + ": invalid component owner '" + value + "'"; }
+							return false;
+						}
+						std::string ownerKind = value.substr(0, colon);
+						int ownerId = 0;
+						if ((ownerKind != "object" && ownerKind != "light" && ownerKind != "camera")
+							|| !parseInteger(value.substr(colon + 1), &ownerId) || ownerId <= 0)
+						{
+							if (error != nullptr) { *error = "line " + std::to_string(lineNumber) + ": invalid component owner '" + value + "'"; }
+							return false;
+						}
+						currentComponent->ownerKind = ownerKind;
+						currentComponent->ownerId = ownerId;
+					}
+					else if (key == "persistentId") { currentComponent->persistentId = valueText(value); }
+					else if (key == "parent") { currentComponent->parentPersistentId = valueText(value); }
+					else if (key == "name") { currentComponent->name = valueText(value); }
+					else if (key == "position") { if (!parseVec3(value, currentComponent->position)) { return false; } }
+					else if (key == "rotation") { if (!parseVec3(value, currentComponent->rotation)) { return false; } }
+					else if (key == "scale") { if (!parseVec3(value, currentComponent->scale)) { return false; } }
+					continue;
+				}
 			}
 
 			if (!sawSceneSection)
@@ -1557,6 +1636,43 @@ namespace GLengine
 					|| !checkNext("next.camera", "camera", asset.ids.nextCamera, asset.cameras))
 				{
 					return false;
+				}
+			}
+			// ISS-E39: a component row must point at an existing owner row of the
+			// matching kind, and its parent (when set) must be another component row
+			// of the same owner.
+			{
+				std::map<std::pair<std::string, int>, bool> ownerExists{};
+				for (const SceneAssetObject& object : asset.objects) { ownerExists[std::make_pair(std::string("object"), object.id)] = true; }
+				for (const SceneAssetLight& light : asset.lights) { ownerExists[std::make_pair(std::string("light"), light.id)] = true; }
+				for (const SceneAssetCamera& camera : asset.cameras) { ownerExists[std::make_pair(std::string("camera"), camera.id)] = true; }
+				std::map<std::pair<std::string, int>, std::map<std::string, bool>> knownComponents{};
+				for (const SceneAssetComponent& component : asset.components)
+				{
+					if (!ownerExists[std::make_pair(component.ownerKind, component.ownerId)])
+					{
+						if (error != nullptr) { *error = "component " + std::to_string(component.index) + " owner " + component.ownerKind + ":" + std::to_string(component.ownerId) + " does not exist"; }
+						return false;
+					}
+					if (component.persistentId.empty())
+					{
+						if (error != nullptr) { *error = "component " + std::to_string(component.index) + " has an empty persistentId"; }
+						return false;
+					}
+					knownComponents[std::make_pair(component.ownerKind, component.ownerId)][component.persistentId] = true;
+				}
+				for (const SceneAssetComponent& component : asset.components)
+				{
+					if (component.parentPersistentId.empty())
+					{
+						continue;
+					}
+					if (component.parentPersistentId == component.persistentId
+						|| !knownComponents[std::make_pair(component.ownerKind, component.ownerId)][component.parentPersistentId])
+					{
+						if (error != nullptr) { *error = "component " + std::to_string(component.index) + " has a missing parent component"; }
+						return false;
+					}
 				}
 			}
 			out = std::move(asset);
@@ -1625,6 +1741,7 @@ namespace GLengine
 				&& cameras == other.cameras
 				&& assets == other.assets
 				&& objects == other.objects
+				&& components == other.components
 				&& unknownSections == other.unknownSections;
 		}
 	}

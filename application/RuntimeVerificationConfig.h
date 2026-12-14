@@ -86,6 +86,10 @@ namespace GL_RUNTIME
 	// FIX-3 (edit/selection-design.md §6): headless CPU pick latency benchmark
 	// (p50/p95/p99 over 1000 recorded queries, gate p95 <= 2 ms in Debug|x64).
 	bool enableEditorPickPerf{ false };
+	// F5-V: instanced mesh contract (VBO lifetime/upload, capacity and range
+	// rejection, CPU read views, revision/epoch, visible-slot -> stable-index
+	// mapping, S11) for --verify-instanced-mesh.
+	bool enableInstancedMesh{ false };
 	// F5-G: translate/rotate/scale gizmo controller (headless synthetic drags
 	// plus camera-blocking, rollback and generation-invalidation rules) for
 	// --verify-editor-gizmo.

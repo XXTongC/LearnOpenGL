@@ -655,6 +655,83 @@ namespace GL_EDITOR
 		}
 
 		stats.camerasSkipped = static_cast<int>(asset.cameras.size());
+
+		// ISS-E39: persist non-root plain SceneComponents of actors the document
+		// already owns (object/light/camera rows). The World tree is the
+		// authority: every plain SceneComponent that hangs below the owner's root
+		// component becomes one [scene.component.N] row in actor component order,
+		// with its relative transform and its parent's persistentId (empty when
+		// it is attached directly to the owner root). Typed components
+		// (Mesh/Light/LegacyObject/Camera) keep their own persistence and are not
+		// captured here; actors without an owner row are not persisted.
+		{
+			for (const GLengine::Serialization::SceneAssetComponent& existing : asset.components)
+			{
+				const char* namespaceName = existing.ownerKind == "object" ? "object" : (existing.ownerKind == "light" ? "light" : "camera");
+				const std::string persistentId = GLengine::makePersistentId(
+					"component", GLengine::PersistentIdSource::PresetAssigned, "scene-asset", { namespaceName, std::to_string(existing.ownerId) });
+				if (componentsByPersistentId.find(persistentId) == componentsByPersistentId.end())
+				{
+					++stats.componentsMissing;
+				}
+			}
+
+			std::vector<GLengine::Serialization::SceneAssetComponent> rebuiltComponents{};
+			const auto appendComponents = [&](const std::string& ownerKind, int ownerId, const char* namespaceName)
+			{
+				const std::string idSegment = std::to_string(ownerId);
+				const std::string persistentId = GLengine::makePersistentId(
+					"component", GLengine::PersistentIdSource::PresetAssigned, "scene-asset", { namespaceName, idSegment });
+				const auto found = componentsByPersistentId.find(persistentId);
+				if (found == componentsByPersistentId.end() || found->second == nullptr)
+				{
+					return;
+				}
+				const GLengine::SceneComponent* root = found->second;
+				const GLengine::Actor* actor = root->getOwner();
+				if (actor == nullptr)
+				{
+					return;
+				}
+				for (const std::unique_ptr<GLengine::ActorComponent>& candidate : actor->getComponents())
+				{
+					auto* component = dynamic_cast<GLengine::SceneComponent*>(candidate.get());
+					if (component == nullptr || component == root || component->getPersistentId().empty())
+					{
+						continue;
+					}
+					if (dynamic_cast<GLengine::MeshComponent*>(component) != nullptr
+						|| dynamic_cast<GLengine::LightComponent*>(component) != nullptr
+						|| dynamic_cast<GLengine::LegacyObjectComponent*>(component) != nullptr
+						|| dynamic_cast<GLengine::CameraComponent*>(component) != nullptr)
+					{
+						continue;
+					}
+					GLengine::Serialization::SceneAssetComponent row{};
+					row.ownerKind = ownerKind;
+					row.ownerId = ownerId;
+					row.persistentId = component->getPersistentId();
+					const GLengine::SceneComponent* parent = component->getParent();
+					row.parentPersistentId = (parent != nullptr && parent != root) ? parent->getPersistentId() : std::string();
+					row.name = component->getName();
+					const GLengine::Transform& transform = component->getRelativeTransform();
+					row.position = transform.location;
+					row.rotation = transform.rotation;
+					row.scale = transform.scale;
+					rebuiltComponents.push_back(std::move(row));
+				}
+			};
+			for (const GLengine::Serialization::SceneAssetObject& object : asset.objects) { appendComponents("object", object.id, "object"); }
+			for (const GLengine::Serialization::SceneAssetLight& light : asset.lights) { appendComponents("light", light.id, "light"); }
+			for (const GLengine::Serialization::SceneAssetCamera& camera : asset.cameras) { appendComponents("camera", camera.id, "camera"); }
+			int nextIndex = 1;
+			for (GLengine::Serialization::SceneAssetComponent& row : rebuiltComponents)
+			{
+				row.index = nextIndex++;
+			}
+			stats.componentsSynced = static_cast<int>(rebuiltComponents.size());
+			asset.components = std::move(rebuiltComponents);
+		}
 		return stats;
 	}
 

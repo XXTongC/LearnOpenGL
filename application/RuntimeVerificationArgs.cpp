@@ -77,6 +77,7 @@ namespace
 		bool sceneEditorSelection{ false };
 		bool sceneEditorInput{ false };
 	bool sceneEditorPicking{ false };
+	bool sceneInstancedMesh{ false };
 	bool sceneEditorOverlay{ false };
 bool sceneEditorPickPerf{ false };
 bool sceneEditorGizmo{ false };
@@ -145,6 +146,7 @@ bool sceneWorldMatrix{ false };
 		{ .argument = "--verify-editor-selection", .capturePath = "out/editor_selection_verification.ppm", .sceneEditorSelection = true },
 		{ .argument = "--verify-editor-input", .capturePath = "out/editor_input_verification.ppm", .sceneEditorInput = true },
 		{ .argument = "--verify-editor-picking", .capturePath = "out/editor_picking_verification.ppm", .sceneEditorPicking = true },
+		{ .argument = "--verify-instanced-mesh", .capturePath = "out/instanced_mesh_verification.ppm", .sceneInstancedMesh = true },
 		{ .argument = "--verify-editor-overlay", .capturePath = "out/editor_overlay_verification.ppm", .sceneEditorOverlay = true },
 		{ .argument = "--verify-editor-pick-perf", .capturePath = "out/editor_pick_perf_verification.ppm", .sceneEditorPickPerf = true },
 { .argument = "--verify-editor-gizmo", .capturePath = "out/editor_gizmo_verification.ppm", .sceneEditorGizmo = true },
@@ -308,6 +310,7 @@ scene.enableEditorAutosave |= mode.sceneEditorAutosave;
 		scene.enableEditorSelection |= mode.sceneEditorSelection;
 		scene.enableEditorInput |= mode.sceneEditorInput;
 		scene.enableEditorPicking |= mode.sceneEditorPicking;
+		scene.enableInstancedMesh |= mode.sceneInstancedMesh;
 		scene.enableEditorOverlay |= mode.sceneEditorOverlay;
 scene.enableEditorPickPerf |= mode.sceneEditorPickPerf;
 scene.enableEditorGizmo |= mode.sceneEditorGizmo;

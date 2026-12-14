@@ -107,6 +107,40 @@ namespace GLengine
 			bool operator!=(const SceneAssetCamera& other) const { return !(*this == other); }
 		};
 
+		// ISS-E39: one non-root SceneComponent of an actor that already has an owner
+		// row ([scene.object.N] / [scene.light.N] / [scene.camera.N]). The owner row
+		// recreates the actor and its root component; this optional row then attaches
+		// the child below `parentPersistentId` (always another SceneComponent of the
+		// same actor; empty = the owner's root component) and restores its relative
+		// transform. The section only exists for documents that actually carry
+		// non-root components, so existing documents keep their exact bytes.
+		struct SceneAssetComponent
+		{
+			int index{ 0 }; // [scene.component.N] section index; unique within a document
+			std::string ownerKind; // object | light | camera
+			int ownerId{ 0 }; // id of the owning [scene.object.N]/[scene.light.N]/[scene.camera.N] row
+			std::string persistentId;
+			std::string parentPersistentId; // empty = owner root component
+			std::string name;
+			Vector3 position{ 0.0f };
+			Vector3 rotation{ 0.0f };
+			Vector3 scale{ 1.0f, 1.0f, 1.0f };
+
+			bool operator==(const SceneAssetComponent& other) const
+			{
+				return index == other.index
+					&& ownerKind == other.ownerKind
+					&& ownerId == other.ownerId
+					&& persistentId == other.persistentId
+					&& parentPersistentId == other.parentPersistentId
+					&& name == other.name
+					&& position.x == other.position.x && position.y == other.position.y && position.z == other.position.z
+					&& rotation.x == other.rotation.x && rotation.y == other.rotation.y && rotation.z == other.rotation.z
+					&& scale.x == other.scale.x && scale.y == other.scale.y && scale.z == other.scale.z;
+			}
+			bool operator!=(const SceneAssetComponent& other) const { return !(*this == other); }
+		};
+
 		// One [scene.asset.N] manifest row (P2-6): every external file the document
 		// references, written with the content hash that lets a load detect drift.
 		// The hash is FNV-1a 64-bit over the raw file bytes as 16 lowercase hex
@@ -243,6 +277,8 @@ namespace GLengine
 			// re-registered into the build AssetRegistry so refs resolve by handle.
 			std::vector<SceneAssetAssetManifest> assets;
 			std::vector<SceneAssetObject> objects;
+			// ISS-E39: optional non-root SceneComponent rows ([scene.component.N]).
+			std::vector<SceneAssetComponent> components;
 			std::vector<std::string> unknownSections;
 
 			std::string toText() const;

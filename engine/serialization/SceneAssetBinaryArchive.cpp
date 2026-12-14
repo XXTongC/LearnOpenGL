@@ -498,6 +498,25 @@ namespace GLengine
 			writer.writeF32(rig.nearClip);
 			writer.writeF32(rig.farClip);
 
+			// ISS-E39: optional non-root component block. Only written when the
+			// document actually carries components, so component-less archives keep
+			// their exact byte layout and older archives remain readable.
+			if (!asset.components.empty())
+			{
+				writer.writeU32(static_cast<uint32_t>(asset.components.size()));
+				for (const SceneAssetComponent& component : asset.components)
+				{
+					writer.writeString(component.ownerKind);
+					writer.writeI32(component.ownerId);
+					writer.writeString(component.persistentId);
+					writer.writeString(component.parentPersistentId);
+					writer.writeString(component.name);
+					writer.writeVec3(component.position);
+					writer.writeVec3(component.rotation);
+					writer.writeVec3(component.scale);
+				}
+			}
+
 			const uint64_t payloadChecksum = fnv1a64(payload.data(), payload.size());
 
 			out.clear();
@@ -782,6 +801,35 @@ namespace GLengine
 				|| !reader.readF32(rig.farClip))
 			{
 				return fail(error, "failed to decode generator/camera rig block in binary archive");
+			}
+
+			// ISS-E39: optional trailing component block (only present when the
+			// document carries non-root components).
+			if (reader.remaining() > 0u)
+			{
+				uint32_t componentCount = 0u;
+				if (!reader.readU32(componentCount) || componentCount > reader.remaining())
+				{
+					return fail(error, "invalid component count in binary archive");
+				}
+				asset.components.reserve(componentCount);
+				for (uint32_t i = 0; i < componentCount; ++i)
+				{
+					SceneAssetComponent component;
+					component.index = static_cast<int>(i + 1u);
+					if (!reader.readString(component.ownerKind)
+						|| !reader.readI32(component.ownerId)
+						|| !reader.readString(component.persistentId)
+						|| !reader.readString(component.parentPersistentId)
+						|| !reader.readString(component.name)
+						|| !reader.readVec3(component.position)
+						|| !reader.readVec3(component.rotation)
+						|| !reader.readVec3(component.scale))
+					{
+						return fail(error, "failed to decode component entry in binary archive");
+					}
+					asset.components.push_back(std::move(component));
+				}
 			}
 
 			if (reader.remaining() != 0u)

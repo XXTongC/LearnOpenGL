@@ -73,6 +73,13 @@ namespace GL_EDITOR
 		std::size_t totalComponentCount{ 0 };
 	};
 
+	// ISS-E40: deep-payload byte estimate of a snapshot (vector storage, actor /
+	// component records, owned strings, and the render/resource wrappers the
+	// snapshot keeps alive: mirrors, cloned meshes, lights). Shared geometry /
+	// material / GPU data is not owned by the snapshot and is not counted.
+	// Structure commands fold this estimate into byteSize().
+	std::size_t editorStructureSnapshotByteSize(const EditorStructureSnapshot& snapshot);
+
 	// ---------------------------------------------------------------- queries
 
 	// Root first, then every actor reachable through a SceneComponent child link

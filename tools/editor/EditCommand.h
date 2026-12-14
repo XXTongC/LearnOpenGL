@@ -49,6 +49,14 @@ namespace GL_EDITOR
 		{
 			return sizeof(*this);
 		}
+		// ISS-E40: structure commands carry a deep EditorStructureSnapshot. When
+		// true, EditCommandStack refuses the push before apply() if the new
+		// command would exceed the retention limits: nothing is mutated, nothing
+		// is trimmed. Legacy commands keep the post-push trim() policy.
+		virtual bool requiresBudgetHeadroom() const
+		{
+			return false;
+		}
 	};
 
 	// A single vec3 field (location/rotation/scale/camera position). The target
@@ -196,6 +204,26 @@ namespace GL_EDITOR
 			return mTrimmedCount;
 		}
 
+		// ISS-E40: configurable retention limits (defaults keep kMaxCommands /
+		// kMaxBytes). Structure commands are gated against these limits before
+		// apply(); legacy commands still use the post-push trim() policy.
+		void setByteBudget(std::size_t maxBytes)
+		{
+			mByteBudgetLimit = maxBytes;
+		}
+		std::size_t byteBudgetLimit() const
+		{
+			return mByteBudgetLimit;
+		}
+		void setCommandLimit(std::size_t maxCommands)
+		{
+			mCommandLimit = maxCommands;
+		}
+		std::size_t commandLimit() const
+		{
+			return mCommandLimit;
+		}
+
 	private:
 		// One stack slot keeps the command together with the identity on both
 		// sides, so undo/redo can restore the historical revision verbatim.
@@ -217,5 +245,7 @@ namespace GL_EDITOR
 		std::size_t mTransactionDepth{ 0 };
 		std::uint64_t mBlockedWhileTransacting{ 0 };
 		std::size_t mTrimmedCount{ 0 };
+		std::size_t mByteBudgetLimit{ kMaxBytes };
+		std::size_t mCommandLimit{ kMaxCommands };
 	};
 }

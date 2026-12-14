@@ -3123,6 +3123,355 @@ namespace
 			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
 		}
 	}
+	// F5-V (06 §1/§8.5, S11): instanced mesh contract. Exercises InstancedMesh
+	// over the scene's shared geometry/material: VBO creation/upload/deletion,
+	// stable vs visible CPU views, slot -> stable-index mapping, revision/epoch,
+	// overflow and out-of-range rejection with state preservation, zero-visible
+	// upload clearing, legacy uploadMatrices truncation and the kMaxInstances
+	// guard.
+	void reportInstancedMesh(GLframework::AppRuntimeContext& context)
+	{
+		bool sharedResources = false;
+		bool vboCreated = false;
+		bool vboUploadMatchesVisible = false;
+		bool stableRoundTrip = false;
+		bool epochBumpedOnSet = false;
+		bool epochStableOnVisible = false;
+		bool visibleReorderOk = false;
+		bool slotMappingOk = false;
+		bool revisionBumpsOnContentChange = false;
+		bool revisionStableOnSameContent = false;
+		bool markChangedBumpsRevision = false;
+		bool setOverflowRejected = false;
+		bool setOverflowStateUnchanged = false;
+		bool visibleOverflowRejected = false;
+		bool visibleBadIndexRejected = false;
+		bool rejectedVisibleLeavesState = false;
+		bool zeroVisibleAccepted = false;
+		bool zeroVisibleClearsUpload = false;
+		bool sortKeepsIdentity = false;
+		bool legacyTruncatesToCapacity = false;
+		bool legacyKeepsEpoch = false;
+		bool legacyUpdatePath = false;
+		bool kMaxInstancesRejected = false;
+		bool vboDeletedAfterDestroy = false;
+
+		std::shared_ptr<GLframework::Geometry> sharedGeometry;
+		std::shared_ptr<GLframework::Material> sharedMaterial;
+		std::function<void(const std::shared_ptr<GLframework::Object>&)> findMesh =
+			[&findMesh, &sharedGeometry, &sharedMaterial](const std::shared_ptr<GLframework::Object>& object)
+		{
+			if (!object || sharedGeometry)
+			{
+				return;
+			}
+			if (object->getType() == GLframework::ObjectType::Mesh)
+			{
+				auto mesh = std::static_pointer_cast<GLframework::Mesh>(object);
+				if (mesh->getGeometry() && mesh->getGeometry()->getShader())
+				{
+					sharedGeometry = mesh->getGeometry();
+					sharedMaterial = mesh->getMaterial();
+				}
+			}
+			for (const auto& child : object->getChildren())
+			{
+				findMesh(child);
+			}
+		};
+		if (context.renderResources.sceneOffScreen())
+		{
+			findMesh(context.renderResources.sceneOffScreen());
+		}
+
+		if (sharedGeometry && sharedMaterial)
+		{
+			sharedResources = true;
+			constexpr unsigned int kCapacity = 4;
+			unsigned int mainVbo = 0;
+			{
+				GLframework::InstancedMesh instanced(sharedGeometry, sharedMaterial, kCapacity);
+				mainVbo = instanced.getMatrixVbo();
+				vboCreated = mainVbo != 0 && glIsBuffer(mainVbo) == GL_TRUE;
+
+				const std::uint64_t baseEpoch = instanced.getInstanceSetEpoch();
+				const std::uint64_t baseRevision = instanced.getInstanceRevision();
+				const std::uint64_t baseVisibleRevision = instanced.getVisibleRevision();
+
+				const std::vector<glm::mat4> stable{
+					glm::translate(glm::mat4(1.0f), glm::vec3(-3.0f, 0.0f, 0.0f)),
+					glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, 0.0f)),
+					glm::translate(glm::mat4(1.0f), glm::vec3(3.0f, 0.0f, 0.0f)),
+					glm::translate(glm::mat4(1.0f), glm::vec3(6.0f, 0.0f, 0.0f)),
+				};
+
+				// Reads back the whole VBO allocation (capacity slots, row-major
+				// column pairs just as the instance attributes consume them).
+				const auto readMatrixVbo = [&instanced, kCapacity](std::vector<glm::mat4>& out) -> bool
+				{
+					const unsigned int vbo = instanced.getMatrixVbo();
+					if (vbo == 0)
+					{
+						return false;
+					}
+					GLint previousBuffer = 0;
+					glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &previousBuffer);
+					out.assign(kCapacity, glm::mat4(0.0f));
+					glBindBuffer(GL_ARRAY_BUFFER, vbo);
+					glGetBufferSubData(GL_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(sizeof(glm::mat4) * kCapacity), out.data());
+					glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(previousBuffer));
+					return true;
+				};
+
+				// ---- setInstanceSet: stable view, upload, epoch/revision ----
+				const bool setOk = instanced.setInstanceSet(stable);
+				const std::uint64_t afterSetEpoch = instanced.getInstanceSetEpoch();
+				const std::uint64_t afterSetRevision = instanced.getInstanceRevision();
+				epochBumpedOnSet = setOk && afterSetEpoch == baseEpoch + 1 && afterSetRevision > baseRevision;
+				stableRoundTrip = setOk
+					&& instanced.getStableInstanceCount() == kCapacity
+					&& instanced.getCpuInstanceMatrices() == stable
+					&& instanced.getVisibleInstanceIndices() == std::vector<std::uint32_t>({ 0u, 1u, 2u, 3u })
+					&& instanced.getVisibleMatrices() == stable
+					&& instanced.getInstanceCount() == kCapacity
+					&& instanced.getLastError().empty();
+				std::vector<glm::mat4> identityUpload;
+				const bool identityReadOk = readMatrixVbo(identityUpload);
+				const bool identityUploadOk = identityReadOk
+					&& identityUpload.size() == kCapacity
+					&& identityUpload[0] == stable[0] && identityUpload[1] == stable[1]
+					&& identityUpload[2] == stable[2] && identityUpload[3] == stable[3];
+
+				// ---- visible subset {3,0}: no epoch bump, upload compacted ----
+				const bool visibleOk = instanced.setVisibleInstances({ 3u, 0u });
+				const std::uint64_t afterVisibleEpoch = instanced.getInstanceSetEpoch();
+				const std::uint64_t afterVisibleRevision = instanced.getInstanceRevision();
+				epochStableOnVisible = visibleOk && afterVisibleEpoch == afterSetEpoch;
+				visibleReorderOk = visibleOk
+					&& instanced.getInstanceCount() == 2u
+					&& instanced.getVisibleInstanceIndices() == std::vector<std::uint32_t>({ 3u, 0u })
+					&& instanced.getVisibleMatrices().size() == 2u
+					&& instanced.getVisibleMatrices()[0] == stable[3]
+					&& instanced.getVisibleMatrices()[1] == stable[0]
+					&& instanced.getVisibleInstanceIndices().size() == 2u;
+				std::uint32_t mapped = 0xFFFFFFFFu;
+				const bool slot0Maps = instanced.getStableIndexForVisibleSlot(0u, &mapped) && mapped == 3u;
+				const bool slot1Maps = instanced.getStableIndexForVisibleSlot(1u, &mapped) && mapped == 0u;
+				const bool slot2Rejected = !instanced.getStableIndexForVisibleSlot(2u, &mapped);
+				const bool nullOutputRejected = !instanced.getStableIndexForVisibleSlot(0u, nullptr);
+				slotMappingOk = slot0Maps && slot1Maps && slot2Rejected && nullOutputRejected;
+				// The uniform path draws straight from the CPU visible list
+				// (getVisibleMatrices/getInstanceCount asserted above); the VBO
+				// is the attrib path and is refreshed by updateMatrices(), which
+				// also switches matricesUpdateState to 0 and compacts the
+				// visible subset into the upload buffer.
+				instanced.updateMatrices();
+				std::vector<glm::mat4> visibleUpload;
+				const bool visibleReadOk = readMatrixVbo(visibleUpload);
+				vboUploadMatchesVisible = identityUploadOk && visibleReadOk
+					&& instanced.getMatricesUpdateState() == 0
+					&& visibleUpload.size() == kCapacity
+					&& visibleUpload[0] == stable[3] && visibleUpload[1] == stable[0]
+					&& visibleUpload[2] == glm::mat4(0.0f) && visibleUpload[3] == glm::mat4(0.0f);
+
+				// ---- revision: content change bumps, identical re-set does not ----
+				revisionBumpsOnContentChange = visibleOk
+					&& afterVisibleRevision > afterSetRevision
+					&& instanced.getVisibleRevision() > baseVisibleRevision;
+				const std::uint64_t revisionBeforeSame = instanced.getInstanceRevision();
+				const std::uint64_t epochBeforeSame = instanced.getInstanceSetEpoch();
+				const bool sameContentOk = instanced.setVisibleInstances({ 3u, 0u });
+				revisionStableOnSameContent = sameContentOk
+					&& instanced.getInstanceRevision() == revisionBeforeSame
+					&& instanced.getInstanceSetEpoch() == epochBeforeSame;
+				const std::uint64_t revisionBeforeMark = instanced.getInstanceRevision();
+				instanced.markInstanceMatricesChanged();
+				markChangedBumpsRevision = instanced.getInstanceRevision() == revisionBeforeMark + 1;
+
+				// ---- setInstanceSet overflow: rejected, state preserved ----
+				const std::uint64_t revisionBeforeSetOverflow = instanced.getInstanceRevision();
+				const std::uint64_t epochBeforeSetOverflow = instanced.getInstanceSetEpoch();
+				const std::vector<glm::mat4> setOverflow(5, glm::mat4(1.0f));
+				const bool setOverflowCallRejected = !instanced.setInstanceSet(setOverflow);
+				setOverflowRejected = setOverflowCallRejected
+					&& instanced.getLastError().find("instance-overflow") != std::string::npos;
+				setOverflowStateUnchanged = setOverflowRejected
+					&& instanced.getStableInstanceCount() == kCapacity
+					&& instanced.getCpuInstanceMatrices() == stable
+					&& instanced.getInstanceSetEpoch() == epochBeforeSetOverflow
+					&& instanced.getInstanceRevision() == revisionBeforeSetOverflow
+					&& instanced.getVisibleInstanceIndices() == std::vector<std::uint32_t>({ 3u, 0u })
+					&& instanced.getVisibleMatrices().size() == 2u
+					&& instanced.getInstanceCount() == 2u;
+
+				// ---- setVisibleInstances: overflow / out-of-range rejected ----
+				const std::uint64_t revisionBeforeVisibleReject = instanced.getInstanceRevision();
+				const std::uint64_t epochBeforeVisibleReject = instanced.getInstanceSetEpoch();
+				const bool visibleOverflowCallRejected = !instanced.setVisibleInstances({ 0u, 1u, 2u, 3u, 0u });
+				const bool visibleOverflowError = instanced.getLastError().find("instance-overflow") != std::string::npos;
+				visibleOverflowRejected = visibleOverflowCallRejected && visibleOverflowError;
+				const bool visibleBadIndexCallRejected = !instanced.setVisibleInstances({ 0u, 99u });
+				const bool visibleBadIndexError = instanced.getLastError().find("instance-index-out-of-range") != std::string::npos;
+				visibleBadIndexRejected = visibleBadIndexCallRejected && visibleBadIndexError;
+				rejectedVisibleLeavesState = visibleOverflowCallRejected && visibleOverflowError
+					&& visibleBadIndexCallRejected && visibleBadIndexError
+					&& instanced.getInstanceRevision() == revisionBeforeVisibleReject
+					&& instanced.getInstanceSetEpoch() == epochBeforeVisibleReject
+					&& instanced.getVisibleInstanceIndices() == std::vector<std::uint32_t>({ 3u, 0u })
+					&& instanced.getVisibleMatrices().size() == 2u
+					&& instanced.getInstanceCount() == 2u;
+
+				// ---- zero visible list: accepted, upload cleared (no stale box) ----
+				const std::uint64_t revisionBeforeZero = instanced.getInstanceRevision();
+				const bool zeroOk = instanced.setVisibleInstances({});
+				zeroVisibleAccepted = zeroOk
+					&& instanced.getInstanceCount() == 0u
+					&& instanced.getVisibleInstanceIndices().empty()
+					&& instanced.getVisibleMatrices().empty()
+					&& instanced.getInstanceSetEpoch() == epochBeforeVisibleReject
+					&& instanced.getInstanceRevision() > revisionBeforeZero;
+				instanced.updateMatrices();
+				std::vector<glm::mat4> zeroUpload;
+				const bool zeroReadOk = readMatrixVbo(zeroUpload);
+				bool allZero = zeroReadOk && zeroUpload.size() == kCapacity;
+				for (const auto& matrix : zeroUpload)
+				{
+					if (matrix != glm::mat4(0.0f))
+					{
+						allZero = false;
+					}
+				}
+				zeroVisibleClearsUpload = allZero;
+
+				// ---- sortMatrix reorders the visible upload only ----
+				instanced.setVisibleInstances({ 3u, 0u });
+				const std::uint64_t sortEpochBefore = instanced.getInstanceSetEpoch();
+				// Eye on +X: camera-space depth grows with x, so far(-3) sorts
+				// before near(6) and visible {3,0} becomes {0,3}.
+				const glm::mat4 sortView = glm::lookAt(
+					glm::vec3(15.0f, 0.0f, 0.0f), glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+				instanced.sortMatrix(sortView);
+				std::uint32_t sortSlot0 = 0xFFFFFFFFu;
+				std::uint32_t sortSlot1 = 0xFFFFFFFFu;
+				sortKeepsIdentity = instanced.getVisibleInstanceIndices() == std::vector<std::uint32_t>({ 0u, 3u })
+					&& instanced.getVisibleMatrices().size() == 2u
+					&& instanced.getVisibleMatrices()[0] == stable[0]
+					&& instanced.getVisibleMatrices()[1] == stable[3]
+					&& instanced.getStableIndexForVisibleSlot(0u, &sortSlot0) && sortSlot0 == 0u
+					&& instanced.getStableIndexForVisibleSlot(1u, &sortSlot1) && sortSlot1 == 3u
+					&& instanced.getInstanceCount() == 2u
+					&& instanced.getInstanceSetEpoch() == sortEpochBefore;
+			}
+			vboDeletedAfterDestroy = mainVbo != 0 && glIsBuffer(mainVbo) == GL_FALSE;
+
+			// ---- legacy uploadMatrices: silent truncation to capacity, identity
+			// mapping, and epoch kept (legacy callers never rebuilt the set) ----
+			{
+				GLframework::InstancedMesh legacy(sharedGeometry, sharedMaterial, 2);
+				const std::uint64_t legacyBaseEpoch = legacy.getInstanceSetEpoch();
+				const std::vector<glm::mat4> legacyMatrices{
+					glm::translate(glm::mat4(1.0f), glm::vec3(-1.0f, 0.0f, 0.0f)),
+					glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, 0.0f)),
+					glm::translate(glm::mat4(1.0f), glm::vec3(1.0f, 0.0f, 0.0f)),
+				};
+				legacy.uploadMatrices(legacyMatrices);
+				const std::vector<glm::mat4> legacyStable{ legacyMatrices[0], legacyMatrices[1] };
+				legacyTruncatesToCapacity = legacy.getStableInstanceCount() == 2u
+					&& legacy.getCpuInstanceMatrices() == legacyStable
+					&& legacy.getVisibleMatrices() == legacyStable
+					&& legacy.getVisibleInstanceIndices() == std::vector<std::uint32_t>({ 0u, 1u })
+					&& legacy.getInstanceCount() == 2u;
+				legacyKeepsEpoch = legacy.getInstanceSetEpoch() == legacyBaseEpoch;
+				legacy.updateMatrices();
+				legacyUpdatePath = legacy.getVisibleMatrices() == legacyStable
+					&& legacy.getMatricesUpdateState() == 0
+					&& legacy.getInstanceCount() == 2u;
+			}
+
+			// ---- kMaxInstances guard: capacity large enough, count still capped ----
+			{
+				const unsigned int bigCapacity = GLframework::InstancedMesh::kMaxInstances + 1u;
+				unsigned int bigVbo = 0;
+				{
+					GLframework::InstancedMesh big(sharedGeometry, sharedMaterial, bigCapacity);
+					bigVbo = big.getMatrixVbo();
+					const std::uint64_t bigBaseEpoch = big.getInstanceSetEpoch();
+					const std::uint64_t bigBaseRevision = big.getInstanceRevision();
+					const std::vector<glm::mat4> tooMany(bigCapacity, glm::mat4(1.0f));
+					const bool rejected = !big.setInstanceSet(tooMany);
+					kMaxInstancesRejected = rejected
+						&& big.getLastError().find("instance-overflow") != std::string::npos
+						&& big.getInstanceSetEpoch() == bigBaseEpoch
+						&& big.getInstanceRevision() == bigBaseRevision
+						&& big.getStableInstanceCount() == bigCapacity;
+				}
+				vboDeletedAfterDestroy = vboDeletedAfterDestroy
+					&& bigVbo != 0 && glIsBuffer(bigVbo) == GL_FALSE;
+			}
+
+			// The constructor enabled the instance attributes on the shared
+			// geometry VAO; restore them (and the previous VAO binding).
+			if (auto shader = sharedGeometry->getShader())
+			{
+				GLint previousVao = 0;
+				glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previousVao);
+				glBindVertexArray(sharedGeometry->getVao());
+				for (const char* name : { "col0", "col1", "col2", "col3" })
+				{
+					const GLuint location = glGetAttribLocation(shader->getProgram(), name);
+					if (location != static_cast<GLuint>(-1))
+					{
+						glDisableVertexAttribArray(location);
+					}
+				}
+				glBindVertexArray(static_cast<GLuint>(previousVao));
+			}
+		}
+
+		const bool passed = sharedResources && vboCreated && vboUploadMatchesVisible
+			&& stableRoundTrip && epochBumpedOnSet && epochStableOnVisible
+			&& visibleReorderOk && slotMappingOk
+			&& revisionBumpsOnContentChange && revisionStableOnSameContent
+			&& markChangedBumpsRevision
+			&& setOverflowRejected && setOverflowStateUnchanged
+			&& visibleOverflowRejected && visibleBadIndexRejected
+			&& rejectedVisibleLeavesState && zeroVisibleAccepted
+			&& zeroVisibleClearsUpload && sortKeepsIdentity
+			&& legacyTruncatesToCapacity && legacyKeepsEpoch && legacyUpdatePath
+			&& kMaxInstancesRejected && vboDeletedAfterDestroy;
+
+		std::cout << "Instanced mesh stats: sharedResources=" << (sharedResources ? "yes" : "no")
+			<< ", vboCreated=" << (vboCreated ? "yes" : "no")
+			<< ", vboUploadMatchesVisible=" << (vboUploadMatchesVisible ? "yes" : "no")
+			<< ", stableRoundTrip=" << (stableRoundTrip ? "yes" : "no")
+			<< ", epochBumpedOnSet=" << (epochBumpedOnSet ? "yes" : "no")
+			<< ", epochStableOnVisible=" << (epochStableOnVisible ? "yes" : "no")
+			<< ", visibleReorderOk=" << (visibleReorderOk ? "yes" : "no")
+			<< ", slotMappingOk=" << (slotMappingOk ? "yes" : "no")
+			<< ", revisionBumpsOnContentChange=" << (revisionBumpsOnContentChange ? "yes" : "no")
+			<< ", revisionStableOnSameContent=" << (revisionStableOnSameContent ? "yes" : "no")
+			<< ", markChangedBumpsRevision=" << (markChangedBumpsRevision ? "yes" : "no")
+			<< ", setOverflowRejected=" << (setOverflowRejected ? "yes" : "no")
+			<< ", setOverflowStateUnchanged=" << (setOverflowStateUnchanged ? "yes" : "no")
+			<< ", visibleOverflowRejected=" << (visibleOverflowRejected ? "yes" : "no")
+			<< ", visibleBadIndexRejected=" << (visibleBadIndexRejected ? "yes" : "no")
+			<< ", rejectedVisibleLeavesState=" << (rejectedVisibleLeavesState ? "yes" : "no")
+			<< ", zeroVisibleAccepted=" << (zeroVisibleAccepted ? "yes" : "no")
+			<< ", zeroVisibleClearsUpload=" << (zeroVisibleClearsUpload ? "yes" : "no")
+			<< ", sortKeepsIdentity=" << (sortKeepsIdentity ? "yes" : "no")
+			<< ", legacyTruncatesToCapacity=" << (legacyTruncatesToCapacity ? "yes" : "no")
+			<< ", legacyKeepsEpoch=" << (legacyKeepsEpoch ? "yes" : "no")
+			<< ", legacyUpdatePath=" << (legacyUpdatePath ? "yes" : "no")
+			<< ", kMaxInstancesRejected=" << (kMaxInstancesRejected ? "yes" : "no")
+			<< ", vboDeletedAfterDestroy=" << (vboDeletedAfterDestroy ? "yes" : "no")
+			<< ", passed=" << (passed ? "yes" : "no")
+			<< std::endl;
+		reportLine("Instanced mesh stats");
+		if (!passed)
+		{
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+		}
+	}
 	void reportEditorOverlay()
 	{
 		const GL_EDITOR::EditorOverlaySelfCheck check = GL_EDITOR::runEditorSelectionOverlaySelfCheck();
@@ -8058,11 +8407,148 @@ namespace
 			emptyWorldCreateOk = createdOk && undoOk && redoOk;
 		}
 
+		// 13) ISS-E40: structure commands count their deep EditorStructureSnapshot
+		//     payload in byteSize() and are refused *before* apply() when the push
+		//     would exceed the configured retention limits. A refused push must not
+		//     apply, not push, not trim, and leave revisions / dirty / selection /
+		//     world / mirrors untouched; the accepted history keeps working.
+		bool budgetCountedOk = false;
+		bool budgetRejectedOk = false;
+		bool budgetNoStateChangeOk = false;
+		bool budgetCommandLimitOk = false;
+		bool budgetUndoStillWorksOk = false;
+		{
+			const std::size_t originalBudget = stack.byteBudgetLimit();
+			const std::size_t originalCommandLimit = stack.commandLimit();
+			std::string error;
+
+			// 13a) byteSize reflects the deep payload: the Root subtree snapshot
+			//      (Root + Child + the reparented Probe; names, persistentIds,
+			//      retained mesh + legacy mirrors) is larger than its flat vector
+			//      headers and larger than the 1-actor / 1-component Peer snapshot;
+			//      Delete / Duplicate commands fold it in.
+			EditorStructureSnapshot rootSnapshot{};
+			std::string snapshotError;
+			const bool rootSnapshotOk = captureEditorActorSubtreeSnapshot(world, *rootActor, &rootSnapshot, &snapshotError);
+			EditorStructureSnapshot peerSnapshot{};
+			const bool peerSnapshotOk = captureEditorActorSubtreeSnapshot(world, *peerActor, &peerSnapshot, &snapshotError);
+			const std::size_t rootDeepBytes = editorStructureSnapshotByteSize(rootSnapshot);
+			const std::size_t peerDeepBytes = editorStructureSnapshotByteSize(peerSnapshot);
+			std::size_t flatBytes = sizeof(EditorStructureSnapshot) + rootSnapshot.actors.capacity() * sizeof(EditorStructureActorSnapshot);
+			for (const EditorStructureActorSnapshot& actorSnapshot : rootSnapshot.actors)
+			{
+				flatBytes += actorSnapshot.components.capacity() * sizeof(EditorStructureComponentSnapshot);
+			}
+			const std::unique_ptr<EditCommand> deleteProbe = makeDeleteEditorActorCommand(world, generation, *rootActor, scene.get(), &error);
+			const std::size_t deleteBytes = deleteProbe ? deleteProbe->byteSize() : 0;
+			const std::unique_ptr<EditCommand> duplicateProbe = makeDuplicateEditorActorCommand(world, generation, *rootActor, scene.get(), &error);
+			const std::size_t duplicateBytes = duplicateProbe ? duplicateProbe->byteSize() : 0;
+			const std::unique_ptr<EditCommand> renameProbe = makeRenameEditorActorCommand(world, generation, *rootActor, "Root Actor Budget", &error);
+			const std::size_t renameBytes = renameProbe ? renameProbe->byteSize() : 0;
+			budgetCountedOk = rootSnapshotOk && peerSnapshotOk
+				&& rootSnapshot.actors.size() >= 2 && rootSnapshot.actors.size() > peerSnapshot.actors.size()
+				&& rootSnapshot.totalComponentCount >= 4 && rootSnapshot.totalComponentCount > peerSnapshot.totalComponentCount
+				&& rootDeepBytes > flatBytes
+				&& rootDeepBytes > peerDeepBytes
+				&& deleteBytes >= rootDeepBytes + sizeof(void*)
+				&& duplicateBytes >= rootDeepBytes + sizeof(void*)
+				&& renameBytes > 0 && renameBytes < deleteBytes;
+
+			// 13b) Small budget: every structure command is refused before apply.
+			GL_EDITOR::SelectionContext budgetSelection{};
+			budgetSelection.kind = GL_EDITOR::SelectionKind::Actor;
+			budgetSelection.selectedActor = rootActor;
+			budgetSelection.selectedComponent = hullComponent;
+			budgetSelection.label = "Root Actor";
+			(void)budgetSelection.objectSelection.selectObject(childMirror, GL_EDITOR::SelectionSource::Viewport);
+			const std::size_t actorsBeforeBudget = countLevelActors(world);
+			const std::size_t sceneBeforeBudget = scene->getChildren().size();
+			const std::size_t depthBeforeBudget = stack.getDepth();
+			const std::size_t redoBeforeBudget = stack.getRedoDepth();
+			const std::uint64_t revisionBeforeBudget = stack.getStateRevision();
+			const std::uint64_t serialBeforeBudget = stack.getOperationSerial();
+			const bool dirtyBeforeBudget = stack.isDirty();
+			const std::size_t trimmedBeforeBudget = stack.trimmedCount();
+			const std::size_t bytesBeforeBudget = stack.byteBudget();
+			const std::string rootNameBeforeBudget = rootActor != nullptr ? rootActor->getName() : std::string{};
+			const GLengine::SceneComponent* probeParentBeforeBudget = probeRoot != nullptr ? probeRoot->getParent() : nullptr;
+			const std::shared_ptr<GLframework::Object> hullParentBeforeBudget = hullMesh->getParent();
+			stack.setByteBudget(64);
+			const bool budgetSet = stack.byteBudgetLimit() == 64;
+			const auto pushRejected = [&stack](std::unique_ptr<EditCommand> command, const char* expectedReason, std::string* observedReason) -> bool
+			{
+				if (!command)
+				{
+					return false;
+				}
+				const CommandApplyResult refused = stack.push(std::move(command));
+				if (observedReason != nullptr)
+				{
+					*observedReason = refused.reason;
+				}
+				return !refused.ok && refused.reason == expectedReason;
+			};
+			std::string reasonCreate;
+			std::string reasonDuplicate;
+			std::string reasonRename;
+			std::string reasonDelete;
+			std::string reasonReparent;
+			bool rejectedAll = budgetSet;
+			rejectedAll = pushRejected(makeCreateEditorActorCommand(world, generation, "Budget Probe", &error), "structure-budget-exceeded", &reasonCreate) && rejectedAll;
+			rejectedAll = pushRejected(makeDuplicateEditorActorCommand(world, generation, *rootActor, scene.get(), &error), "structure-budget-exceeded", &reasonDuplicate) && rejectedAll;
+			rejectedAll = pushRejected(makeRenameEditorActorCommand(world, generation, *rootActor, "Budget Renamed", &error), "structure-budget-exceeded", &reasonRename) && rejectedAll;
+			rejectedAll = pushRejected(makeDeleteEditorActorCommand(world, generation, *rootActor, scene.get(), &error), "structure-budget-exceeded", &reasonDelete) && rejectedAll;
+			rejectedAll = pushRejected(makeReparentEditorActorCommand(world, generation, *probeActor, peerRoot, scene.get(), &error), "structure-budget-exceeded", &reasonReparent) && rejectedAll;
+
+			// Command count limit: restore the byte budget, cap the count at the
+			// current depth, and check the structured count refusal.
+			stack.setByteBudget(originalBudget);
+			stack.setCommandLimit(depthBeforeBudget);
+			std::string reasonCount;
+			const bool countRefused = pushRejected(makeCreateEditorActorCommand(world, generation, "Budget Count Probe", &error), "structure-command-limit-exceeded", &reasonCount)
+				&& stack.commandLimit() == depthBeforeBudget && stack.byteBudgetLimit() == originalBudget
+				&& countLevelActors(world) == actorsBeforeBudget && stack.getDepth() == depthBeforeBudget;
+			budgetCommandLimitOk = countRefused;
+			stack.setCommandLimit(originalCommandLimit);
+			stack.setByteBudget(originalBudget);
+
+			const bool limitsRestored = stack.byteBudgetLimit() == originalBudget && stack.commandLimit() == originalCommandLimit;
+			const bool stackSame = stack.getDepth() == depthBeforeBudget && stack.getRedoDepth() == redoBeforeBudget
+				&& stack.getStateRevision() == revisionBeforeBudget && stack.getOperationSerial() == serialBeforeBudget
+				&& stack.isDirty() == dirtyBeforeBudget && stack.trimmedCount() == trimmedBeforeBudget
+				&& stack.byteBudget() == bytesBeforeBudget;
+			const bool worldSame = countLevelActors(world) == actorsBeforeBudget && scene->getChildren().size() == sceneBeforeBudget
+				&& rootActor != nullptr && rootActor->getName() == rootNameBeforeBudget
+				&& findActorByName(world, "Budget Probe") == nullptr && findActorByName(world, "Budget Count Probe") == nullptr
+				&& findActorByName(world, "Root Actor Budget") == nullptr && findActorByName(world, "Budget Renamed") == nullptr
+				&& probeRoot != nullptr && probeRoot->getParent() == probeParentBeforeBudget
+				&& hullMesh->getParent().get() == hullParentBeforeBudget.get()
+				&& allPersistentIdsUnique(world);
+			const bool selectionSame = budgetSelection.kind == GL_EDITOR::SelectionKind::Actor
+				&& budgetSelection.selectedActor == rootActor && budgetSelection.selectedComponent == hullComponent
+				&& budgetSelection.label == "Root Actor"
+				&& budgetSelection.objectSelection.primaryObject().get() == childMirror.get()
+				&& budgetSelection.objectSelection.selectionCount() == 1;
+			budgetRejectedOk = rejectedAll && budgetCommandLimitOk;
+			budgetNoStateChangeOk = stackSame && worldSame && selectionSame && limitsRestored;
+
+			// 13c) After the refused pushes the accepted history still undoes and
+			//      redoes (limits restored): the top entry is the reparent command.
+			const bool undoOk = stack.undo() && probeRoot != nullptr && probeRoot->getParent() == nullptr
+				&& stack.getDepth() == depthBeforeBudget - 1 && stack.isDirty();
+			const bool redoOk = stack.redo() && probeRoot != nullptr && probeRoot->getParent() == probeParentBeforeBudget
+				&& stack.getDepth() == depthBeforeBudget && stack.getStateRevision() == revisionBeforeBudget
+				&& !stack.isDirty() && stack.getOperationSerial() == serialBeforeBudget + 2;
+			budgetUndoStillWorksOk = undoOk && redoOk && stack.trimmedCount() == trimmedBeforeBudget;
+		}
+
 		const bool passed = createOk && renameOk && duplicateOk && deleteRestoreOk && reparentOk
 			&& undoAfterDeleteOk && selectionPrunedOk && mirrorClonedOk
 			&& cycleRejectedOk && missingParentRejectedOk && invalidNameRejectedOk
 			&& noSelectionRejectedOk && readOnlyRejectedOk && duplicateIdRejectedOk
-			&& staleGenerationRejectedOk && failedKeepsStackOk && emptyWorldCreateOk;
+			&& staleGenerationRejectedOk && failedKeepsStackOk && emptyWorldCreateOk
+			&& budgetCountedOk && budgetRejectedOk && budgetNoStateChangeOk
+			&& budgetCommandLimitOk && budgetUndoStillWorksOk;
 		reportLine(std::string("Editor structure stats: create=") + yesNo(createOk)
 			+ ", rename=" + yesNo(renameOk)
 			+ ", duplicate=" + yesNo(duplicateOk)
@@ -8080,6 +8566,11 @@ namespace
 			+ ", staleGenerationRejected=" + yesNo(staleGenerationRejectedOk)
 			+ ", failedKeepsStack=" + yesNo(failedKeepsStackOk)
 			+ ", emptyWorldCreate=" + yesNo(emptyWorldCreateOk)
+			+ ", budgetCounted=" + yesNo(budgetCountedOk)
+			+ ", budgetRejected=" + yesNo(budgetRejectedOk)
+			+ ", budgetNoStateChange=" + yesNo(budgetNoStateChangeOk)
+			+ ", budgetCommandLimit=" + yesNo(budgetCommandLimitOk)
+			+ ", budgetUndoStillWorks=" + yesNo(budgetUndoStillWorksOk)
 			+ ", passed=" + yesNo(passed));
 		if (!passed)
 		{
@@ -8695,12 +9186,335 @@ namespace
         && runtimeCamera.mNear == 0.25f && runtimeCamera.mFar == 400.0f;
     }
 
+    // ---- ISS-E39: non-root SceneComponents under document-owned actors ----
+    bool componentSectionRoundTripOk = false;
+    bool nonRootComponentSavedOk = false;
+    bool nonRootComponentReopenedOk = false;
+    bool nonRootComponentChainOk = false;
+    bool nonRootComponentWorldMatrixOk = false;
+    bool nonRootComponentUndoAfterReopenOk = false;
+    bool nonRootComponentInvalidRejectedOk = false;
+    bool nonRootComponentBinaryOk = false;
+    {
+      const auto e39NearVec3 = [eps](const GLengine::Vector3& lhs, const glm::vec3& rhs)
+      {
+        return std::fabs(lhs.x - rhs.x) <= eps && std::fabs(lhs.y - rhs.y) <= eps && std::fabs(lhs.z - rhs.z) <= eps;
+      };
+      const auto e39TransformNear = [&e39NearVec3](const GLengine::Transform& transform, const glm::vec3& location,
+        const glm::vec3& rotation, const glm::vec3& scale)
+      {
+        return e39NearVec3(transform.location, location) && e39NearVec3(transform.rotation, rotation)
+          && e39NearVec3(transform.scale, scale);
+      };
+      const auto e39LocalMatrix = [](const GLengine::Transform& transform)
+      {
+        glm::mat4 matrix = glm::translate(glm::mat4(1.0f),
+          glm::vec3(transform.location.x, transform.location.y, transform.location.z));
+        matrix = glm::scale(matrix, glm::vec3(transform.scale.x, transform.scale.y, transform.scale.z));
+        matrix = glm::rotate(matrix, glm::radians(transform.rotation.x), glm::vec3(1.0f, 0.0f, 0.0f));
+        matrix = glm::rotate(matrix, glm::radians(transform.rotation.y), glm::vec3(0.0f, 1.0f, 0.0f));
+        matrix = glm::rotate(matrix, glm::radians(transform.rotation.z), glm::vec3(0.0f, 0.0f, 1.0f));
+        return matrix;
+      };
+      const auto e39MatricesNear = [eps](const glm::mat4& lhs, const glm::mat4& rhs)
+      {
+        for (int column = 0; column < 4; ++column)
+        {
+          for (int row = 0; row < 4; ++row)
+          {
+            if (std::fabs(lhs[column][row] - rhs[column][row]) > eps)
+            {
+              return false;
+            }
+          }
+        }
+        return true;
+      };
+      const auto e39FindComponent = [](GLengine::World& world, const std::string& persistentId) -> SceneComponent*
+      {
+        GLengine::Level* level = world.getPersistentLevel();
+        if (level == nullptr)
+        {
+          return nullptr;
+        }
+        for (const std::unique_ptr<Actor>& actor : level->getActors())
+        {
+          if (!actor)
+          {
+            continue;
+          }
+          for (const std::unique_ptr<GLengine::ActorComponent>& candidate : actor->getComponents())
+          {
+            auto* sceneComponent = dynamic_cast<SceneComponent*>(candidate.get());
+            if (sceneComponent != nullptr && sceneComponent->getPersistentId() == persistentId)
+            {
+              return sceneComponent;
+            }
+          }
+        }
+        return nullptr;
+      };
+
+      GL_EDITOR::EditTransactionLog e39Transactions{};
+      GL_EDITOR::EditorDocument e39Document(&e39Transactions);
+      std::string e39Error;
+      const bool e39DocumentReady = e39Document.newDocument("Editor Properties Components Probe", &e39Error);
+      GLengine::Serialization::SceneAsset& e39Asset = e39Document.sceneAsset();
+
+      GLengine::Serialization::SceneAssetObject e39Owner{};
+      e39Owner.id = 31;
+      e39Owner.className = "Object";
+      e39Owner.name = "Props Root Actor";
+      e39Owner.position = GLengine::Vector3{ 4.0f, 0.0f, -2.0f };
+      e39Owner.rotation = GLengine::Vector3{ 0.0f, 30.0f, 0.0f };
+      e39Owner.scale = GLengine::Vector3{ 2.0f, 2.0f, 2.0f };
+      e39Asset.objects.push_back(e39Owner);
+
+      SceneAssetLight e39Light{};
+      e39Light.id = 11;
+      e39Light.className = "PointLight";
+      e39Light.name = "Props Key Light";
+      e39Light.position = GLengine::Vector3{ 1.0f, 2.0f, 3.0f };
+      e39Asset.lights.push_back(e39Light);
+
+      GLengine::World e39World("Editor Properties Components World");
+      GLengine::Serialization::SceneAssetBuildStats e39BuildStats{};
+      std::string e39BuildError;
+      const bool e39Built = SceneAssetWorldBuilder::build(e39Asset, e39World, &e39BuildStats, &e39BuildError);
+
+      const std::string e39RootId = GLengine::makePersistentId("component", GLengine::PersistentIdSource::PresetAssigned,
+        "scene-asset", { "object", "31" });
+      const std::string e39LightRootId = GLengine::makePersistentId("component", GLengine::PersistentIdSource::PresetAssigned,
+        "scene-asset", { "light", "11" });
+      const std::string e39ChildAId = GLengine::makePersistentId("component", GLengine::PersistentIdSource::EditorCreatedGenerated,
+        "editor-properties", { "child", "a" });
+      const std::string e39ChildBId = GLengine::makePersistentId("component", GLengine::PersistentIdSource::EditorCreatedGenerated,
+        "editor-properties", { "child", "b" });
+      const std::string e39LightChildId = GLengine::makePersistentId("component", GLengine::PersistentIdSource::EditorCreatedGenerated,
+        "editor-properties", { "light-child", "c" });
+
+      SceneComponent* e39Root = e39Built ? e39FindComponent(e39World, e39RootId) : nullptr;
+      SceneComponent* e39LightRoot = e39Built ? e39FindComponent(e39World, e39LightRootId) : nullptr;
+      SceneComponent* e39A = nullptr;
+      SceneComponent* e39B = nullptr;
+      SceneComponent* e39LightChild = nullptr;
+      bool e39Created = false;
+      if (e39Built && e39Root != nullptr && e39LightRoot != nullptr && e39Root->getOwner() != nullptr
+        && e39LightRoot->getOwner() != nullptr)
+      {
+        // Two levels below the object root (root -> A -> B) and one child below the light root.
+        e39A = &e39Root->getOwner()->createComponent<SceneComponent>("Props Child A");
+        e39A->setPersistentId(e39ChildAId);
+        e39A->setRelativeTransform(GLengine::Transform{ GLengine::Vector3{ 0.5f, 1.0f, -2.0f },
+          GLengine::Vector3{ 10.0f, 20.0f, 30.0f }, GLengine::Vector3{ 1.0f, 2.0f, 0.5f } });
+        e39B = &e39Root->getOwner()->createComponent<SceneComponent>("Props Child B");
+        e39B->setPersistentId(e39ChildBId);
+        e39B->setRelativeTransform(GLengine::Transform{ GLengine::Vector3{ 0.25f, -0.5f, 1.5f },
+          GLengine::Vector3{ 0.0f, 60.0f, 0.0f }, GLengine::Vector3{ 2.0f, 1.0f, 1.0f } });
+        e39LightChild = &e39LightRoot->getOwner()->createComponent<SceneComponent>("Props Light Child");
+        e39LightChild->setPersistentId(e39LightChildId);
+        e39LightChild->setRelativeTransform(GLengine::Transform{ GLengine::Vector3{ 0.0f, 1.0f, 0.0f },
+          GLengine::Vector3{ 0.0f }, GLengine::Vector3{ 1.0f, 1.0f, 1.0f } });
+        e39Created = e39A->attachTo(e39Root) && e39B->attachTo(e39A) && e39LightChild->attachTo(e39LightRoot);
+      }
+
+      // Move B through the same relative-transform command the Inspector uses.
+      GL_EDITOR::EditCommandStack e39Stack{};
+      const GLengine::Transform e39BeforeB = e39B != nullptr ? e39B->getRelativeTransform() : GLengine::Transform{};
+      GLengine::Transform e39AfterB = e39BeforeB;
+      e39AfterB.location = GLengine::Vector3{ 0.25f, 0.75f, 1.5f };
+      bool e39Edited = false;
+      if (e39B != nullptr)
+      {
+        const GL_EDITOR::CommandApplyResult e39Applied = e39Stack.push(GL_EDITOR::makeSetRelativeTransformCommand(
+          *e39B, GL_EDITOR::sharedDocumentGeneration(), GL_EDITOR::RelativeTransformField::Location, e39BeforeB, e39AfterB));
+        e39Edited = e39Applied.ok && e39Stack.getDepth() == 1u && e39Stack.getStateRevision() == 2u;
+        e39Document.markDirty();
+      }
+
+      const std::string e39ProbePath = "out/editor_properties_components_probe.scene";
+      const GL_EDITOR::WorldTransformWriteBackStats e39Stats = e39Created
+        ? GL_EDITOR::captureWorldTransformsIntoDocument(e39World, e39Asset)
+        : GL_EDITOR::WorldTransformWriteBackStats{};
+      const bool e39Saved = e39Document.save(e39ProbePath, &e39Error);
+      const std::string e39Text = e39Asset.toText();
+      const bool e39RowsOk = e39Asset.components.size() == 3u
+        && e39Asset.components[0].index == 1 && e39Asset.components[0].ownerKind == "object"
+        && e39Asset.components[0].ownerId == 31
+        && e39Asset.components[0].persistentId == e39ChildAId && e39Asset.components[0].parentPersistentId.empty()
+        && e39Asset.components[0].name == "Props Child A"
+        && e39NearVec3(e39Asset.components[0].position, glm::vec3(0.5f, 1.0f, -2.0f))
+        && e39NearVec3(e39Asset.components[0].rotation, glm::vec3(10.0f, 20.0f, 30.0f))
+        && e39NearVec3(e39Asset.components[0].scale, glm::vec3(1.0f, 2.0f, 0.5f))
+        && e39Asset.components[1].index == 2 && e39Asset.components[1].ownerKind == "object"
+        && e39Asset.components[1].ownerId == 31
+        && e39Asset.components[1].persistentId == e39ChildBId && e39Asset.components[1].parentPersistentId == e39ChildAId
+        && e39Asset.components[1].name == "Props Child B"
+        && e39NearVec3(e39Asset.components[1].position, glm::vec3(0.25f, 0.75f, 1.5f))
+        && e39NearVec3(e39Asset.components[1].rotation, glm::vec3(0.0f, 60.0f, 0.0f))
+        && e39NearVec3(e39Asset.components[1].scale, glm::vec3(2.0f, 1.0f, 1.0f))
+        && e39Asset.components[2].index == 3 && e39Asset.components[2].ownerKind == "light"
+        && e39Asset.components[2].ownerId == 11
+        && e39Asset.components[2].persistentId == e39LightChildId && e39Asset.components[2].parentPersistentId.empty()
+        && e39Asset.components[2].name == "Props Light Child"
+        && e39NearVec3(e39Asset.components[2].position, glm::vec3(0.0f, 1.0f, 0.0f));
+      const bool e39TextOk = e39Text.find("[scene.component.1]") != std::string::npos
+        && e39Text.find("[scene.component.2]") != std::string::npos
+        && e39Text.find("[scene.component.3]") != std::string::npos
+        && e39Text.find("owner=object:31") != std::string::npos
+        && e39Text.find("owner=light:11") != std::string::npos;
+      nonRootComponentSavedOk = e39DocumentReady && e39Built && e39Created && e39Edited && e39Saved && e39RowsOk
+        && e39TextOk && e39Stats.objectsSynced == 1 && e39Stats.lightsSynced == 1
+        && e39Stats.componentsSynced == 3 && e39Stats.componentsMissing == 0;
+
+      // Reopen the saved document and rebuild the World from the loaded document.
+      GL_EDITOR::EditTransactionLog e39ReopenTransactions{};
+      GL_EDITOR::EditorDocument e39Reopened(&e39ReopenTransactions);
+      std::string e39OpenError;
+      const bool e39Opened = e39Reopened.open(e39ProbePath, &e39OpenError);
+      const GLengine::Serialization::SceneAsset& e39Loaded = e39Reopened.sceneAsset();
+      const bool e39LoadedOk = e39Opened && e39Loaded.components == e39Asset.components;
+
+      GLengine::World e39ReopenedWorld("Editor Properties Components World Reopened");
+      GLengine::Serialization::SceneAssetBuildStats e39ReopenedStats{};
+      std::string e39ReopenedError;
+      const bool e39Rebuilt = e39LoadedOk
+        && SceneAssetWorldBuilder::build(e39Loaded, e39ReopenedWorld, &e39ReopenedStats, &e39ReopenedError);
+      SceneComponent* e39RebuiltRoot = e39Rebuilt ? e39FindComponent(e39ReopenedWorld, e39RootId) : nullptr;
+      SceneComponent* e39RebuiltLightRoot = e39Rebuilt ? e39FindComponent(e39ReopenedWorld, e39LightRootId) : nullptr;
+      SceneComponent* e39RebuiltA = e39Rebuilt ? e39FindComponent(e39ReopenedWorld, e39ChildAId) : nullptr;
+      SceneComponent* e39RebuiltB = e39Rebuilt ? e39FindComponent(e39ReopenedWorld, e39ChildBId) : nullptr;
+      SceneComponent* e39RebuiltLightChild = e39Rebuilt ? e39FindComponent(e39ReopenedWorld, e39LightChildId) : nullptr;
+
+      nonRootComponentReopenedOk = e39LoadedOk && e39Rebuilt && e39ReopenedStats.nestedComponentsCreated == 3
+        && e39ReopenedStats.nestedComponentLinks == 3
+        && e39RebuiltRoot != nullptr && e39RebuiltA != nullptr && e39RebuiltB != nullptr
+        && e39RebuiltLightRoot != nullptr && e39RebuiltLightChild != nullptr
+        && e39RebuiltA->getOwner() == e39RebuiltRoot->getOwner()
+        && e39RebuiltB->getOwner() == e39RebuiltRoot->getOwner()
+        && e39RebuiltLightChild->getOwner() == e39RebuiltLightRoot->getOwner()
+        && e39RebuiltA->getName() == "Props Child A" && e39RebuiltB->getName() == "Props Child B"
+        && e39RebuiltLightChild->getName() == "Props Light Child"
+        && e39TransformNear(e39RebuiltA->getRelativeTransform(), glm::vec3(0.5f, 1.0f, -2.0f),
+          glm::vec3(10.0f, 20.0f, 30.0f), glm::vec3(1.0f, 2.0f, 0.5f))
+        && e39TransformNear(e39RebuiltB->getRelativeTransform(), glm::vec3(0.25f, 0.75f, 1.5f),
+          glm::vec3(0.0f, 60.0f, 0.0f), glm::vec3(2.0f, 1.0f, 1.0f))
+        && e39TransformNear(e39RebuiltLightChild->getRelativeTransform(), glm::vec3(0.0f, 1.0f, 0.0f),
+          glm::vec3(0.0f), glm::vec3(1.0f, 1.0f, 1.0f));
+
+      nonRootComponentChainOk = e39Rebuilt && e39RebuiltRoot != nullptr && e39RebuiltA != nullptr
+        && e39RebuiltB != nullptr && e39RebuiltLightRoot != nullptr && e39RebuiltLightChild != nullptr
+        && e39RebuiltA->getParent() == e39RebuiltRoot
+        && e39RebuiltB->getParent() == e39RebuiltA
+        && e39RebuiltLightChild->getParent() == e39RebuiltLightRoot
+        && e39RebuiltB->getParent()->getParent() == e39RebuiltRoot;
+
+      if (e39Rebuilt && e39RebuiltRoot != nullptr && e39RebuiltA != nullptr && e39RebuiltB != nullptr)
+      {
+        const glm::mat4 e39ExpectedA = e39LocalMatrix(e39RebuiltRoot->getRelativeTransform())
+          * e39LocalMatrix(e39RebuiltA->getRelativeTransform());
+        const glm::mat4 e39ExpectedB = e39ExpectedA * e39LocalMatrix(e39RebuiltB->getRelativeTransform());
+        nonRootComponentWorldMatrixOk = e39MatricesNear(e39RebuiltA->getWorldMatrix(), e39ExpectedA)
+          && e39MatricesNear(e39RebuiltB->getWorldMatrix(), e39ExpectedB)
+          && e39MatricesNear(e39RebuiltB->getWorldMatrix(),
+            e39RebuiltA->getWorldMatrix() * e39LocalMatrix(e39RebuiltB->getRelativeTransform()));
+      }
+
+      // Undo / redo after reopen: the command resolver finds the rebuilt child by persistentId.
+      {
+        bool e39UndoRedoOk = false;
+        if (e39Rebuilt && e39RebuiltB != nullptr)
+        {
+          GL_EDITOR::EditCommandStack e39ReopenedStack{};
+          const GL_EDITOR::DocumentGeneration e39Generation = GL_EDITOR::sharedDocumentGeneration();
+          const GLengine::Transform e39Before = e39RebuiltB->getRelativeTransform();
+          GLengine::Transform e39After = e39Before;
+          e39After.location = GLengine::Vector3{ 0.5f, 0.75f, 1.5f };
+          const GL_EDITOR::CommandApplyResult e39Pushed = e39ReopenedStack.push(
+            GL_EDITOR::makeSetRelativeTransformCommand(*e39RebuiltB, e39Generation,
+              GL_EDITOR::RelativeTransformField::Location, e39Before, e39After));
+          const bool e39PushOk = e39Pushed.ok && e39ReopenedStack.getDepth() == 1u
+            && e39NearVec3(e39RebuiltB->getRelativeTransform().location, glm::vec3(0.5f, 0.75f, 1.5f))
+            && e39ReopenedStack.isDirty();
+          const bool e39Undone = e39ReopenedStack.undo();
+          const bool e39UndoOk = e39Undone && e39ReopenedStack.getDepth() == 0u
+            && e39NearVec3(e39RebuiltB->getRelativeTransform().location, glm::vec3(0.25f, 0.75f, 1.5f))
+            && !e39ReopenedStack.isDirty();
+          const bool e39Redone = e39ReopenedStack.redo();
+          const bool e39RedoOk = e39Redone && e39ReopenedStack.getDepth() == 1u
+            && e39NearVec3(e39RebuiltB->getRelativeTransform().location, glm::vec3(0.5f, 0.75f, 1.5f));
+          e39UndoRedoOk = e39PushOk && e39UndoOk && e39RedoOk;
+        }
+        nonRootComponentUndoAfterReopenOk = e39UndoRedoOk;
+      }
+
+      // Invalid rows are rejected: missing parent (builder), parent cycle (builder), unknown owner (parser).
+      {
+        bool e39BadParentRejected = false;
+        bool e39BadOwnerRejected = false;
+        bool e39CycleRejected = false;
+        if (e39LoadedOk && e39Loaded.components.size() == 3u)
+        {
+          GLengine::Serialization::SceneAsset e39BadParent = e39Loaded;
+          e39BadParent.components[1].parentPersistentId = "component:missing:parent";
+          GLengine::World e39BadWorld("Editor Properties Bad Component World");
+          std::string e39BadError;
+          e39BadParentRejected = !SceneAssetWorldBuilder::build(e39BadParent, e39BadWorld, nullptr, &e39BadError)
+            && e39BadError.find("missing parent component") != std::string::npos;
+
+          GLengine::Serialization::SceneAsset e39Cycle = e39Loaded;
+          e39Cycle.components[0].parentPersistentId = e39ChildBId;
+          GLengine::World e39CycleWorld("Editor Properties Cycle Component World");
+          std::string e39CycleError;
+          e39CycleRejected = !SceneAssetWorldBuilder::build(e39Cycle, e39CycleWorld, nullptr, &e39CycleError)
+            && e39CycleError.find("cycle") != std::string::npos;
+
+          std::string e39BadText = e39Text;
+          const std::string e39OwnerToken = "owner=object:31";
+          const std::size_t e39OwnerAt = e39BadText.find(e39OwnerToken);
+          if (e39OwnerAt != std::string::npos)
+          {
+            e39BadText.replace(e39OwnerAt, e39OwnerToken.size(), "owner=object:999");
+          }
+          GLengine::Serialization::SceneAsset e39Parsed;
+          std::string e39ParseError;
+          e39BadOwnerRejected = !GLengine::Serialization::SceneAsset::fromText(e39BadText, e39Parsed, &e39ParseError)
+            && e39ParseError.find("does not exist") != std::string::npos;
+        }
+        nonRootComponentInvalidRejectedOk = e39BadParentRejected && e39BadOwnerRejected && e39CycleRejected;
+      }
+
+      // Binary archive stores and restores the optional component block.
+      {
+        bool e39BinaryOk = false;
+        if (e39DocumentReady)
+        {
+          std::vector<uint8_t> e39Bytes{};
+          std::string e39BinaryError;
+          GLengine::Serialization::SceneAsset e39BinaryAsset;
+          const bool e39BinaryLoaded = GLengine::Serialization::SceneAssetBinaryArchive::toBytes(
+              e39Asset, e39Bytes, &e39BinaryError)
+            && GLengine::Serialization::SceneAssetBinaryArchive::fromBytes(
+              e39Bytes, e39BinaryAsset, &e39BinaryError);
+          e39BinaryOk = e39BinaryLoaded && e39BinaryAsset == e39Asset
+            && e39BinaryAsset.components.size() == 3u
+            && e39BinaryAsset.components[1].parentPersistentId == e39ChildAId;
+        }
+        nonRootComponentBinaryOk = e39BinaryOk;
+      }
+      componentSectionRoundTripOk = nonRootComponentSavedOk && nonRootComponentReopenedOk;
+    }
+
     const bool passed = propertyFieldsExposedOk && fieldMatrixOk && readOnlyGateOk
       && lightStagedOk && lightAppliedOk && cameraStagedOk && cameraAppliedOk && directionalLightOk
       && writeBackOk && savedCleanOk && reopenedFieldsOk
       && undoAfterSaveOk && redoAfterSaveOk && undoFailureRollbackOk
       && stalePendingDiscardedOk && staleCommandRejectedOk && invalidValueRejectedOk
-      && writeFailureRollbackOk && runtimeCameraSyncedOk;
+      && writeFailureRollbackOk && runtimeCameraSyncedOk
+      && componentSectionRoundTripOk && nonRootComponentSavedOk && nonRootComponentReopenedOk
+      && nonRootComponentChainOk && nonRootComponentWorldMatrixOk
+      && nonRootComponentUndoAfterReopenOk && nonRootComponentInvalidRejectedOk
+      && nonRootComponentBinaryOk;
     reportLine(std::string("Editor properties stats: propertyFieldsExposed=") + yesNo(propertyFieldsExposedOk)
       + ", fieldMatrix=" + yesNo(fieldMatrixOk)
       + ", readOnlyGate=" + yesNo(readOnlyGateOk)
@@ -8720,6 +9534,14 @@ namespace
       + ", invalidValueRejected=" + yesNo(invalidValueRejectedOk)
       + ", writeFailureRollback=" + yesNo(writeFailureRollbackOk)
       + ", runtimeCameraSynced=" + yesNo(runtimeCameraSyncedOk)
+      + ", componentSectionRoundTrip=" + yesNo(componentSectionRoundTripOk)
+      + ", nonRootComponentSaved=" + yesNo(nonRootComponentSavedOk)
+      + ", nonRootComponentReopened=" + yesNo(nonRootComponentReopenedOk)
+      + ", nonRootComponentChain=" + yesNo(nonRootComponentChainOk)
+      + ", nonRootComponentWorldMatrix=" + yesNo(nonRootComponentWorldMatrixOk)
+      + ", nonRootComponentUndoAfterReopen=" + yesNo(nonRootComponentUndoAfterReopenOk)
+      + ", nonRootComponentInvalidRejected=" + yesNo(nonRootComponentInvalidRejectedOk)
+      + ", nonRootComponentBinary=" + yesNo(nonRootComponentBinaryOk)
       + ", passed=" + yesNo(passed));
     if (!passed)
     {
@@ -8780,6 +9602,10 @@ namespace GL_RUNTIME
 		if (config.scene.enableEditorPicking)
 		{
 			reportEditorPicking(context);
+		}
+		if (config.scene.enableInstancedMesh)
+		{
+			reportInstancedMesh(context);
 		}
 		if (config.scene.enableEditorInput)
 		{

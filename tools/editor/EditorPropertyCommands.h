@@ -247,6 +247,11 @@ namespace GL_EDITOR
 		int camerasSkipped{ 0 };
 		int objectsMissing{ 0 };
 		int lightsMissing{ 0 };
+		// ISS-E39: non-root plain SceneComponents written into [scene.component.N]
+		// rows of owners the document already has, and existing rows whose owner
+		// actor vanished from the world.
+		int componentsSynced{ 0 };
+		int componentsMissing{ 0 };
 	};
 
 	WorldTransformWriteBackStats captureWorldTransformsIntoDocument(

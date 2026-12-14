@@ -1003,6 +1003,130 @@ namespace GLengine
 				}
 			}
 
+			// ISS-E39: validate the optional non-root component rows before
+			// spawning anything, then recreate them in document order and attach
+			// them below their owner's root (or another component of the same owner).
+			std::map<std::string, SceneComponent*> ownerRoots;
+			for (const std::pair<const int, SceneComponent*>& entry : objectComponents)
+			{
+				ownerRoots["object#" + std::to_string(entry.first)] = entry.second;
+			}
+			for (const std::pair<const int, SceneComponent*>& entry : lightComponents)
+			{
+				ownerRoots["light#" + std::to_string(entry.first)] = entry.second;
+			}
+			for (const std::pair<const int, SceneComponent*>& entry : cameraComponents)
+			{
+				ownerRoots["camera#" + std::to_string(entry.first)] = entry.second;
+			}
+			const auto ownerKeyOf = [](const SceneAssetComponent& source)
+			{
+				return source.ownerKind + "#" + std::to_string(source.ownerId);
+			};
+			const auto componentKeyOf = [&ownerKeyOf](const SceneAssetComponent& source)
+			{
+				return ownerKeyOf(source) + "|" + source.persistentId;
+			};
+			std::set<std::string> seenComponentKeys;
+			for (const SceneAssetComponent& source : asset.components)
+			{
+				const auto owner = ownerRoots.find(ownerKeyOf(source));
+				if (owner == ownerRoots.end() || owner->second == nullptr)
+				{
+					return fail(error, "component " + std::to_string(source.index) + " owner " + source.ownerKind + ":" + std::to_string(source.ownerId) + " does not exist");
+				}
+				if (source.persistentId.empty())
+				{
+					return fail(error, "component " + std::to_string(source.index) + " has an empty persistentId");
+				}
+				if (!seenComponentKeys.insert(componentKeyOf(source)).second)
+				{
+					return fail(error, "component " + std::to_string(source.index) + " duplicates persistentId " + source.persistentId);
+				}
+				if (source.persistentId == owner->second->getPersistentId())
+				{
+					return fail(error, "component " + std::to_string(source.index) + " duplicates its owner root persistentId");
+				}
+			}
+			for (const SceneAssetComponent& source : asset.components)
+			{
+				if (source.parentPersistentId.empty())
+				{
+					continue;
+				}
+				if (source.parentPersistentId == source.persistentId
+					|| seenComponentKeys.count(ownerKeyOf(source) + "|" + source.parentPersistentId) == 0)
+				{
+					return fail(error, "component " + std::to_string(source.index) + " references missing parent component " + source.parentPersistentId);
+				}
+				// Walk the declared parent chain; a cycle would hang attachTo.
+				std::string cursor = source.parentPersistentId;
+				std::size_t steps = 0;
+				while (!cursor.empty() && steps <= asset.components.size())
+				{
+					if (cursor == source.persistentId)
+					{
+						return fail(error, "component " + std::to_string(source.index) + " is part of a component parent cycle");
+					}
+					std::string next;
+					for (const SceneAssetComponent& candidate : asset.components)
+					{
+						if (ownerKeyOf(candidate) == ownerKeyOf(source) && candidate.persistentId == cursor)
+						{
+							next = candidate.parentPersistentId;
+							break;
+						}
+					}
+					cursor = next;
+					++steps;
+				}
+			}
+			std::map<std::string, SceneComponent*> createdComponents;
+			for (const SceneAssetComponent& source : asset.components)
+			{
+				const auto owner = ownerRoots.find(ownerKeyOf(source));
+				if (owner == ownerRoots.end() || owner->second == nullptr)
+				{
+					continue;
+				}
+				Actor* actor = owner->second->getOwner();
+				if (actor == nullptr)
+				{
+					return fail(error, "component " + std::to_string(source.index) + " owner has no actor");
+				}
+				const std::string name = source.name.empty() ? std::string("SceneComponent") : source.name;
+				SceneComponent& created = actor->createComponent<SceneComponent>(name);
+				created.setPersistentId(source.persistentId);
+				created.setRelativeTransform(makeTransform(source.position, source.rotation, source.scale));
+				createdComponents[componentKeyOf(source)] = &created;
+				++local.nestedComponentsCreated;
+				++local.componentsCreated;
+			}
+			for (const SceneAssetComponent& source : asset.components)
+			{
+				const auto created = createdComponents.find(componentKeyOf(source));
+				const auto owner = ownerRoots.find(ownerKeyOf(source));
+				if (created == createdComponents.end() || owner == ownerRoots.end() || owner->second == nullptr)
+				{
+					continue;
+				}
+				SceneComponent* parent = owner->second;
+				if (!source.parentPersistentId.empty())
+				{
+					const auto foundParent = createdComponents.find(ownerKeyOf(source) + "|" + source.parentPersistentId);
+					if (foundParent == createdComponents.end() || foundParent->second == nullptr)
+					{
+						return fail(error, "component " + std::to_string(source.index) + " could not resolve its parent component");
+					}
+					parent = foundParent->second;
+				}
+				if (parent == nullptr || !created->second->attachTo(parent))
+				{
+					return fail(error, "component " + std::to_string(source.index) + " could not attach to its parent");
+				}
+				++local.nestedComponentLinks;
+			}
+
 			// Pass 3: attach. Every node whose parent is 0 (or absent) roots the
 			// level, which is what the reported root count means.
 			for (const SceneAssetObject& source : asset.objects)
