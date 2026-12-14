@@ -1,4 +1,5 @@
 #include "RuntimeEditorLifecycleState.h"
+#include "../tools/editor/EditorInputRouter.h"
 
 #include <string>
 #include <utility>
@@ -73,6 +74,7 @@ namespace GL_RUNTIME
 		GL_EDITOR::EditTransactionLog editTransactions{};
 		GL_EDITOR::EditCommandStack editCommands{};
 		GL_EDITOR::EditorDocument editorDocument{ &editTransactions };
+		GL_EDITOR::EditorInputRouter editorInputRouter{};
 		GL_EDITOR::EditorRecentFiles editorRecentFiles{};
 		GL_EDITOR::EditorAutosave editorAutosave{};
 		std::string editStatus{};
@@ -134,6 +136,16 @@ namespace GL_RUNTIME
 	const GL_EDITOR::EditCommandStack& RuntimeEditorLifecycleState::editCommands() const
 	{
 		return mImpl->editCommands;
+	}
+
+	GL_EDITOR::EditorInputRouter& RuntimeEditorLifecycleState::editorInputRouter()
+	{
+		return mImpl->editorInputRouter;
+	}
+
+	const GL_EDITOR::EditorInputRouter& RuntimeEditorLifecycleState::editorInputRouter() const
+	{
+		return mImpl->editorInputRouter;
 	}
 
 	void RuntimeEditorLifecycleState::markCommandEditDirty()

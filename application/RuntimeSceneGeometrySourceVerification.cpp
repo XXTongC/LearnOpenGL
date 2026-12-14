@@ -46,6 +46,7 @@
 #include "../tools/editor/EditorSelectionState.h"
 #include "../tools/editor/SelectionIdentity.h"
 #include "../tools/editor/ObjectSelectionModel.h"
+#include "../tools/editor/EditorInputRouter.h"
 #include "../tools/Logger/LogManager.h"
 #include "../tools/sceneSetup/WorldSceneBuilder.h"
 #include "AppRuntimeContext.h"
@@ -2485,6 +2486,194 @@ namespace
 			+ ", contextMintedAtGeneration=" + yesNo(contextMintedAtGeneration)
 			+ ", contextSameGeneration=" + yesNo(contextSameGeneration)
 			+ ", contextStaleRejected=" + yesNo(contextStaleRejected)
+			+ ", passed=" + yesNo(passed);
+		reportLine(report);
+		if (!passed)
+		{
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+		}
+	}
+
+	// F5-3 (S3a of edit/selection-design.md): input arbitration and the
+	// displayed-frame pick snapshot. Exercises the pending-click threshold, UI
+	// capture, wheel/cancel swallowing and generation invalidation without a
+	// window or a real GPU pick.
+	void reportEditorInputRouter()
+	{
+		using GL_EDITOR::EditorInputCaptureState;
+		using GL_EDITOR::EditorInputRouter;
+		using GL_EDITOR::EditorInputRouterState;
+		using GL_EDITOR::EditorCursorRouting;
+		using GL_EDITOR::EditorMouseRouting;
+		using GL_EDITOR::EditorPointerAction;
+		using GL_EDITOR::EditorPointerButton;
+		using GL_EDITOR::EditorRect;
+		using GL_EDITOR::PickFrame;
+
+		auto makeFrame = [](std::uint64_t frameId, std::uint64_t generation, float dpi)
+		{
+			PickFrame frame;
+			frame.valid = true;
+			frame.frameId = frameId;
+			frame.documentGeneration = generation;
+			frame.contentWidth = 1280;
+			frame.contentHeight = 720;
+			frame.dpiScale = dpi;
+			frame.contentRect = EditorRect{ 260.0, 40.0, 1000.0, 700.0 };
+			for (std::size_t index = 0; index < frame.viewMatrix.size(); ++index)
+			{
+				frame.viewMatrix[index] = static_cast<float>(index) + 0.5f;
+				frame.projectionMatrix[index] = static_cast<float>(index) * 2.0f + 0.25f;
+			}
+			frame.contentKey = "content";
+			return frame;
+		};
+
+		// 1) Press + tiny move + release is a click on the displayed frame.
+		EditorInputRouter clickRouter;
+		clickRouter.setCaptureState(EditorInputCaptureState{ false, true, true });
+		const PickFrame clickFrame = makeFrame(17, 3, 1.0f);
+		clickRouter.capturePickFrame(clickFrame);
+		const EditorMouseRouting clickDown = clickRouter.onPointerDown(EditorPointerButton::Left, 500.0, 400.0, 0);
+		clickRouter.onPointerMove(502.0, 401.0);
+		const EditorMouseRouting clickUp = clickRouter.onPointerUp(EditorPointerButton::Left, 502.0, 401.0, 0);
+		bool clickCompleted = false;
+		std::uint64_t clickSerial = 0;
+		for (const auto& event : clickUp.events)
+		{
+			if (event.action == EditorPointerAction::ClickCompleted)
+			{
+				clickCompleted = event.frameId == clickFrame.frameId;
+				clickSerial = event.serial;
+			}
+		}
+		const bool clickBelowThreshold = clickCompleted
+			&& clickRouter.clickCount() == 1
+			&& clickRouter.dragStartCount() == 0
+			&& !clickDown.forwardToCamera
+			&& !clickUp.forwardToCamera;
+		const bool pickFrameKeepsMatrices = clickRouter.pickFrame().valid
+			&& clickRouter.pickFrame().viewMatrix[3] == clickFrame.viewMatrix[3]
+			&& clickRouter.pickFrame().projectionMatrix[7] == clickFrame.projectionMatrix[7]
+			&& clickRouter.pickFrame().contentRect.width == 1000.0
+			&& clickRouter.pickFrame().dpiScale == 1.0f;
+
+		// 2) Crossing the 4 logical pixel threshold becomes a camera drag, and
+		//    the release is not a click.
+		EditorInputRouter dragRouter;
+		dragRouter.setCaptureState(EditorInputCaptureState{ false, true, true });
+		dragRouter.capturePickFrame(makeFrame(18, 3, 1.0f));
+		dragRouter.onPointerDown(EditorPointerButton::Left, 500.0, 400.0, 0);
+		const EditorCursorRouting dragMove = dragRouter.onPointerMove(505.0, 400.5);
+		const EditorMouseRouting dragUp = dragRouter.onPointerUp(EditorPointerButton::Left, 505.0, 400.5, 0);
+		const bool pendingBecomesCameraDrag = dragMove.forwardToCamera
+			&& dragRouter.dragStartCount() == 1
+			&& dragRouter.clickCount() == 0
+			&& dragRouter.state() == EditorInputRouterState::Idle
+			&& dragUp.forwardToCamera;
+
+		// 3) High-DPI: 4 logical pixels scale to physical pixels.
+		EditorInputRouter dpiRouter;
+		dpiRouter.setCaptureState(EditorInputCaptureState{ false, true, true });
+		dpiRouter.capturePickFrame(makeFrame(19, 3, 2.0f));
+		dpiRouter.onPointerDown(EditorPointerButton::Left, 500.0, 400.0, 0);
+		const EditorCursorRouting dpiMove = dpiRouter.onPointerMove(506.0, 400.0);
+		const bool thresholdScalesWithDpi = !dpiMove.forwardToCamera
+			&& dpiRouter.dragStartCount() == 0
+			&& dpiRouter.state() == EditorInputRouterState::PendingClick;
+
+		// 4) UI capture blocks the press and swallows the matching release.
+		EditorInputRouter captureRouter;
+		captureRouter.setCaptureState(EditorInputCaptureState{ true, true, true });
+		captureRouter.capturePickFrame(makeFrame(20, 3, 1.0f));
+		const EditorMouseRouting capturedDown = captureRouter.onPointerDown(EditorPointerButton::Left, 500.0, 400.0, 0);
+		const EditorMouseRouting capturedUp = captureRouter.onPointerUp(EditorPointerButton::Left, 500.0, 400.0, 0);
+		const bool uiCaptureBlocksClick = capturedDown.swallowed
+			&& capturedUp.swallowed
+			&& captureRouter.clickCount() == 0
+			&& captureRouter.state() == EditorInputRouterState::Idle;
+
+		// 5) Wheel cancels the pending click and swallows the release.
+		EditorInputRouter wheelRouter;
+		wheelRouter.setCaptureState(EditorInputCaptureState{ false, true, true });
+		wheelRouter.capturePickFrame(makeFrame(21, 3, 1.0f));
+		wheelRouter.onPointerDown(EditorPointerButton::Left, 500.0, 400.0, 0);
+		wheelRouter.onWheel();
+		const EditorMouseRouting wheelUp = wheelRouter.onPointerUp(EditorPointerButton::Left, 500.0, 400.0, 0);
+		const bool wheelCancelsPending = wheelRouter.cancelCount() == 1
+			&& wheelRouter.clickCount() == 0
+			&& wheelUp.swallowed;
+
+		// 6) UI opening mid-press cancels and swallows the release.
+		EditorInputRouter cancelRouter;
+		cancelRouter.setCaptureState(EditorInputCaptureState{ false, true, true });
+		cancelRouter.capturePickFrame(makeFrame(22, 3, 1.0f));
+		cancelRouter.onPointerDown(EditorPointerButton::Left, 500.0, 400.0, 0);
+		cancelRouter.setCaptureState(EditorInputCaptureState{ true, true, true });
+		const EditorMouseRouting cancelUp = cancelRouter.onPointerUp(EditorPointerButton::Left, 500.0, 400.0, 0);
+		const bool cancelSwallowsRelease = cancelRouter.clickCount() == 0
+			&& cancelRouter.cancelCount() == 1
+			&& cancelUp.swallowed;
+
+		// 7) A document swap invalidates the pick frame captured earlier.
+		EditorInputRouter generationRouter;
+		generationRouter.setCaptureState(EditorInputCaptureState{ false, true, true });
+		generationRouter.capturePickFrame(makeFrame(23, 7, 1.0f));
+		generationRouter.setDocumentGeneration(7);
+		const bool sameGenerationKeepsFrame = generationRouter.pickFrame().valid;
+		generationRouter.setDocumentGeneration(8);
+		const bool generationChangeInvalidatesFrame = sameGenerationKeepsFrame
+			&& !generationRouter.pickFrame().valid;
+
+		// 8) Event serials strictly increase across routed events.
+		bool serialStrictlyIncreasing = clickSerial > 0;
+		std::uint64_t previousSerial = 0;
+		auto checkSerials = [&](const std::vector<GL_EDITOR::EditorPointerEvent>& events)
+		{
+			for (const auto& event : events)
+			{
+				if (event.serial <= previousSerial)
+				{
+					serialStrictlyIncreasing = false;
+				}
+				previousSerial = event.serial;
+			}
+		};
+		checkSerials(clickDown.events);
+		checkSerials(clickUp.events);
+		serialStrictlyIncreasing = serialStrictlyIncreasing
+			&& clickDown.events.size() == 1
+			&& clickUp.events.size() == 1;
+
+		// 9) Release without a press is ignored.
+		EditorInputRouter strayRouter;
+		strayRouter.setCaptureState(EditorInputCaptureState{ false, true, true });
+		const EditorMouseRouting strayUp = strayRouter.onPointerUp(EditorPointerButton::Left, 500.0, 400.0, 0);
+		const bool releaseWithoutPressIgnored = strayUp.events.empty()
+			&& strayRouter.clickCount() == 0
+			&& !strayUp.swallowed;
+
+		const bool passed = clickBelowThreshold
+			&& pickFrameKeepsMatrices
+			&& pendingBecomesCameraDrag
+			&& thresholdScalesWithDpi
+			&& uiCaptureBlocksClick
+			&& wheelCancelsPending
+			&& cancelSwallowsRelease
+			&& generationChangeInvalidatesFrame
+			&& serialStrictlyIncreasing
+			&& releaseWithoutPressIgnored;
+
+		const std::string report = "Editor input router stats: clickBelowThreshold=" + yesNo(clickBelowThreshold)
+			+ ", pickFrameKeepsMatrices=" + yesNo(pickFrameKeepsMatrices)
+			+ ", pendingBecomesCameraDrag=" + yesNo(pendingBecomesCameraDrag)
+			+ ", thresholdScalesWithDpi=" + yesNo(thresholdScalesWithDpi)
+			+ ", uiCaptureBlocksClick=" + yesNo(uiCaptureBlocksClick)
+			+ ", wheelCancelsPending=" + yesNo(wheelCancelsPending)
+			+ ", cancelSwallowsRelease=" + yesNo(cancelSwallowsRelease)
+			+ ", generationChangeInvalidatesFrame=" + yesNo(generationChangeInvalidatesFrame)
+			+ ", serialStrictlyIncreasing=" + yesNo(serialStrictlyIncreasing)
+			+ ", releaseWithoutPressIgnored=" + yesNo(releaseWithoutPressIgnored)
 			+ ", passed=" + yesNo(passed);
 		reportLine(report);
 		if (!passed)
@@ -4997,6 +5186,11 @@ namespace GL_RUNTIME
 			reportEditorSelectionGeneration();
 			reportEditorSelectionModel();
 			reportEditorPanelSelection();
+		}
+
+		if (config.scene.enableEditorInput)
+		{
+			reportEditorInputRouter();
 		}
 
 		if (config.scene.enableSceneDocumentReload)

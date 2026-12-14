@@ -7,6 +7,8 @@
 #include "RuntimeInputController.h"
 #include "RuntimeWindowLifecycleTypes.h"
 #include "RuntimeWindowRenderResourceAdapter.h"
+#include "../tools/editor/EditorInputRouter.h"
+#include "../third_party/GLFW/glfw3.h"
 #include "../tools/Logger/LogManager.h"
 
 namespace GL_RUNTIME
@@ -30,6 +32,11 @@ namespace GL_RUNTIME
 
 		void onScroll(double offset)
 		{
+			if (gCallbackContext.editorInputRouter != nullptr)
+			{
+				// F5-3: wheel input always cancels a pending click first.
+				gCallbackContext.editorInputRouter->onWheel();
+			}
 			RuntimeInputController::handleScroll(offset, makeInputContext());
 		}
 
@@ -73,11 +80,67 @@ namespace GL_RUNTIME
 #ifdef _DEBUG
 			std::cout << "OnMouseCallback : " << button << " " << action << " " << mods << std::endl;
 #endif
+			if (gCallbackContext.editorInputRouter != nullptr && button == GLFW_MOUSE_BUTTON_LEFT)
+			{
+				if (action == GLFW_PRESS)
+				{
+					const GL_EDITOR::EditorMouseRouting routing =
+						gCallbackContext.editorInputRouter->onPointerDown(
+							GL_EDITOR::EditorPointerButton::Left,
+							x,
+							y,
+							mods
+						);
+					if (!routing.forwardToCamera)
+					{
+						return;
+					}
+				}
+				else if (action == GLFW_RELEASE)
+				{
+					const GL_EDITOR::EditorMouseRouting routing =
+						gCallbackContext.editorInputRouter->onPointerUp(
+							GL_EDITOR::EditorPointerButton::Left,
+							x,
+							y,
+							mods
+						);
+					if (!routing.forwardToCamera)
+					{
+						return;
+					}
+				}
+			}
 			RuntimeInputController::handleMouse(button, action, x, y, makeInputContext());
 		}
 
 		void onCursor(double xpos, double ypos)
 		{
+			if (gCallbackContext.editorInputRouter != nullptr)
+			{
+				const GL_EDITOR::EditorInputRouterState before =
+					gCallbackContext.editorInputRouter->state();
+				const GL_EDITOR::EditorCursorRouting routing =
+					gCallbackContext.editorInputRouter->onPointerMove(xpos, ypos);
+				if (before == GL_EDITOR::EditorInputRouterState::PendingClick
+					&& gCallbackContext.editorInputRouter->state() == GL_EDITOR::EditorInputRouterState::CameraDrag
+					&& !routing.events.empty())
+				{
+					// The camera drag begins at the press point, not where the
+					// pointer crossed the click threshold.
+					RuntimeInputController::handleMouse(
+						GLFW_MOUSE_BUTTON_LEFT,
+						GLFW_PRESS,
+						routing.events.front().startX,
+						routing.events.front().startY,
+						makeInputContext()
+					);
+				}
+				if (!routing.forwardToCamera)
+				{
+					return;
+				}
+			}
 			RuntimeInputController::handleCursor(xpos, ypos, makeInputContext());
 		}
 	}
@@ -111,6 +174,11 @@ namespace GL_RUNTIME
 			static_cast<int>(GL_APP->getHeight()),
 			GL_APP->getWindow()
 		};
+	}
+
+	void RuntimeWindowLifecycle::setEditorInputRouter(GL_EDITOR::EditorInputRouter* router)
+	{
+		gCallbackContext.editorInputRouter = router;
 	}
 
 	void RuntimeWindowLifecycle::destroy()

@@ -9,6 +9,7 @@ namespace GL_EDITOR
 	class EditTransactionLog;
 	class EditorAutosave;
 	class EditorDocument;
+	class EditorInputRouter;
 	class EditorRecentFiles;
 	struct EditorUiModuleCompositionPolicy;
 	struct EditorUiModulePolicyDiagnostics;
@@ -55,6 +56,11 @@ namespace GL_RUNTIME
 
 		GL_EDITOR::EditorDocument& editorDocument();
 		const GL_EDITOR::EditorDocument& editorDocument() const;
+
+		// F5-3: input arbitration shared with the window callbacks (one router
+		// per editor; the window layer only forwards platform events).
+		GL_EDITOR::EditorInputRouter& editorInputRouter();
+		const GL_EDITOR::EditorInputRouter& editorInputRouter() const;
 
 		GL_EDITOR::EditorRecentFiles& editorRecentFiles();
 		const GL_EDITOR::EditorRecentFiles& editorRecentFiles() const;

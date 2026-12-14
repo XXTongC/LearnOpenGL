@@ -421,6 +421,7 @@
     <ClCompile Include="tools\editor\SelectionIdentity.cpp" />
     <ClCompile Include="tools\editor\ObjectSelectionModel.cpp" />
     <ClCompile Include="tools\editor\EditGesture.cpp" />
+    <ClCompile Include="tools\editor\EditorInputRouter.cpp" />
     <ClCompile Include="tools\editor\EditorDocument.cpp" />
     <ClCompile Include="tools\editor\EditorFileMenu.cpp" />
     <ClCompile Include="tools\editor\EditorAutosave.cpp" />
@@ -1104,6 +1105,7 @@
     <ClInclude Include="tools\editor\SelectionIdentity.h" />
     <ClInclude Include="tools\editor\ObjectSelectionModel.h" />
     <ClInclude Include="tools\editor\EditGesture.h" />
+    <ClInclude Include="tools\editor\EditorInputRouter.h" />
     <ClInclude Include="tools\editor\EditorSelectionState.h" />
     <ClInclude Include="tools\editor\DocumentGeneration.h" />
     <ClInclude Include="tools\editor\EditorSettingsPanel.h" />

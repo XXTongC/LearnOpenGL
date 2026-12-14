@@ -2,6 +2,11 @@
 
 struct GLFWwindow;
 
+namespace GL_EDITOR
+{
+	class EditorInputRouter;
+}
+
 namespace GLframework
 {
 	struct AppRuntimeContext;
@@ -27,5 +32,8 @@ namespace GL_RUNTIME
 		GLframework::AppRuntimeContext* runtime{ nullptr };
 		int* width{ nullptr };
 		int* height{ nullptr };
+		// F5-3: null until the editor lifecycle attaches its router. When set,
+		// pointer events are arbitrated before they reach the camera control.
+		GL_EDITOR::EditorInputRouter* editorInputRouter{ nullptr };
 	};
 }

@@ -77,6 +77,9 @@ namespace GL_RUNTIME
 		// F2-4: document generation protocol and selection handle invalidation
 		// (AC-E2, old-generation handles must fail) for --verify-editor-selection.
 		bool enableEditorSelection{ false };
+		// F5-3: input arbitration (pending click / camera drag threshold) and
+		// the displayed-frame pick snapshot for --verify-editor-input.
+		bool enableEditorInput{ false };
 		// F2-7 (ADR-E020): component world matrix cache and the render mirror
 		// receiving absolute matrices (empty parent, chain, rotation, scale,
 		// shear, mirror equality) for --verify-scene-world-matrix.

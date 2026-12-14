@@ -1,0 +1,188 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace GL_EDITOR
+{
+	// F5-3 (S3a): input arbitration and the "displayed frame" pick snapshot.
+	// Normative behaviour lives in edit/selection-design.md (v1.0, S3/S4);
+	// this header only encodes the engineering contract:
+	//  - a press inside the content area does not move the camera immediately;
+	//    it becomes a pending click until the pointer leaves a 4 logical-pixel
+	//    threshold or the button is released;
+	//  - a release below the threshold means "pick on the displayed frame", not
+	//    "pick on the current object", so the click is accompanied by a
+	//    PickFrame captured when the frame was submitted;
+	//  - UI capture, wheel input, modal/UI opening, focus loss and layout
+	//    changes cancel the pending click and swallow the matching release;
+	//  - every routed event carries a strictly increasing serial so duplicate
+	//    platform events cannot produce duplicate picks.
+
+	// A rectangle in logical window coordinates (origin top-left).
+	struct EditorRect
+	{
+		double x{ 0.0 };
+		double y{ 0.0 };
+		double width{ 0.0 };
+		double height{ 0.0 };
+
+		bool contains(double px, double py) const
+		{
+			return width > 0.0 && height > 0.0
+				&& px >= x && px <= x + width
+				&& py >= y && py <= y + height;
+		}
+	};
+
+	// Snapshot of the frame that was actually displayed when the click happened.
+	// It carries everything the picker needs, so a later render/update cannot
+	// change what "what I clicked" means.
+	struct PickFrame
+	{
+		bool valid{ false };
+		std::uint64_t frameId{ 0 };
+		std::uint64_t documentGeneration{ 0 };
+		int contentWidth{ 0 };
+		int contentHeight{ 0 };
+		float dpiScale{ 1.0f };
+		EditorRect contentRect{};
+		// Column-major view / projection matrices of the displayed frame.
+		std::array<float, 16> viewMatrix{};
+		std::array<float, 16> projectionMatrix{};
+		std::string contentKey;
+	};
+
+	enum class EditorInputRouterState
+	{
+		Idle,
+		PendingClick,
+		CameraDrag,
+		GizmoDrag,
+	};
+
+	enum class EditorPointerButton
+	{
+		Left,
+		Right,
+		Middle,
+	};
+
+	enum class EditorPointerAction
+	{
+		None,
+		PendingClickStarted,
+		CameraDragStarted,
+		CameraDragMoved,
+		ClickCompleted,
+		CameraDragEnded,
+		Cancelled,
+	};
+
+	struct EditorPointerEvent
+	{
+		EditorPointerAction action{ EditorPointerAction::None };
+		std::uint64_t serial{ 0 };
+		EditorPointerButton button{ EditorPointerButton::Left };
+		double x{ 0.0 };
+		double y{ 0.0 };
+		double startX{ 0.0 };
+		double startY{ 0.0 };
+		std::uint64_t frameId{ 0 };
+		std::string reason;
+	};
+
+	// Per-frame capture state supplied by the UI host before routing any event.
+	struct EditorInputCaptureState
+	{
+		bool uiCaptured{ false };      // ImGui wants the mouse (panel, menu, popup)
+		bool windowFocused{ true };    // platform focus
+		bool contentValid{ true };     // viewport has a drawable content rect
+	};
+
+	struct EditorMouseRouting
+	{
+		bool forwardToCamera{ false };
+		bool swallowed{ false };
+		std::vector<EditorPointerEvent> events;
+	};
+
+	struct EditorCursorRouting
+	{
+		bool forwardToCamera{ false };
+		std::vector<EditorPointerEvent> events;
+	};
+
+	class EditorInputRouter
+	{
+	public:
+		// Logical pixels the pointer may travel before a press becomes a drag.
+		static constexpr double kClickThresholdLogicalPixels = 4.0;
+
+		void reset();
+
+		// UI host updates this once per displayed frame, before platform events
+		// for the next frame are processed.
+		void setCaptureState(const EditorInputCaptureState& capture);
+		EditorInputCaptureState captureState() const;
+
+		// Called when the frame was submitted with the camera/rect it displayed.
+		void capturePickFrame(const PickFrame& frame);
+		void invalidatePickFrame(const std::string& reason);
+		const PickFrame& pickFrame() const;
+
+		// Document reloads mint a new generation; the previous pick frame must
+		// not survive it.
+		void setDocumentGeneration(std::uint64_t generation);
+
+		EditorInputRouterState state() const;
+
+		EditorMouseRouting onPointerDown(EditorPointerButton button, double x, double y, int mods);
+		EditorMouseRouting onPointerUp(EditorPointerButton button, double x, double y, int mods);
+		EditorCursorRouting onPointerMove(double x, double y);
+
+		// Wheel input always cancels the pending click first.
+		EditorMouseRouting onWheel();
+
+		// Cancel for reasons outside the pointer (UI opened, focus lost, layout
+		// changed, document swapped). Swallows the following release once.
+		void cancel(const std::string& reason);
+
+		// True once when the next button release must not turn into a click.
+		bool consumeSwallowedRelease();
+
+		std::uint64_t lastEventSerial() const;
+		std::uint64_t clickCount() const;
+		std::uint64_t dragStartCount() const;
+		std::uint64_t cancelCount() const;
+
+		// Armed by verification / callers that start a gizmo drag.
+		void beginGizmoDrag(const std::string& reason);
+		void endGizmoDrag();
+
+	private:
+		[[nodiscard]] std::uint64_t nextSerial();
+		[[nodiscard]] double thresholdPixels() const;
+		bool shouldIgnorePress() const;
+		void enterPendingClick(EditorPointerButton button, double x, double y);
+
+		EditorInputRouterState mState{ EditorInputRouterState::Idle };
+		EditorInputCaptureState mCapture{};
+		PickFrame mPickFrame{};
+		std::string mPickFrameInvalidReason;
+
+		EditorPointerButton mButton{ EditorPointerButton::Left };
+		double mPressX{ 0.0 };
+		double mPressY{ 0.0 };
+		double mLastX{ 0.0 };
+		double mLastY{ 0.0 };
+
+		bool mSwallowNextRelease{ false };
+		std::uint64_t mSerialCounter{ 0 };
+		std::uint64_t mClickCount{ 0 };
+		std::uint64_t mDragStartCount{ 0 };
+		std::uint64_t mCancelCount{ 0 };
+	};
+}

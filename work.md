@@ -11844,3 +11844,9 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - `HierarchyPanel` 高亮改用 `isObjectSelected`，普通单击 Replace、Ctrl+单击 Toggle。
 - `--verify-editor-selection` 增 `Editor panel selection stats`（9 字段全 yes）；构建 exit 0；20 模式 `Scene verification: passed`；34 模式 `Result: passed`；8 条 solar 基线未重采。
 - GUI 冒烟：单击 + Ctrl+单击后检查器跟随 primary、层级多选高亮，选择不产生 dirty。
+### 2026-12-14 F5-3 输入仲裁（S3a）
+
+- 新增 `tools/editor/EditorInputRouter.{h,cpp}`：Idle/PendingClick/CameraDrag/GizmoDrag、4 逻辑像素×DPI 阈值、释放帧 PickFrame、UI 捕获/滚轮/失焦/代际变化取消并吞释放、事件序号单调。
+- `RuntimeEditorLifecycleState` 持 router 并经 `RuntimeWindowLifecycle::setEditorInputRouter` 给窗口回调；`renderUi` 每帧采集 ImGui 捕获态与 PickFrame（frameId=ImGui::GetFrameCount()、显示帧 view/projection、内容矩形、DPI、文档代际）。
+- 左键路径改为 router 仲裁（越阈值才向相机补发按下），右键/中键与滚轮行为不变；新增 `--verify-editor-input`，verify_scene 21 行。
+- 验证：`Editor input router stats … passed=yes`；scene 21 模式 passed、PBR 34 模式 passed、8 条 solar 基线未重采；GUI 两次左键逐像素相同、左拖不转相机、右拖照常且记录 camera move。

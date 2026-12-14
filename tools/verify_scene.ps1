@@ -4,7 +4,7 @@
     Runs the scene-serialization verification modes and fails on any non-passing line.
 
 .DESCRIPTION
-    verify_pbr.ps1 keeps owning the 34 rendering modes. This script covers all 20 save-system
+    verify_pbr.ps1 keeps owning the 34 rendering modes. This script covers all 21 save-system
     modes that live in the executable but not in that table:
         --verify-scene-geometry-source   geometry recipe / bounds / archive roundtrip / negative cases
         --verify-scene-path-layer        project root, game:/ paths, atomic write, backups, assets hash
@@ -17,6 +17,7 @@
         --verify-editor-file-menu        EditorFileMenu actions & unsaved-changes decisions
         --verify-editor-autosave         EditorAutosave edit/time triggers & crash recovery
         --verify-editor-selection        generation protocol + ordered selection identity model (S01-S04)
+        --verify-editor-input            input arbitration (pending click / camera drag) + displayed-frame pick snapshot (S3a)
         --verify-scene-document-reload   save -> reopen -> rebuild World/Scene -> camera restore (AC-3)
         --verify-scene-reload-failure    six rejected reload classes leave World/Scene/registry untouched (AC-E5)
         --verify-scene-asset-migration   scene.v1 & scenePackage.v1 -> v2 migration chain (AC-4)
@@ -96,6 +97,7 @@ $checks = @(
     @{ Mode = "--verify-editor-file-menu"; Expect = @("Editor file menu stats:.*passed=yes") },
     @{ Mode = "--verify-editor-autosave"; Expect = @("Editor autosave stats:.*passed=yes") },
     @{ Mode = "--verify-editor-selection"; Expect = @("Editor selection stats:.*passed=yes") },
+    @{ Mode = "--verify-editor-input"; Expect = @("Editor input router stats:.*passed=yes") },
     @{ Mode = "--verify-scene-document-reload"; Expect = @("Scene document reload stats:.*passed=yes") },
     @{ Mode = "--verify-scene-reload-failure"; Expect = @("Scene reload failure stats:.*passed=yes") },
     @{ Mode = "--verify-scene-asset-migration"; Expect = @("Scene asset migration stats:.*passed=yes") },
