@@ -12,6 +12,7 @@
 #include "../../third_party/glm/glm.hpp"
 
 #include "DocumentGeneration.h"
+#include "ObjectSelectionModel.h"
 
 class Camera;
 
@@ -500,6 +501,11 @@ namespace GL_EDITOR
 		GLengine::ActorComponent* selectedComponent{ nullptr };
 		std::string selectedAssetHandle{};
 		std::string label{};
+		// F5-2: ordered object selection (primary = last). The legacy fields
+		// above stay for camera/actor/component/asset targets and for panels
+		// that still read selectedObject directly; object clicks are written
+		// through this model so the identity/order rules live in one place.
+		ObjectSelectionModel objectSelection{};
 		// F2-4: the generation the selection was made in. A selection from an
 		// older generation is stale and must be resolved (and cleared) through
 		// the helpers below instead of being dereferenced directly.
@@ -529,6 +535,7 @@ namespace GL_EDITOR
 		selection.selectedComponent = nullptr;
 		selection.selectedAssetHandle.clear();
 		selection.label.clear();
+		selection.objectSelection.setGeneration(documentGeneration, SelectionSource::Reload);
 	}
 
 	inline bool resolveSelection(
@@ -617,6 +624,10 @@ namespace GL_EDITOR
 	const std::string& getSelectedAssetHandle(const SelectionContext& selection);
 
 	void selectObject(SelectionContext& selection, const std::shared_ptr<GLframework::Object>& object);
+	// F5-2: Ctrl+click toggles one object in the ordered object selection.
+	void toggleObjectSelection(SelectionContext& selection, const std::shared_ptr<GLframework::Object>& object);
+	bool isObjectSelected(const SelectionContext& selection, const std::shared_ptr<GLframework::Object>& object);
+	std::vector<std::shared_ptr<GLframework::Object>> getSelectedObjects(const SelectionContext& selection);
 	void selectShadow(SelectionContext& selection, const std::shared_ptr<GLframework::Shadow>& shadow, const std::string& label);
 	void selectCamera(SelectionContext& selection, Camera* selectedCamera, const std::string& label);
 	void selectActor(SelectionContext& selection, GLengine::Actor* actor, const std::string& label);

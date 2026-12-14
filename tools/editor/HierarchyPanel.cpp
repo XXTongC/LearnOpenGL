@@ -32,8 +32,9 @@ namespace
 	{
 		if (!object) return;
 
-		const auto selectedObject = GL_EDITOR::getSelectedObject(selection);
-		const bool isSelected = selectedObject && selectedObject.get() == object.get();
+		// F5-2: every object in the ordered selection is highlighted; the last
+		// one is the primary that the inspector shows.
+		const bool isSelected = GL_EDITOR::isObjectSelected(selection, object);
 		const bool hasChildren = !object->getChildren().empty();
 
 		ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanAvailWidth;
@@ -44,7 +45,14 @@ namespace
 		const bool isOpen = ImGui::TreeNodeEx("node", flags, "%s", getObjectDisplayName(object).c_str());
 		if (ImGui::IsItemClicked())
 		{
-			GL_EDITOR::selectObject(selection, object);
+			if (ImGui::GetIO().KeyCtrl)
+			{
+				GL_EDITOR::toggleObjectSelection(selection, object);
+			}
+			else
+			{
+				GL_EDITOR::selectObject(selection, object);
+			}
 		}
 
 		if (isOpen)

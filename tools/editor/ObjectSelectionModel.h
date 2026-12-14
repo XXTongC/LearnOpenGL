@@ -1,0 +1,95 @@
+#ifndef GL_EDITOR_OBJECT_SELECTION_MODEL_H
+#define GL_EDITOR_OBJECT_SELECTION_MODEL_H
+
+#include <cstdint>
+#include <memory>
+#include <unordered_map>
+#include <vector>
+
+#include "SelectionIdentity.h"
+
+namespace GLframework
+{
+	class Object;
+}
+
+namespace GL_EDITOR
+{
+	// F5-2 (S2 of edit/selection-design.md): panel-facing object selection.
+	//
+	// The scene panels (hierarchy, inspector, asset browser) used to keep a
+	// single weak pointer in SelectionContext. This adapter makes
+	// GL_EDITOR::SelectionSetModel the single source of truth for the ordered
+	// object selection while keeping the panel API small: the panels keep
+	// reading "the selected object", only the identity, order and primary
+	// rules now come from the shared model.
+	//
+	// Identity: GLframework::Object has no persistent scene id yet, so the
+	// selection key uses serialId = the object address. That is stable for the
+	// lifetime of the object and unique within a session, which is exactly what
+	// the panels need today; when scene ids land on Object the persistentId
+	// field is the only place that has to change.
+	class ObjectSelectionModel
+	{
+	public:
+		using Object = std::shared_ptr<GLframework::Object>;
+		using Listener = SelectionSetModel::Listener;
+
+		explicit ObjectSelectionModel(std::uint64_t initialGeneration = 1);
+
+		std::uint64_t generation() const { return mSet.generation(); }
+		std::uint64_t selectionVersion() const { return mSet.snapshot().selectionVersion; }
+		std::size_t selectionCount() const { return mSet.selectionCount(); }
+		const SelectionSnapshot& snapshot() const { return mSet.snapshot(); }
+
+		// New/open/reload: drop every object selected in the old document.
+		bool setGeneration(std::uint64_t generation, SelectionSource source = SelectionSource::Reload);
+
+		// Panel click: replace the selection with one object (S01 convergence).
+		bool selectObject(const Object& object, SelectionSource source = SelectionSource::Hierarchy);
+
+		// Panel Ctrl+click / Ctrl+Space: add or remove one object; removing the
+		// primary promotes the new last item, removing the last item empties.
+		bool toggleObject(const Object& object, SelectionSource source = SelectionSource::Hierarchy);
+
+		bool removeObject(const Object& object, SelectionSource source = SelectionSource::Script);
+
+		// Selecting a non-object target (camera / actor / component / asset)
+		// drops the object selection so the panels never show two kinds at once.
+		bool clear(SelectionSource source = SelectionSource::Script);
+
+		// True when the object is part of the ordered selection.
+		bool contains(const Object& object) const;
+
+		// Primary (last) selected object, or null.
+		Object primaryObject() const;
+
+		// Ordered selection, primary last; dead weak targets are skipped.
+		std::vector<Object> orderedObjects() const;
+		std::size_t pruneExpired();
+
+		int addChangeListener(Listener listener) { return mSet.addChangeListener(std::move(listener)); }
+		void removeChangeListener(int listenerId) { mSet.removeChangeListener(listenerId); }
+
+	private:
+		class Resolver final : public SelectionResolver
+		{
+		public:
+			explicit Resolver(const ObjectSelectionModel& owner) : mOwner(owner) {}
+			ResolveResult resolve(const SelectionKey& key, std::uint64_t currentGeneration) const override;
+
+		private:
+			const ObjectSelectionModel& mOwner;
+		};
+
+		SelectionKey makeKey(const Object& object) const;
+		Object resolveKey(const SelectionKey& key) const;
+		Object makeObject(const Object& object);
+
+		SelectionSetModel mSet{};
+		mutable Resolver mResolver{ *this };
+		std::unordered_map<std::uint64_t, std::weak_ptr<GLframework::Object>> mObjects{};
+	};
+}
+
+#endif

@@ -45,6 +45,7 @@
 #include "../tools/editor/EditorFileMenu.h"
 #include "../tools/editor/EditorSelectionState.h"
 #include "../tools/editor/SelectionIdentity.h"
+#include "../tools/editor/ObjectSelectionModel.h"
 #include "../tools/Logger/LogManager.h"
 #include "../tools/sceneSetup/WorldSceneBuilder.h"
 #include "AppRuntimeContext.h"
@@ -2727,6 +2728,140 @@ namespace
 		}
 	}
 
+	// F5-2 (S2): panel-facing object selection backed by the ordered model.
+	// The panels keep their single-object API; this asserts the adapter keeps
+	// order, primary and convergence identical to the design rules.
+	void reportEditorPanelSelection()
+	{
+		using GL_EDITOR::ObjectSelectionModel;
+
+		const std::shared_ptr<GLframework::Object> objectA =
+			std::make_shared<GLframework::Object>(glm::vec3{ 0.0f });
+		const std::shared_ptr<GLframework::Object> objectB =
+			std::make_shared<GLframework::Object>(glm::vec3{ 1.0f });
+		const std::shared_ptr<GLframework::Object> objectC =
+			std::make_shared<GLframework::Object>(glm::vec3{ 2.0f });
+
+		const auto primaryIs = [](const ObjectSelectionModel& model, const std::shared_ptr<GLframework::Object>& object)
+		{
+			return model.primaryObject() == object;
+		};
+		const auto orderedIs = [](const ObjectSelectionModel& model,
+			const std::vector<std::shared_ptr<GLframework::Object>>& expected)
+		{
+			const std::vector<std::shared_ptr<GLframework::Object>> actual = model.orderedObjects();
+			if (actual.size() != expected.size())
+			{
+				return false;
+			}
+			for (std::size_t index = 0; index < actual.size(); ++index)
+			{
+				if (actual[index] != expected[index])
+				{
+					return false;
+				}
+			}
+			return true;
+		};
+
+		// Click convergence: two plain clicks keep exactly one object selected.
+		ObjectSelectionModel clickModel{ 1u };
+		clickModel.selectObject(objectA);
+		clickModel.selectObject(objectB);
+		const bool clickConverges = clickModel.selectionCount() == 1u && primaryIs(clickModel, objectB);
+
+		// Ctrl+click builds an ordered set, the last added is the primary.
+		ObjectSelectionModel toggleModel{ 1u };
+		toggleModel.toggleObject(objectA);
+		toggleModel.toggleObject(objectB);
+		toggleModel.toggleObject(objectC);
+		const bool ctrlBuildsOrder = orderedIs(toggleModel, { objectA, objectB, objectC })
+			&& primaryIs(toggleModel, objectC)
+			&& toggleModel.contains(objectA)
+			&& !toggleModel.contains(std::make_shared<GLframework::Object>());
+
+		// Removing a non-primary keeps the primary; removing the last empties.
+		toggleModel.toggleObject(objectA);
+		const bool ctrlRemoveKeepsPrimary = orderedIs(toggleModel, { objectB, objectC })
+			&& primaryIs(toggleModel, objectC);
+		toggleModel.toggleObject(objectC);
+		toggleModel.toggleObject(objectB);
+		const bool removeLastEmpty = toggleModel.selectionCount() == 0u
+			&& toggleModel.primaryObject() == nullptr
+			&& toggleModel.orderedObjects().empty();
+
+		// Explicit remove only touches the requested object.
+		ObjectSelectionModel removeModel{ 1u };
+		removeModel.toggleObject(objectA);
+		removeModel.toggleObject(objectB);
+		const bool removeKeepsOrder = removeModel.removeObject(objectA)
+			&& orderedIs(removeModel, { objectB })
+			&& primaryIs(removeModel, objectB);
+
+		// A destroyed target is pruned without touching the survivors.
+		ObjectSelectionModel pruneModel{ 1u };
+		{
+			std::shared_ptr<GLframework::Object> doomed =
+				std::make_shared<GLframework::Object>(glm::vec3{ 3.0f });
+			pruneModel.toggleObject(doomed);
+			pruneModel.toggleObject(objectA);
+		}
+		const bool expiredPruned = pruneModel.pruneExpired() == 1u
+			&& pruneModel.selectionCount() == 1u
+			&& primaryIs(pruneModel, objectA);
+
+		// New generation drops the whole object selection (reload semantics).
+		ObjectSelectionModel generationModel{ 1u };
+		std::size_t generationNotifications = 0u;
+		generationModel.addChangeListener([&generationNotifications](const GL_EDITOR::SelectionChanged&) {
+			generationNotifications += 1u;
+		});
+		generationModel.toggleObject(objectA);
+		const std::size_t beforeGeneration = generationNotifications;
+		generationModel.setGeneration(2u);
+		const bool generationClears = generationModel.selectionCount() == 0u
+			&& generationModel.generation() == 2u
+			&& generationNotifications == beforeGeneration + 1u
+			&& !generationModel.setGeneration(2u);
+
+		// Non-object targets clear the object selection so panels show one kind.
+		const bool clearSilentWhenEmpty = !generationModel.clear();
+
+		// Selection-inspector path: the primary survives order changes.
+		ObjectSelectionModel inspectorModel{ 1u };
+		inspectorModel.toggleObject(objectA);
+		inspectorModel.toggleObject(objectB);
+		const bool inspectorSeesPrimary = primaryIs(inspectorModel, objectB)
+			&& inspectorModel.orderedObjects().size() == 2u
+			&& inspectorModel.selectionVersion() == inspectorModel.snapshot().selectionVersion;
+
+		const bool passed = clickConverges
+			&& ctrlBuildsOrder
+			&& ctrlRemoveKeepsPrimary
+			&& removeLastEmpty
+			&& removeKeepsOrder
+			&& expiredPruned
+			&& generationClears
+			&& clearSilentWhenEmpty
+			&& inspectorSeesPrimary;
+
+		const std::string report = "Editor panel selection stats: clickConverges=" + yesNo(clickConverges)
+			+ ", ctrlBuildsOrder=" + yesNo(ctrlBuildsOrder)
+			+ ", ctrlRemoveKeepsPrimary=" + yesNo(ctrlRemoveKeepsPrimary)
+			+ ", removeLastEmpty=" + yesNo(removeLastEmpty)
+			+ ", removeKeepsOrder=" + yesNo(removeKeepsOrder)
+			+ ", expiredPruned=" + yesNo(expiredPruned)
+			+ ", generationClears=" + yesNo(generationClears)
+			+ ", clearSilentWhenEmpty=" + yesNo(clearSilentWhenEmpty)
+			+ ", inspectorSeesPrimary=" + yesNo(inspectorSeesPrimary)
+			+ ", passed=" + yesNo(passed);
+		reportLine(report);
+		if (!passed)
+		{
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+		}
+	}
+
 	void reportEditorAutosave()
 	{
 		using GL_EDITOR::EditTransactionLog;
@@ -4861,6 +4996,7 @@ namespace GL_RUNTIME
 		{
 			reportEditorSelectionGeneration();
 			reportEditorSelectionModel();
+			reportEditorPanelSelection();
 		}
 
 		if (config.scene.enableSceneDocumentReload)

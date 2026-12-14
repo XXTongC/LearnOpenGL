@@ -11836,3 +11836,11 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - 语义：代际不符丢弃、非 Hit 保持、Toggle 主选规则、空集无主选、嵌套 batch 单次广播、净零批次静默、label 仅显示、generation 切换清选并通知一次、removeStale 清理他代键、规范化键 tie-break；同身份同序不升版本。
 - `--verify-editor-selection` 新增 `Editor selection model stats`（14 字段全 yes）；`audit\build_locked.ps1` exit 0；20 模式 `Scene verification: passed`；34 模式 `Result: passed`；8 条 solar 基线未重采。
 - 修复首发缺陷：`endBatch` 无条件 publish 导致净零批次仍通知，改为净零时丢弃 pending。
+
+### 2026-12-14 F5-2 面板迁移（编辑系统，lead）
+
+- 新增 `tools/editor/ObjectSelectionModel.{h,cpp}`：对象面板的 `SelectionSetModel` 适配层（单击 Replace 收敛、Ctrl Toggle 增删、remove/clear/contains/primaryObject/orderedObjects/pruneExpired/setGeneration/selectionVersion/监听转发）；身份键暂用 `serialId = 对象地址`，S3 场景 id 落地后只改 `makeKey`。
+- `SelectionContext` 增 `objectSelection` 成员；`setSelectionGeneration` 同步模型代际；`selectObject` 写模型并镜像 primary；新增 `toggleObjectSelection`/`isObjectSelected`/`getSelectedObjects`；相机/灯光/组件/资产选择前 `clear()` 互斥；`ensureSelectionIsInitialized` 同时检查模型。
+- `HierarchyPanel` 高亮改用 `isObjectSelected`，普通单击 Replace、Ctrl+单击 Toggle。
+- `--verify-editor-selection` 增 `Editor panel selection stats`（9 字段全 yes）；构建 exit 0；20 模式 `Scene verification: passed`；34 模式 `Result: passed`；8 条 solar 基线未重采。
+- GUI 冒烟：单击 + Ctrl+单击后检查器跟随 primary、层级多选高亮，选择不产生 dirty。

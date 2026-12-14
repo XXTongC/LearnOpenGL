@@ -6,14 +6,39 @@
 void GL_EDITOR::ensureSelectionIsInitialized(SelectionContext& selection, const std::shared_ptr<GLframework::Object>& defaultObject)
 {
 	if (selection.kind != SelectionKind::None) return;
+	if (selection.objectSelection.selectionCount() != 0u) return;
 	if (defaultObject)
 	{
 		selectObject(selection, defaultObject);
 	}
 }
 
+namespace
+{
+	// F5-2: the ordered model is the source of truth for object selection; the
+	// legacy fields mirror its primary so existing readers keep working.
+	void syncLegacyObjectSelection(GL_EDITOR::SelectionContext& selection)
+	{
+		const std::shared_ptr<GLframework::Object> primary = selection.objectSelection.primaryObject();
+		if (!primary)
+		{
+			selection.kind = GL_EDITOR::SelectionKind::None;
+			selection.selectedObject.reset();
+			selection.label.clear();
+			return;
+		}
+		selection.kind = GL_EDITOR::SelectionKind::Object;
+		selection.selectedObject = primary;
+		selection.label.clear();
+	}
+}
+
 std::shared_ptr<GLframework::Object> GL_EDITOR::getSelectedObject(const SelectionContext& selection)
 {
+	if (const std::shared_ptr<GLframework::Object> primary = selection.objectSelection.primaryObject())
+	{
+		return primary;
+	}
 	if (selection.kind != SelectionKind::Object) return nullptr;
 	return selection.selectedObject.lock();
 }
@@ -51,18 +76,42 @@ const std::string& GL_EDITOR::getSelectedAssetHandle(const SelectionContext& sel
 
 void GL_EDITOR::selectObject(SelectionContext& selection, const std::shared_ptr<GLframework::Object>& object)
 {
-	selection.kind = SelectionKind::Object;
-	selection.selectedObject = object;
+	if (!object)
+	{
+		return;
+	}
+	selection.objectSelection.selectObject(object, SelectionSource::Hierarchy);
+	syncLegacyObjectSelection(selection);
 	selection.selectedShadow.reset();
 	selection.selectedCamera = nullptr;
 	selection.selectedActor = nullptr;
 	selection.selectedComponent = nullptr;
 	selection.selectedAssetHandle.clear();
-	selection.label.clear();
+}
+
+void GL_EDITOR::toggleObjectSelection(SelectionContext& selection, const std::shared_ptr<GLframework::Object>& object)
+{
+	if (!object)
+	{
+		return;
+	}
+	selection.objectSelection.toggleObject(object, SelectionSource::Hierarchy);
+	syncLegacyObjectSelection(selection);
+}
+
+bool GL_EDITOR::isObjectSelected(const SelectionContext& selection, const std::shared_ptr<GLframework::Object>& object)
+{
+	return selection.objectSelection.contains(object);
+}
+
+std::vector<std::shared_ptr<GLframework::Object>> GL_EDITOR::getSelectedObjects(const SelectionContext& selection)
+{
+	return selection.objectSelection.orderedObjects();
 }
 
 void GL_EDITOR::selectShadow(SelectionContext& selection, const std::shared_ptr<GLframework::Shadow>& shadow, const std::string& label)
 {
+	selection.objectSelection.clear(SelectionSource::Script);
 	selection.kind = SelectionKind::Shadow;
 	selection.selectedObject.reset();
 	selection.selectedShadow = shadow;
@@ -75,6 +124,7 @@ void GL_EDITOR::selectShadow(SelectionContext& selection, const std::shared_ptr<
 
 void GL_EDITOR::selectCamera(SelectionContext& selection, Camera* selectedCamera, const std::string& label)
 {
+	selection.objectSelection.clear(SelectionSource::Script);
 	selection.kind = SelectionKind::Camera;
 	selection.selectedObject.reset();
 	selection.selectedShadow.reset();
@@ -87,6 +137,7 @@ void GL_EDITOR::selectCamera(SelectionContext& selection, Camera* selectedCamera
 
 void GL_EDITOR::selectActor(SelectionContext& selection, GLengine::Actor* actor, const std::string& label)
 {
+	selection.objectSelection.clear(SelectionSource::Script);
 	selection.kind = SelectionKind::Actor;
 	selection.selectedObject.reset();
 	selection.selectedShadow.reset();
@@ -99,6 +150,7 @@ void GL_EDITOR::selectActor(SelectionContext& selection, GLengine::Actor* actor,
 
 void GL_EDITOR::selectComponent(SelectionContext& selection, GLengine::ActorComponent* component, const std::string& label)
 {
+	selection.objectSelection.clear(SelectionSource::Script);
 	selection.kind = SelectionKind::Component;
 	selection.selectedObject.reset();
 	selection.selectedShadow.reset();
@@ -111,6 +163,7 @@ void GL_EDITOR::selectComponent(SelectionContext& selection, GLengine::ActorComp
 
 void GL_EDITOR::selectAsset(SelectionContext& selection, std::string assetHandle, const std::string& label)
 {
+	selection.objectSelection.clear(SelectionSource::Script);
 	selection.kind = SelectionKind::Asset;
 	selection.selectedObject.reset();
 	selection.selectedShadow.reset();

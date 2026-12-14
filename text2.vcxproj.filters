@@ -1200,6 +1200,9 @@
     <ClCompile Include="tools\editor\SelectionIdentity.cpp">
       <Filter>cppfile\GLframework\tools</Filter>
     </ClCompile>
+    <ClCompile Include="tools\editor\ObjectSelectionModel.cpp">
+      <Filter>cppfile\GLframework\tools</Filter>
+    </ClCompile>
     <ClCompile Include="tools\editor\EditGesture.cpp">
       <Filter>cppfile\GLframework\tools</Filter>
     </ClCompile>
@@ -3240,6 +3243,9 @@
       <Filter>include\GLframework\tools</Filter>
     </ClInclude>
     <ClInclude Include="tools\editor\SelectionIdentity.h">
+      <Filter>include\GLframework\tools</Filter>
+    </ClInclude>
+    <ClInclude Include="tools\editor\ObjectSelectionModel.h">
       <Filter>include\GLframework\tools</Filter>
     </ClInclude>
     <ClInclude Include="tools\editor\EditGesture.h">
