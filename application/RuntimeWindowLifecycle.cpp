@@ -5,6 +5,7 @@
 
 #include "Application.h"
 #include "AppRuntimeContext.h"
+#include "RuntimeEditorLifecycle.h"
 #include "RuntimeInputController.h"
 #include "RuntimeWindowLifecycleTypes.h"
 #include "RuntimeWindowRenderResourceAdapter.h"
@@ -40,6 +41,11 @@ namespace GL_RUNTIME
 			{
 				// F5-3: wheel input always cancels a pending click first.
 				gCallbackContext.editorInputRouter->onWheel();
+				if (gCallbackContext.editorInputRouter->state() == GL_EDITOR::EditorInputRouterState::GizmoDrag)
+				{
+					// F5-G: wheel during a gizmo drag must not zoom the camera.
+					return;
+				}
 			}
 			RuntimeInputController::handleScroll(offset, makeInputContext());
 		}
@@ -70,6 +76,15 @@ namespace GL_RUNTIME
 
 		void onKeyboard(int key, int action, int mods)
 		{
+			if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS
+				&& gCallbackContext.editorInputRouter != nullptr
+				&& gCallbackContext.editorInputRouter->state() == GL_EDITOR::EditorInputRouterState::GizmoDrag)
+			{
+				// F5-G: Escape cancels the drag, rolls the preview back and
+				// leaves the router idle before the app-level key handler runs.
+				RuntimeEditorLifecycle::cancelEditorGizmoDrag("escape");
+				gCallbackContext.editorInputRouter->endGizmoDrag();
+			}
 			RuntimeInputController::handleKey(key, action, mods, makeInputContext());
 #ifdef _DEBUG
 			std::cout << "OnKeyboardCallback Pressed: " << key << " " << action << " " << mods << std::endl;
@@ -88,6 +103,13 @@ namespace GL_RUNTIME
 			{
 				if (action == GLFW_PRESS)
 				{
+					// F5-G: a press on a gizmo handle starts a drag before the
+					// router sees the pointer; the camera is never fed.
+					if (gCallbackContext.editorInputRouter->state() == GL_EDITOR::EditorInputRouterState::Idle
+						&& RuntimeEditorLifecycle::tryBeginEditorGizmoDrag(x, y))
+					{
+						return;
+					}
 					const GL_EDITOR::EditorMouseRouting routing =
 						gCallbackContext.editorInputRouter->onPointerDown(
 							GL_EDITOR::EditorPointerButton::Left,
@@ -102,6 +124,14 @@ namespace GL_RUNTIME
 				}
 				else if (action == GLFW_RELEASE)
 				{
+					if (gCallbackContext.editorInputRouter->state() == GL_EDITOR::EditorInputRouterState::GizmoDrag)
+					{
+						// F5-G: finish the drag; the router leaves GizmoDrag and
+						// the camera never sees this release.
+						RuntimeEditorLifecycle::endEditorGizmoDrag();
+						gCallbackContext.editorInputRouter->endGizmoDrag();
+						return;
+					}
 					const GL_EDITOR::EditorMouseRouting routing =
 						gCallbackContext.editorInputRouter->onPointerUp(
 							GL_EDITOR::EditorPointerButton::Left,
@@ -129,6 +159,14 @@ namespace GL_RUNTIME
 		{
 			if (gCallbackContext.editorInputRouter != nullptr)
 			{
+				if (gCallbackContext.editorInputRouter->state() == GL_EDITOR::EditorInputRouterState::GizmoDrag)
+				{
+					// F5-G: pointer moves (and capture-loss moves) update the
+					// drag only; the camera must not orbit while a handle is held.
+					RuntimeEditorLifecycle::updateEditorGizmoDrag(xpos, ypos);
+					gCallbackContext.editorInputRouter->onPointerMove(xpos, ypos);
+					return;
+				}
 				const GL_EDITOR::EditorInputRouterState before =
 					gCallbackContext.editorInputRouter->state();
 				const GL_EDITOR::EditorCursorRouting routing =

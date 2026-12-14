@@ -18,6 +18,7 @@
 #include "../tools/editor/EditorPanelFacades.h"
 #include "../tools/editor/EditorFileMenu.h"
 #include "../tools/editor/EditorDocument.h"
+#include "../tools/editor/EditorPropertyCommands.h"
 #include "../camera/gamecameracontrol.h"
 #include "../tools/Logger/LogManager.h"
 
@@ -99,12 +100,78 @@ namespace GL_RUNTIME
 			};
 		}
 
-		GL_EDITOR::EditCommandStack& cameraCommandStack(RuntimeEditorLifecycleState& editorState)
-		{
-			return editorState.editCommands();
-		}
+    GL_EDITOR::EditCommandStack& cameraCommandStack(RuntimeEditorLifecycleState& editorState)
+    {
+      return editorState.editCommands();
+    }
 
-		void flushPendingCameraCommand(
+    // F4-1/F4-2: the inspector's staged relative-transform edit is session
+    // state owned by the UI thread (same lifetime model as the camera gesture
+    // above). The World SceneComponent is the authority; the legacy render
+    // mirror is only updated together with a successful commit.
+    GL_EDITOR::PendingRelativeTransformEdit& pendingRelativeTransformEdit()
+    {
+      static GL_EDITOR::PendingRelativeTransformEdit pending{};
+      return pending;
+    }
+
+    GL_EDITOR::RelativeTransformEditBridge relativeTransformEditBridge(
+      RuntimeEditorLifecycleState& editorState
+    )
+    {
+      return GL_EDITOR::RelativeTransformEditBridge{
+        &editorState.editCommands(),
+        &pendingRelativeTransformEdit()
+      };
+    }
+
+    // Commits a staged inspector value into exactly one
+    // SetRelativeTransformCommand. Returns false only when the stack rejected
+    // the write (the authority is left untouched and the status line explains
+    // the rejection).
+    bool flushPendingRelativeTransformEdit(RuntimeEditorLifecycleState& editorState)
+    {
+      GL_EDITOR::PendingRelativeTransformEdit& pending = pendingRelativeTransformEdit();
+      if (!pending.active)
+      {
+        return true;
+      }
+      const std::string fieldName(
+        GL_EDITOR::relativeTransformFieldName(pending.field)
+      );
+      const std::size_t depthBefore = editorState.editCommands().getDepth();
+      if (!GL_EDITOR::commitPendingRelativeTransformEdit(relativeTransformEditBridge(editorState)))
+      {
+        editorState.setEditStatus("Transform edit rejected: " + fieldName + " write failed");
+        LogError("Editor transform edit rejected: " + fieldName + " write failed");
+        return false;
+      }
+      if (editorState.editCommands().getDepth() != depthBefore)
+      {
+        editorState.markCommandEditDirty();
+        const std::size_t depth = editorState.editCommands().getDepth();
+        const std::size_t revision = editorState.editCommands().getStateRevision();
+        editorState.setEditStatus(
+          "Transform edit recorded (" + fieldName + ", commands=" + std::to_string(depth)
+          + ", revision=" + std::to_string(revision) + ")"
+        );
+        LogInfo(
+          "Editor transform command recorded: " + fieldName
+          + " commands=" + std::to_string(depth)
+          + " revision=" + std::to_string(revision)
+        );
+      }
+      return true;
+    }
+
+    // Drops a staged value without touching the authority when a document
+    // replacement takes over the edit session.
+    bool discardPendingRelativeTransformEdit(RuntimeEditorLifecycleState& editorState)
+    {
+      return GL_EDITOR::discardPendingRelativeTransformEdit(relativeTransformEditBridge(editorState));
+    }
+
+    void flushPendingCameraCommand(
 			GLframework::AppRuntimeContext& context,
 			RuntimeEditorLifecycleState& editorState
 		)
@@ -207,13 +274,14 @@ namespace GL_RUNTIME
 			GL_RUNTIME::captureCameraIntoDocument(context, asset);
 		}
 
-		void performUndo(
-			GLframework::AppRuntimeContext& context,
-			RuntimeEditorLifecycleState& editorState
-		)
-		{
-			flushPendingCameraCommand(context, editorState);
-			GL_EDITOR::EditCommandStack& stack = cameraCommandStack(editorState);
+    void performUndo(
+      GLframework::AppRuntimeContext& context,
+      RuntimeEditorLifecycleState& editorState
+    )
+    {
+      flushPendingCameraCommand(context, editorState);
+      flushPendingRelativeTransformEdit(editorState);
+      GL_EDITOR::EditCommandStack& stack = cameraCommandStack(editorState);
 			if (!stack.canUndo())
 			{
 				editorState.setEditStatus("Undo failed: nothing to undo");
@@ -240,13 +308,14 @@ namespace GL_RUNTIME
 			);
 		}
 
-		void performRedo(
-			GLframework::AppRuntimeContext& context,
-			RuntimeEditorLifecycleState& editorState
-		)
-		{
-			flushPendingCameraCommand(context, editorState);
-			GL_EDITOR::EditCommandStack& stack = cameraCommandStack(editorState);
+    void performRedo(
+      GLframework::AppRuntimeContext& context,
+      RuntimeEditorLifecycleState& editorState
+    )
+    {
+      flushPendingCameraCommand(context, editorState);
+      flushPendingRelativeTransformEdit(editorState);
+      GL_EDITOR::EditCommandStack& stack = cameraCommandStack(editorState);
 			if (!stack.canRedo())
 			{
 				editorState.setEditStatus("Redo failed: nothing to redo");
@@ -322,11 +391,14 @@ namespace GL_RUNTIME
 			RuntimeEditorLifecycleState& editorState
 		)
 		{
-			GL_EDITOR::EditCommandStack& stack = cameraCommandStack(editorState);
-			static bool editMenuWasOpen = false;
-			if (ImGui::BeginMenu("Edit"))
-			{
-				if (!editMenuWasOpen)
+      GL_EDITOR::EditCommandStack& stack = cameraCommandStack(editorState);
+      static bool editMenuWasOpen = false;
+      if (ImGui::BeginMenu("Edit"))
+      {
+        // Opening the menu settles any value still staged in an inspector
+        // field, so Undo/Redo always operate on a complete command history.
+        flushPendingRelativeTransformEdit(editorState);
+        if (!editMenuWasOpen)
 				{
 					LogInfo(
 						"Editor Edit menu opened: commands=" + std::to_string(stack.getDepth())
@@ -439,11 +511,21 @@ namespace GL_RUNTIME
 			&editorState.editorAutosave(),
 			[&context, &editorState](GL_EDITOR::EditorDocument& document)
 			{
-				// Saving: commit the open camera gesture, then move the command
-				// stack's clean point together with the document's save point.
-				flushPendingCameraCommand(context, editorState);
-				cameraCommandStack(editorState).markSaved();
-				GL_RUNTIME::captureCameraIntoDocument(context, document.sceneAsset());
+        // Saving: commit the open camera gesture, then move the command
+        // stack's clean point together with the document's save point.
+        flushPendingCameraCommand(context, editorState);
+        flushPendingRelativeTransformEdit(editorState);
+        if (context.engineAttachments.engineWorld)
+        {
+          // F4-2 save-time writeback: World components are authoritative and
+          // the document asset is their persisted projection.
+          GL_EDITOR::captureWorldTransformsIntoDocument(
+            *context.engineAttachments.engineWorld,
+            document.sceneAsset()
+          );
+        }
+        cameraCommandStack(editorState).markSaved();
+        GL_RUNTIME::captureCameraIntoDocument(context, document.sceneAsset());
 			},
 			[&context, &editorState](GL_EDITOR::EditorDocument& document)
 			{
@@ -456,9 +538,10 @@ namespace GL_RUNTIME
 				}
 				// New/Open/reload replaced the document: the previous camera undo
 				// history no longer describes the live viewport, so drop both the
-				// pending gesture and the command history.
-				pendingCameraGesture() = PendingCameraGesture{};
-				cameraCommandStack(editorState).clear();
+        // pending gesture and the command history.
+        pendingCameraGesture() = PendingCameraGesture{};
+        discardPendingRelativeTransformEdit(editorState);
+        cameraCommandStack(editorState).clear();
 				editorState.setEditStatus("Document replaced: camera undo history cleared");
 				LogInfo("Editor document replaced: camera undo history cleared");
 				// reloadSceneFromDocument restores the document camera (or the
@@ -484,15 +567,34 @@ namespace GL_RUNTIME
 			}
 		);
 		GL_EDITOR::drawDebugControllerPanel(makeDebugControllerContext(context, editorState, orbitAngle));
-		const auto editorContext = makeEditorPanelContext(
-			context,
-			editorState.editTransactions(),
-			editorState.editorUiModules()
-		);
+    auto editorContext = makeEditorPanelContext(
+      context,
+      editorState.editTransactions(),
+      editorState.editorUiModules()
+    );
+    editorContext.editCommands = &editorState.editCommands();
+    editorContext.pendingTransformEdit = &pendingRelativeTransformEdit();
 		auto& selection = editorState.selection();
 		RuntimeEditorRenderResourceAdapter::ensureDefaultSelection(context.renderResources, selection);
-		GL_EDITOR::drawHierarchyPanel(editorContext, selection);
-		GL_EDITOR::drawAssetBrowserPanel(editorContext, selection);
-		GL_EDITOR::drawSelectionInspectorPanel(editorContext, selection);
-	}
+    GL_EDITOR::drawHierarchyPanel(editorContext, selection);
+    GL_EDITOR::drawAssetBrowserPanel(editorContext, selection);
+    GL_EDITOR::drawSelectionInspectorPanel(editorContext, selection);
+
+    // Prompt-style inspector fields commit when editing settles: Enter or
+    // focus loss makes ImGui report no active item, then the staged value
+    // becomes exactly one SetRelativeTransformCommand. Escape discards it.
+    GL_EDITOR::PendingRelativeTransformEdit& pendingTransform = pendingRelativeTransformEdit();
+    if (pendingTransform.active)
+    {
+      if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+      {
+        discardPendingRelativeTransformEdit(editorState);
+        editorState.setEditStatus("Transform edit discarded");
+      }
+      else if (!ImGui::IsAnyItemActive())
+      {
+        flushPendingRelativeTransformEdit(editorState);
+      }
+    }
+  }
 }

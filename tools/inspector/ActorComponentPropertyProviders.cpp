@@ -10,6 +10,7 @@
 #include "../../framework/object.h"
 #include "../../light/light.h"
 #include "../../mesh/mesh.h"
+#include "../editor/EditorPropertyCommands.h"
 #include "../editor/EditorSelectionState.h"
 #include "EngineWorldInspector.h"
 
@@ -164,6 +165,39 @@ namespace
 		builder.addReadOnlyBool("Transform Editable", canEditTransform);
 		if (canEditTransform)
 		{
+			const bool commandBased =
+				context.editCommands != nullptr && context.pendingTransformEdit != nullptr;
+			if (commandBased)
+			{
+				const auto addCommandField = [&](const char* label, GL_EDITOR::RelativeTransformField field) {
+					builder.addVec3(
+						label,
+						[sceneComponent, field, pending = context.pendingTransformEdit]() {
+							return GL_EDITOR::previewPendingRelativeTransformField(
+								pending,
+								*sceneComponent,
+								field,
+								GL_EDITOR::toGlmVec3(
+									GL_EDITOR::readRelativeTransformField(sceneComponent->getRelativeTransform(), field)
+								)
+							);
+						},
+						[sceneComponent, field, editCommands = context.editCommands, pending = context.pendingTransformEdit](glm::vec3 value) {
+							GL_EDITOR::stagePendingRelativeTransformField(
+								GL_EDITOR::RelativeTransformEditBridge{ editCommands, pending },
+								*sceneComponent,
+								field,
+								value
+							);
+						}
+					);
+				};
+				addCommandField("Relative Location", GL_EDITOR::RelativeTransformField::Location);
+				addCommandField("Relative Rotation", GL_EDITOR::RelativeTransformField::Rotation);
+				addCommandField("Relative Scale", GL_EDITOR::RelativeTransformField::Scale);
+			}
+			else
+			{
 			builder.addVec3(
 				"Relative Location",
 				[sceneComponent]() { return toGlmVec3(sceneComponent->getRelativeTransform().location); },
@@ -185,6 +219,7 @@ namespace
 					setSceneComponentScale(*sceneComponent, value, editTransactions);
 				}
 			);
+			}
 		}
 		else
 		{

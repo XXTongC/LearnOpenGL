@@ -18,6 +18,7 @@
 #include "../engine/AssetRegistry.h"
 #include "../engine/AssetSubsystem.h"
 #include "../engine/Engine.h"
+#include "../engine/PersistentIdPolicy.h"
 #include "../engine/Level.h"
 #include "../engine/World.h"
 #include "../engine/serialization/GeometrySource.h"
@@ -52,8 +53,14 @@
 #include "../tools/editor/EditorInputRouter.h"
 #include "../tools/editor/EditorPicking.h"
 #include "../tools/editor/EditorSelectionOverlay.h"
+#include "../tools/editor/EditorGizmo.h"
+#include "../tools/editor/EditorPropertyCommands.h"
 #include "../tools/Logger/LogManager.h"
 #include "../tools/sceneSetup/WorldSceneBuilder.h"
+#include "../tools/inspector/EngineWorldInspector.h"
+#include "../tools/inspector/PropertySchema.h"
+#include "../third_party/glm/glm.hpp"
+#include "../third_party/glm/gtc/matrix_transform.hpp"
 #include "AppRuntimeContext.h"
 #include "RuntimeReloadTransaction.h"
 #include "RuntimeSceneDocumentReload.h"
@@ -5167,6 +5174,482 @@ namespace
 			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
 		}
 	}
+
+	// FIX-3 (edit/selection-design.md §6 "高亮绘制与性能"): CPU pick latency
+	// benchmark in the Debug|x64 / MSVC / C++20 configuration.
+	//
+	// Dataset: 50 ordinary meshes plus 1200 visible instances (a single
+	// InstancedMesh with every instance inside the frustum), fixed camera and
+	// fixed PRNG seed. 100 warm-up queries, then 1000 recorded queries
+	// (500 hits / 500 empty points). The recorded latency wraps the whole
+	// `pickSceneAt` call (coordinate conversion, candidate walk, ray/AABB,
+	// nearest sort and key mapping). Gates: warm-cache p95 <= 2 ms, all hit
+	// queries hit, all miss queries miss, candidate count equals 1250.
+	// A second, densely overlapping layout (all objects and instances clustered
+	// near the view centre) is measured and reported without a gate.
+	void reportEditorPickPerf(GLframework::AppRuntimeContext& context)
+	{
+		using GL_EDITOR::EditorPickCandidate;
+		using GL_EDITOR::EditorPickClickOutcome;
+		using GL_EDITOR::EditorRect;
+		using GL_EDITOR::PickFrame;
+		using GL_EDITOR::ResolveStatus;
+
+		constexpr int kObjectCount = 50;
+		constexpr int kInstanceCount = 1200;
+		constexpr int kRecordedQueries = 1000;
+		constexpr int kWarmupQueries = 100;
+		constexpr int kDenseRecordedQueries = 300;
+		constexpr int kContentWidth = 1280;
+		constexpr int kContentHeight = 720;
+		constexpr double kBudgetP95Microseconds = 2000.0;
+		constexpr std::uint64_t kSeed = 0x9E3779B97F4A7C15ull;
+
+		struct Region
+		{
+			double x0{ 0.0 };
+			double y0{ 0.0 };
+			double x1{ 0.0 };
+			double y1{ 0.0 };
+		};
+		const Region wholeScreen{ 0.0, 0.0, static_cast<double>(kContentWidth), static_cast<double>(kContentHeight) };
+
+		struct Measurement
+		{
+			std::uint32_t candidates{ 0 };
+			std::uint32_t tested{ 0 };
+			std::uint32_t culled{ 0 };
+			std::uint32_t visibleInstances{ 0 };
+			int hitQueries{ 0 };
+			int missQueries{ 0 };
+			int recorded{ 0 };
+			double p50Us{ 0.0 };
+			double p95Us{ 0.0 };
+			double p99Us{ 0.0 };
+			double avgUs{ 0.0 };
+			double maxUs{ 0.0 };
+			double coldUs{ 0.0 };
+			bool hitAllHit{ false };
+			bool missAllMiss{ false };
+		};
+
+		// Template geometry/material borrowed from the prepared scene so the
+		// benchmark never has to invent a material that the renderer rejects.
+		std::shared_ptr<GLframework::Geometry> templateGeometry;
+		std::shared_ptr<GLframework::Material> templateMaterial;
+		const auto findTemplate = [&](const auto& self, const std::shared_ptr<GLframework::Object>& object) -> void
+		{
+			if (!object || templateGeometry)
+			{
+				return;
+			}
+			if (object->getType() == GLframework::ObjectType::Mesh
+				|| object->getType() == GLframework::ObjectType::InstancedMesh)
+			{
+				auto mesh = std::static_pointer_cast<GLframework::Mesh>(object);
+				if (mesh->getGeometry() && mesh->getGeometry()->getShader() && mesh->getMaterial())
+				{
+					templateGeometry = mesh->getGeometry();
+					templateMaterial = mesh->getMaterial();
+					return;
+				}
+			}
+			for (const auto& child : object->getChildren())
+			{
+				self(self, child);
+			}
+		};
+		if (context.renderResources.sceneOffScreen())
+		{
+			findTemplate(findTemplate, context.renderResources.sceneOffScreen());
+		}
+		if (!templateGeometry || !templateMaterial)
+		{
+			reportLine("Editor pick perf stats: templateReady=no, passed=no");
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+			return;
+		}
+
+		const auto objectGeometry = GLframework::Geometry::createBox(templateGeometry->getShader(), 1.0f, 1.0f, 1.0f);
+		const auto instanceGeometry = GLframework::Geometry::createBox(templateGeometry->getShader(), 1.0f, 1.0f, 1.0f);
+		if (!objectGeometry || !instanceGeometry)
+		{
+			reportLine("Editor pick perf stats: geometryReady=no, passed=no");
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+			return;
+		}
+
+		// Fixed camera looking at the origin from z = +14 (fov 60, 16:9).
+		PickFrame frame;
+		frame.valid = true;
+		frame.frameId = 1;
+		frame.documentGeneration = 7;
+		frame.contentWidth = kContentWidth;
+		frame.contentHeight = kContentHeight;
+		frame.dpiScale = 1.0f;
+		frame.contentRect = EditorRect{ 0.0, 0.0, static_cast<double>(kContentWidth), static_cast<double>(kContentHeight) };
+		frame.contentKey = "editor-scene";
+		const glm::mat4 viewMatrix = glm::lookAt(
+			glm::vec3(0.0f, 1.5f, 14.0f),
+			glm::vec3(0.0f, 0.0f, 0.0f),
+			glm::vec3(0.0f, 1.0f, 0.0f));
+		const glm::mat4 projectionMatrix = glm::perspective(
+			glm::radians(60.0f),
+			static_cast<float>(kContentWidth) / static_cast<float>(kContentHeight),
+			0.1f,
+			200.0f);
+		for (int row = 0; row < 4; ++row)
+		{
+			for (int column = 0; column < 4; ++column)
+			{
+				frame.viewMatrix[row * 4 + column] = viewMatrix[column][row];
+				frame.projectionMatrix[row * 4 + column] = projectionMatrix[column][row];
+			}
+		}
+		const glm::mat4 viewProjection = projectionMatrix * viewMatrix;
+
+		struct Scenario
+		{
+			std::shared_ptr<GLframework::Scene> scene{};
+			std::uint32_t visibleInstances{ 0 };
+		};
+
+		const auto buildScenario = [&](bool dense) -> Scenario
+		{
+			Scenario scenario;
+			scenario.scene = std::make_shared<GLframework::Scene>();
+			std::uint64_t rng = kSeed;
+			const auto next01 = [&rng]()
+			{
+				rng = rng * 6364136223846793005ull + 1442695040888963407ull;
+				return static_cast<float>((rng >> 33) & 0xFFFFFFu) / static_cast<float>(0x1000000u);
+			};
+			for (int index = 0; index < kObjectCount; ++index)
+			{
+				auto mesh = std::make_shared<GLframework::Mesh>(objectGeometry, templateMaterial);
+				if (dense)
+				{
+					mesh->setPosition(glm::vec3((next01() - 0.5f) * 0.6f, (next01() - 0.5f) * 0.6f, -1.0f - next01() * 1.5f));
+				}
+				else
+				{
+					const int column = index % 10;
+					const int row = index / 10;
+					mesh->setPosition(glm::vec3(
+						(static_cast<float>(column) - 4.5f) * 1.6f,
+						(static_cast<float>(row) - 2.0f) * 1.5f + 0.5f,
+						-1.0f));
+				}
+				mesh->setScale(glm::vec3(0.9f));
+				mesh->setSerialId(GLframework::Object::allocateSerialId());
+				scenario.scene->addChild(mesh);
+			}
+			std::vector<glm::mat4> matrices;
+			matrices.reserve(static_cast<std::size_t>(kInstanceCount));
+			for (int index = 0; index < kInstanceCount; ++index)
+			{
+				glm::vec3 position;
+				float scale = 0.25f;
+				if (dense)
+				{
+					position = glm::vec3((next01() - 0.5f) * 0.5f, (next01() - 0.5f) * 0.5f, -2.5f - next01() * 2.0f);
+					scale = 0.3f;
+				}
+				else
+				{
+					const int column = index % 40;
+					const int row = index / 40;
+					position = glm::vec3(
+						(static_cast<float>(column) - 19.5f) * 0.28f,
+						(static_cast<float>(row) - 14.5f) * 0.28f + 0.5f,
+						-3.0f - static_cast<float>((index * 13) % 5) * 0.05f);
+				}
+				matrices.push_back(glm::translate(glm::mat4(1.0f), position) * glm::scale(glm::mat4(1.0f), glm::vec3(scale)));
+			}
+			auto host = std::make_shared<GLframework::InstancedMesh>(instanceGeometry, templateMaterial, static_cast<unsigned int>(kInstanceCount));
+			host->setSerialId(GLframework::Object::allocateSerialId());
+			host->setInstanceSet(matrices);
+			scenario.scene->addChild(host);
+			scenario.visibleInstances = static_cast<std::uint32_t>(host->getVisibleInstanceIndices().size());
+			return scenario;
+		};
+
+		const auto percentile = [](const std::vector<double>& sorted, double fraction) -> double
+		{
+			if (sorted.empty())
+			{
+				return 0.0;
+			}
+			std::size_t index = static_cast<std::size_t>(std::ceil(fraction * static_cast<double>(sorted.size())));
+			if (index == 0)
+			{
+				return sorted.front();
+			}
+			return sorted[std::min(index - 1, sorted.size() - 1)];
+		};
+
+		const auto measure = [&](Scenario& scenario, const Region& hitRegion, int recorded, Measurement& out) -> bool
+		{
+			out = Measurement{};
+			out.recorded = recorded;
+			out.visibleInstances = scenario.visibleInstances;
+			const int halfHits = recorded / 2;
+			const int halfMisses = recorded - halfHits;
+			std::uint64_t rng = kSeed ^ 0x5DEECE66Dull;
+			const auto nextU32 = [&rng]()
+			{
+				rng = rng * 6364136223846793005ull + 1442695040888963407ull;
+				return static_cast<std::uint32_t>(rng >> 32);
+			};
+			std::vector<std::pair<double, double>> hitPoints;
+			std::vector<std::pair<double, double>> missPoints;
+			hitPoints.reserve(static_cast<std::size_t>(halfHits));
+			missPoints.reserve(static_cast<std::size_t>(halfMisses));
+			bool coldCaptured = false;
+			const int kMaxHitAttempts = 30000;
+			const int kMaxMissAttempts = 20000;
+			int hitAttempts = 0;
+			int missAttempts = 0;
+			while (static_cast<int>(hitPoints.size()) < halfHits && hitAttempts < kMaxHitAttempts)
+			{
+				++hitAttempts;
+				const double x = hitRegion.x0 + (hitRegion.x1 - hitRegion.x0) * static_cast<double>(nextU32() % 100000u) / 100000.0;
+				const double y = hitRegion.y0 + (hitRegion.y1 - hitRegion.y0) * static_cast<double>(nextU32() % 100000u) / 100000.0;
+				const auto started = std::chrono::steady_clock::now();
+				const EditorPickClickOutcome outcome = GL_EDITOR::pickSceneAt(frame, x, y, scenario.scene);
+				const double elapsed = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - started).count();
+				if (!coldCaptured)
+				{
+					out.coldUs = elapsed;
+					coldCaptured = true;
+				}
+				if (outcome.result.status == ResolveStatus::Hit)
+				{
+					hitPoints.emplace_back(x, y);
+				}
+			}
+			while (static_cast<int>(missPoints.size()) < halfMisses && missAttempts < kMaxMissAttempts)
+			{
+				++missAttempts;
+				const double x = static_cast<double>(nextU32() % static_cast<std::uint32_t>(kContentWidth));
+				const double y = static_cast<double>(nextU32() % static_cast<std::uint32_t>(kContentHeight));
+				const auto started = std::chrono::steady_clock::now();
+				const EditorPickClickOutcome outcome = GL_EDITOR::pickSceneAt(frame, x, y, scenario.scene);
+				const double elapsed = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - started).count();
+				if (!coldCaptured)
+				{
+					out.coldUs = elapsed;
+					coldCaptured = true;
+				}
+				if (outcome.result.status == ResolveStatus::Miss)
+				{
+					missPoints.emplace_back(x, y);
+				}
+			}
+			if (static_cast<int>(hitPoints.size()) < halfHits || static_cast<int>(missPoints.size()) < halfMisses)
+			{
+				return false;
+			}
+
+			// Warm-up: alternate hit and empty points, excluded from statistics.
+			for (int index = 0; index < kWarmupQueries; ++index)
+			{
+				const bool wantHit = (index % 2) == 0;
+				const auto& point = wantHit
+					? hitPoints[static_cast<std::size_t>(index / 2) % hitPoints.size()]
+					: missPoints[static_cast<std::size_t>(index / 2) % missPoints.size()];
+				(void)GL_EDITOR::pickSceneAt(frame, point.first, point.second, scenario.scene);
+			}
+
+			std::vector<double> samples;
+			samples.reserve(static_cast<std::size_t>(recorded));
+			bool allHit = true;
+			bool allMiss = true;
+			bool capturedCounts = false;
+			for (int index = 0; index < recorded; ++index)
+			{
+				const bool wantHit = (index % 2) == 0;
+				const auto& point = wantHit
+					? hitPoints[static_cast<std::size_t>(index / 2) % hitPoints.size()]
+					: missPoints[static_cast<std::size_t>(index / 2) % missPoints.size()];
+				const auto started = std::chrono::steady_clock::now();
+				const EditorPickClickOutcome outcome = GL_EDITOR::pickSceneAt(frame, point.first, point.second, scenario.scene);
+				const double elapsed = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - started).count();
+				samples.push_back(elapsed);
+				if (!capturedCounts)
+				{
+					capturedCounts = true;
+					out.candidates = outcome.result.candidateCount;
+					out.tested = outcome.result.testedCount;
+					out.culled = outcome.result.frustumCulledCount;
+				}
+				if (wantHit)
+				{
+					++out.hitQueries;
+					if (outcome.result.status != ResolveStatus::Hit)
+					{
+						allHit = false;
+					}
+				}
+				else
+				{
+					++out.missQueries;
+					if (outcome.result.status != ResolveStatus::Miss)
+					{
+						allMiss = false;
+					}
+				}
+			}
+			std::sort(samples.begin(), samples.end());
+			out.p50Us = percentile(samples, 0.50);
+			out.p95Us = percentile(samples, 0.95);
+			out.p99Us = percentile(samples, 0.99);
+			double sum = 0.0;
+			for (const double value : samples)
+			{
+				sum += value;
+			}
+			out.avgUs = sum / static_cast<double>(samples.size());
+			out.maxUs = samples.back();
+			out.hitAllHit = allHit;
+			out.missAllMiss = allMiss;
+			return true;
+		};
+
+		Scenario mainScenario = buildScenario(false);
+		Scenario denseScenario = buildScenario(true);
+		Measurement main{};
+		Measurement dense{};
+		const bool mainOk = measure(mainScenario, wholeScreen, kRecordedQueries, main);
+		// Dense layout: objects and instances overlap near the view centre; hits
+		// are sampled from a small centre region, misses from the whole screen.
+		const bool denseOk = measure(denseScenario, Region{ 600.0, 310.0, 680.0, 390.0 }, kDenseRecordedQueries, dense);
+
+		// Candidate collection / index walk cost, averaged over 50 runs on the
+		// warm main scenario.
+		double collectUs = 0.0;
+		{
+			constexpr int kCollectRuns = 50;
+			std::vector<EditorPickCandidate> candidates;
+			std::string collectError;
+			const auto started = std::chrono::steady_clock::now();
+			for (int index = 0; index < kCollectRuns; ++index)
+			{
+				GL_EDITOR::collectScenePickCandidates(mainScenario.scene, frame.documentGeneration, candidates, &collectError);
+			}
+			collectUs = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - started).count() / static_cast<double>(kCollectRuns);
+		}
+
+		// Overlay segment build cost (CPU half of "overlay draw"; the ImGui
+		// submission half needs a UI context and is not available headless).
+		double overlayUs = 0.0;
+		{
+			constexpr int kOverlayRuns = 100;
+			std::vector<GL_EDITOR::EditorOverlayBox> boxes;
+			GL_EDITOR::EditorOverlayBox box;
+			box.localMin = objectGeometry->getBoundsMin();
+			box.localMax = objectGeometry->getBoundsMax();
+			box.worldMatrix = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.5f, -1.0f)) * glm::scale(glm::mat4(1.0f), glm::vec3(0.9f));
+			box.primary = true;
+			boxes.push_back(box);
+			const auto started = std::chrono::steady_clock::now();
+			for (int index = 0; index < kOverlayRuns; ++index)
+			{
+				(void)GL_EDITOR::buildSelectionOverlaySegments(viewProjection, frame.contentRect, boxes);
+			}
+			overlayUs = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - started).count() / static_cast<double>(kOverlayRuns);
+		}
+
+		// Snapshot build cost: copying the displayed frame's matrices is the
+		// whole headless part of PickFrame capture.
+		double snapshotUs = 0.0;
+		{
+			constexpr int kSnapshotRuns = 1000;
+			PickFrame copy = frame;
+			const auto started = std::chrono::steady_clock::now();
+			for (int index = 0; index < kSnapshotRuns; ++index)
+			{
+				copy = frame;
+			}
+			snapshotUs = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - started).count() / static_cast<double>(kSnapshotRuns);
+		}
+
+		const auto usText = [](double value) -> std::string
+		{
+			return std::to_string(static_cast<long long>(std::llround(value)));
+		};
+
+		const bool mainGate = mainOk
+			&& main.hitAllHit
+			&& main.missAllMiss
+			&& main.candidates == static_cast<std::uint32_t>(kObjectCount + kInstanceCount)
+			&& main.tested > 0
+			&& main.visibleInstances == static_cast<std::uint32_t>(kInstanceCount)
+			&& main.p95Us <= kBudgetP95Microseconds;
+		const bool passed = mainGate;
+
+		std::string buildText =
+#ifdef NDEBUG
+			"Release";
+#else
+			"Debug";
+#endif
+		buildText +=
+#ifdef _WIN64
+			"|x64";
+#else
+			"|x86";
+#endif
+		// MSVC keeps __cplusplus at 199711 unless /Zc:__cplusplus is passed; use
+		// _MSVC_LANG for the real language level of this translation unit.
+#ifdef _MSVC_LANG
+		const long languageLevel = _MSVC_LANG;
+#else
+		const long languageLevel = __cplusplus;
+#endif
+		buildText += "|MSVC" + std::to_string(_MSC_VER) + "|C++" + std::to_string(languageLevel / 100 % 100);
+
+		reportLine("Editor pick perf stats: build=" + buildText
+			+ ", layout=50 meshes + 1200 instances (1 InstancedMesh, all visible), treeDepth=2, cache=warm"
+			+ ", objects=" + std::to_string(kObjectCount)
+			+ ", instances=" + std::to_string(kInstanceCount)
+			+ ", visibleInstances=" + std::to_string(main.visibleInstances)
+			+ ", candidates=" + std::to_string(main.candidates)
+			+ ", tested=" + std::to_string(main.tested)
+			+ ", culled=" + std::to_string(main.culled)
+			+ ", hitQueries=" + std::to_string(main.hitQueries)
+			+ ", missQueries=" + std::to_string(main.missQueries)
+			+ ", warmupQueries=" + std::to_string(kWarmupQueries)
+			+ ", recordedQueries=" + std::to_string(main.recorded)
+			+ ", p50Us=" + usText(main.p50Us)
+			+ ", p95Us=" + usText(main.p95Us)
+			+ ", p99Us=" + usText(main.p99Us)
+			+ ", avgUs=" + usText(main.avgUs)
+			+ ", maxUs=" + usText(main.maxUs)
+			+ ", coldUs=" + usText(main.coldUs)
+			+ ", collectUs=" + usText(collectUs)
+			+ ", snapshotUs=" + usText(snapshotUs)
+			+ ", overlaySegmentUs=" + usText(overlayUs)
+			+ ", denseQueries=" + std::to_string(dense.recorded)
+			+ ", denseCandidates=" + std::to_string(dense.candidates)
+			+ ", denseP50Us=" + usText(dense.p50Us)
+			+ ", denseP95Us=" + usText(dense.p95Us)
+			+ ", denseP99Us=" + usText(dense.p99Us)
+			+ ", denseMaxUs=" + usText(dense.maxUs)
+			+ ", denseColdUs=" + usText(dense.coldUs)
+			+ ", denseHitAllHit=" + yesNo(dense.hitAllHit)
+			+ ", budgetP95Us=" + usText(kBudgetP95Microseconds)
+			+ ", hitAllHit=" + yesNo(main.hitAllHit)
+			+ ", missAllMiss=" + yesNo(main.missAllMiss)
+			+ ", mainMeasured=" + yesNo(mainOk)
+			+ ", denseMeasured=" + yesNo(denseOk)
+			+ ", snapshotBuild=measured, queue=N/A(headless), selectionNotify=N/A(headless), overlayDraw=N/A(headless; GUI status bar measured 237-312 us in Debug), releaseToPresent=N/A(headless)"
+			+ ", passed=" + yesNo(passed));
+		if (!passed)
+		{
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+		}
+	}
 }
 
 namespace
@@ -5591,6 +6074,1297 @@ namespace
 			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
 		}
 	}
+
+	// F5-G: translate/rotate/scale gizmo controller, driven by synthetic pointer
+	// coordinates against a real writable GLengine::World. No GL context or
+	// window is required: the handle layout, hit testing, drag math and the
+	// EditGesture/EditCommandStack round trip are all deterministic.
+	void reportEditorGizmo()
+	{
+		using namespace GL_EDITOR;
+
+		bool layoutOk = false;
+		bool handleHitPriority = false;
+		bool readonlyNoHandle = false;
+		bool instancedNoHandle = false;
+		bool emptyTargetNoHandle = false;
+		bool axisTranslate = false;
+		bool planeTranslate = false;
+		bool rotateOk = false;
+		bool scaleAxis = false;
+		bool scaleUniform = false;
+		bool cameraDragSuppressed = false;
+		bool escapeRollsBack = false;
+		bool focusLossRollsBack = false;
+		bool duplicateEndRejected = false;
+		bool undoOnce = false;
+		bool redoRestores = false;
+		bool generationInvalidates = false;
+		bool staleTargetRejected = false;
+		bool nestedMirror = false;
+
+		GLengine::World world("Editor Gizmo Probe");
+		GLengine::Level* level = world.getPersistentLevel();
+		if (level != nullptr)
+		{
+			std::shared_ptr<GLframework::Object> object = std::make_shared<GLframework::Object>();
+			object->setType(GLframework::ObjectType::Object);
+			object->setName("Gizmo Probe Object");
+			GLengine::Actor& actor = level->spawnActor<GLengine::Actor>("Gizmo Probe Actor");
+			GLengine::LegacyObjectComponent& component =
+				actor.createComponent<GLengine::LegacyObjectComponent>(object, "Gizmo Probe Component");
+
+			const glm::mat4 viewMatrix = glm::lookAt(
+				glm::vec3(0.0f, 4.0f, 10.0f),
+				glm::vec3(0.0f),
+				glm::vec3(0.0f, 1.0f, 0.0f)
+			);
+			const glm::mat4 projectionMatrix = glm::perspective(
+				glm::radians(60.0f),
+				800.0f / 600.0f,
+				0.1f,
+				100.0f
+			);
+			EditorRect contentRect{};
+			contentRect.x = 0.0;
+			contentRect.y = 0.0;
+			contentRect.width = 800.0;
+			contentRect.height = 600.0;
+
+			EditorGizmoView view{};
+			view.valid = true;
+			view.documentGeneration = sharedDocumentGeneration();
+			view.contentRect = contentRect;
+			view.view = viewMatrix;
+			view.projection = projectionMatrix;
+
+			const auto projectWorld = [&viewMatrix, &projectionMatrix, &contentRect](
+				const glm::vec3& worldPoint, glm::vec2& outScreen) -> bool
+			{
+				const glm::vec4 clip = projectionMatrix * viewMatrix * glm::vec4(worldPoint, 1.0f);
+				if (!(clip.w > 1.0e-6f))
+				{
+					return false;
+				}
+				const glm::vec3 ndc = glm::vec3(clip) / clip.w;
+				outScreen.x = static_cast<float>(contentRect.x + (ndc.x * 0.5 + 0.5) * contentRect.width);
+				outScreen.y = static_cast<float>(contentRect.y + (0.5 - ndc.y * 0.5) * contentRect.height);
+				return std::isfinite(outScreen.x) && std::isfinite(outScreen.y);
+			};
+
+			EditorGizmoTarget target{};
+			const bool resolved = resolveEditorGizmoTarget(&world, true, object, &target);
+			EditorGizmoScreenLayout layout{};
+			const bool layoutValid = resolved
+				&& computeEditorGizmoScreenLayout(view, target.worldPosition, &layout);
+			const glm::vec2 pivot = layout.pivot;
+			const glm::vec2 tipX = layout.axisTip[0];
+			const glm::vec2 tipY = layout.axisTip[1];
+			const glm::vec2 tipZ = layout.axisTip[2];
+
+			layoutOk = layoutValid
+				&& nearlyEqual(pivot.x, 400.0f, 1.0e-2f)
+				&& nearlyEqual(pivot.y, 300.0f, 1.0e-2f)
+				&& nearlyEqual(tipX.x - pivot.x, kEditorGizmoAxisLogicalPixels, 0.05f)
+				&& nearlyEqual(tipX.y, pivot.y, 0.05f)
+				&& tipY.y < pivot.y - 40.0f
+				&& tipZ.y > pivot.y + 10.0f
+				&& layout.axisWorldLength > 0.5f
+				&& layout.ringRadiusWorld > 0.5f
+				&& nearlyEqual(layout.pixelsPerWorldUnit * layout.axisWorldLength, kEditorGizmoAxisLogicalPixels, 1.0e-2f);
+
+			EditCommandStack stack;
+			EditorGizmoController controller(stack);
+			const auto resetTarget = [&]()
+			{
+				component.setRelativeTransform(GLengine::Transform{});
+				stack.clear();
+				resolveEditorGizmoTarget(&world, true, object, &target);
+			};
+			const auto readBack = [&](EditorGizmoTarget& fresh) -> bool
+			{
+				return resolveEditorGizmoTarget(&world, true, object, &fresh);
+			};
+
+			const glm::vec2 planeCenterXY = pivot
+				+ ((tipX - pivot) + (tipY - pivot)) * 0.43f;
+			const float ringRadius = layout.ringRadiusWorld;
+			const glm::vec3 ringPointZ(
+				std::cos(glm::radians(45.0f)) * ringRadius,
+				std::sin(glm::radians(45.0f)) * ringRadius,
+				0.0f
+			);
+			glm::vec2 ringScreenZ(0.0f);
+			const bool ringProjected = projectWorld(ringPointZ, ringScreenZ);
+
+			const EditorGizmoHit hitX = pickEditorGizmoHandle(
+				view, EditorGizmoMode::Translate, target.worldPosition, tipX.x, tipX.y);
+			const EditorGizmoHit hitXY = pickEditorGizmoHandle(
+				view, EditorGizmoMode::Translate, target.worldPosition, planeCenterXY.x, planeCenterXY.y);
+			const EditorGizmoHit hitRing = pickEditorGizmoHandle(
+				view, EditorGizmoMode::Rotate, target.worldPosition, ringScreenZ.x, ringScreenZ.y);
+			const EditorGizmoHit hitCenter = pickEditorGizmoHandle(
+				view, EditorGizmoMode::Scale, target.worldPosition, pivot.x, pivot.y);
+			const EditorGizmoHit hitFar = pickEditorGizmoHandle(
+				view, EditorGizmoMode::Translate, target.worldPosition, 30.0f, 30.0f);
+			const EditorGizmoHit hitZero = pickEditorGizmoHandle(
+				view, EditorGizmoMode::Translate, target.worldPosition, 20.0f, 20.0f);
+
+			handleHitPriority = layoutOk
+				&& hitX.handle == EditorGizmoHandle::TranslateX
+				&& hitXY.handle == EditorGizmoHandle::TranslateXY
+				&& ringProjected && hitRing.handle == EditorGizmoHandle::RotateZ
+				&& hitCenter.handle == EditorGizmoHandle::ScaleUniform
+				&& !hitFar.hit()
+				&& !hitZero.hit();
+
+			// Read-only mirror: the gate rejects both hit testing and drag start.
+			EditorGizmoTarget readonlyTarget{};
+			const bool readonlyResolved = resolveEditorGizmoTarget(&world, false, object, &readonlyTarget);
+			std::string readonlyError;
+			const bool readonlyBegan = controller.beginDrag(
+				view, readonlyTarget, EditorGizmoHandle::TranslateX, tipX.x, tipX.y, &readonlyError);
+			const EditorGizmoHit readonlyHit = controller.hitTest(view, readonlyTarget, tipX.x, tipX.y);
+			readonlyNoHandle = readonlyResolved && !readonlyTarget.writable && !readonlyBegan
+				&& readonlyError == "target-readonly" && !readonlyHit.hit();
+
+			// Instanced meshes (real GPU instances) are never gizmo targets.
+			std::shared_ptr<GLframework::Object> instancedObject = std::make_shared<GLframework::Object>();
+			instancedObject->setType(GLframework::ObjectType::InstancedMesh);
+			instancedObject->setName("Gizmo Probe Instanced");
+			GLengine::Actor& instancedActor = level->spawnActor<GLengine::Actor>("Gizmo Probe Instanced Actor");
+			instancedActor.createComponent<GLengine::LegacyObjectComponent>(instancedObject, "Gizmo Probe Instanced Component");
+			EditorGizmoTarget instancedTarget{};
+			const bool instancedResolved = resolveEditorGizmoTarget(&world, true, instancedObject, &instancedTarget);
+			const EditorGizmoHit instancedHit = controller.hitTest(view, instancedTarget, tipX.x, tipX.y);
+			instancedNoHandle = instancedResolved && !instancedTarget.writable && !instancedHit.hit();
+
+			// No selection / no target: hit testing and drag start both refuse.
+			EditorGizmoTarget emptyTarget{};
+			const EditorGizmoHit emptyHit = controller.hitTest(view, emptyTarget, pivot.x, pivot.y);
+			std::string emptyError;
+			const bool emptyBegan = controller.beginDrag(
+				view, emptyTarget, EditorGizmoHandle::TranslateX, tipX.x, tipX.y, &emptyError);
+			emptyTargetNoHandle = !emptyHit.hit() && !emptyBegan && emptyError == "target-readonly";
+
+			// Translate along X: dragging half the projected axis length moves
+			// the object half the axis' world length, along world X only.
+			{
+				resetTarget();
+				const std::size_t depthBefore = stack.getDepth();
+				const glm::vec2 release = tipX + (tipX - pivot) * 0.5f;
+				std::string error;
+				const bool began = controller.beginDrag(
+					view, target, EditorGizmoHandle::TranslateX, tipX.x, tipX.y, &error);
+				const EditorGizmoDragResult moved = controller.updateDrag(release.x, release.y);
+				EditorGizmoTarget fresh{};
+				const float expectedX = 0.5f * layout.axisWorldLength;
+				const glm::vec3 expectedDelta(expectedX, 0.0f, 0.0f);
+				const bool previewOk = began && moved.ok && readBack(fresh) && controller.active()
+					&& glm::length(fresh.relativeLocation - expectedDelta) < 1.0e-3f
+					&& glm::length(fresh.worldPosition - expectedDelta) < 1.0e-3f
+					&& glm::length(controller.lastWorldDelta() - expectedDelta) < 1.0e-3f;
+				const EditorGizmoDragResult ended = controller.endDrag();
+				const bool committed = ended.ok && ended.changed && stack.getDepth() == depthBefore + 1;
+				const bool undone = stack.undo() && readBack(fresh)
+					&& glm::length(fresh.relativeLocation) < 1.0e-4f
+					&& glm::length(fresh.worldPosition) < 1.0e-4f;
+				axisTranslate = previewOk && committed && undone;
+			}
+
+			// Translate on the XY plane: the drag follows the cursor on the
+			// plane through the object, with no Z component.
+			{
+				resetTarget();
+				const std::size_t depthBefore = stack.getDepth();
+				const glm::vec2 release = planeCenterXY + glm::vec2(30.0f, 20.0f);
+				std::string error;
+				const bool began = controller.beginDrag(
+					view, target, EditorGizmoHandle::TranslateXY, planeCenterXY.x, planeCenterXY.y, &error);
+				const EditorGizmoDragResult moved = controller.updateDrag(release.x, release.y);
+				EditorGizmoTarget fresh{};
+				const bool refreshed = readBack(fresh);
+				const glm::vec3 delta = fresh.relativeLocation;
+				const float worldPerPixel = 1.0f / layout.pixelsPerWorldUnit;
+				const bool previewOk = began && moved.ok && refreshed
+					&& std::fabs(delta.z) < 1.0e-4f
+					&& delta.x > 0.0f && delta.y < 0.0f
+					&& std::fabs(delta.x - 30.0f * worldPerPixel) < 0.12f
+					&& std::fabs(delta.y + 20.0f * worldPerPixel) < 0.12f
+					&& glm::length(fresh.worldPosition - delta) < 1.0e-3f
+					&& glm::length(controller.lastWorldDelta() - delta) < 1.0e-3f;
+				const EditorGizmoDragResult ended = controller.endDrag();
+				const bool committed = ended.ok && ended.changed && stack.getDepth() == depthBefore + 1;
+				const bool undone = stack.undo() && stack.getDepth() == depthBefore;
+				planeTranslate = previewOk && committed && undone;
+			}
+
+			// Rotate around world Z: a +90 degree screen sweep is a -90 degree
+			// world rotation (camera in front, +Z axis pointing at the viewer).
+			controller.setMode(EditorGizmoMode::Rotate);
+			{
+				resetTarget();
+				const std::size_t depthBefore = stack.getDepth();
+				const glm::vec2 rel = ringScreenZ - pivot;
+				const glm::vec2 release = pivot + glm::vec2(-rel.y, rel.x);
+				std::string error;
+				const bool began = controller.beginDrag(
+					view, target, EditorGizmoHandle::RotateZ, ringScreenZ.x, ringScreenZ.y, &error);
+				const EditorGizmoDragResult moved = controller.updateDrag(release.x, release.y);
+				EditorGizmoTarget fresh{};
+				const bool previewOk = began && moved.ok && ringProjected && readBack(fresh)
+					&& std::fabs(fresh.relativeRotation.z + 90.0f) < 0.05f
+					&& std::fabs(fresh.relativeRotation.x) < 1.0e-3f
+					&& std::fabs(fresh.relativeRotation.y) < 1.0e-3f
+					&& std::fabs(object->getModelMatrix()[0][0]) < 0.05f
+					&& std::fabs(object->getModelMatrix()[0][1] + 1.0f) < 0.05f
+					&& std::fabs(object->getModelMatrix()[1][0] - 1.0f) < 0.05f
+					&& std::fabs(object->getModelMatrix()[1][1]) < 0.05f;
+				const EditorGizmoDragResult ended = controller.endDrag();
+				const bool committed = ended.ok && ended.changed && stack.getDepth() == depthBefore + 1;
+				const bool undone = stack.undo() && readBack(fresh)
+					&& std::fabs(fresh.relativeRotation.z) < 1.0e-3f;
+				rotateOk = previewOk && committed && undone;
+			}
+
+			// Scale along X: half the projected axis doubles half of it -> 1.5.
+			controller.setMode(EditorGizmoMode::Scale);
+			{
+				resetTarget();
+				const std::size_t depthBefore = stack.getDepth();
+				const glm::vec2 release = tipX + (tipX - pivot) * 0.5f;
+				std::string error;
+				const bool began = controller.beginDrag(
+					view, target, EditorGizmoHandle::ScaleX, tipX.x, tipX.y, &error);
+				const EditorGizmoDragResult moved = controller.updateDrag(release.x, release.y);
+				EditorGizmoTarget fresh{};
+				const bool previewOk = began && moved.ok && readBack(fresh)
+					&& std::fabs(fresh.relativeScale.x - 1.5f) < 1.0e-3f
+					&& std::fabs(fresh.relativeScale.y - 1.0f) < 1.0e-3f
+					&& std::fabs(fresh.relativeScale.z - 1.0f) < 1.0e-3f;
+				const EditorGizmoDragResult ended = controller.endDrag();
+				const bool committed = ended.ok && ended.changed && stack.getDepth() == depthBefore + 1;
+				const bool undone = stack.undo() && readBack(fresh)
+					&& std::fabs(fresh.relativeScale.x - 1.0f) < 1.0e-3f;
+				scaleAxis = previewOk && committed && undone;
+			}
+
+			// Uniform scale: dragging 42 logical pixels up from the centre is
+			// half of the 84 pixel axis length -> factor 1.5 on every axis.
+			{
+				resetTarget();
+				const std::size_t depthBefore = stack.getDepth();
+				std::string error;
+				const bool began = controller.beginDrag(
+					view, target, EditorGizmoHandle::ScaleUniform, pivot.x, pivot.y, &error);
+				const EditorGizmoDragResult moved = controller.updateDrag(pivot.x, pivot.y - 42.0f);
+				EditorGizmoTarget fresh{};
+				const bool previewOk = began && moved.ok && readBack(fresh)
+					&& std::fabs(fresh.relativeScale.x - 1.5f) < 1.0e-3f
+					&& std::fabs(fresh.relativeScale.y - 1.5f) < 1.0e-3f
+					&& std::fabs(fresh.relativeScale.z - 1.5f) < 1.0e-3f;
+				const EditorGizmoDragResult ended = controller.endDrag();
+				const bool committed = ended.ok && ended.changed && stack.getDepth() == depthBefore + 1;
+				const bool undone = stack.undo() && readBack(fresh)
+					&& std::fabs(fresh.relativeScale.x - 1.0f) < 1.0e-3f;
+				scaleUniform = previewOk && committed && undone;
+			}
+
+			// Many preview frames, one command: one undo restores the start and
+			// one redo restores the final value.
+			controller.setMode(EditorGizmoMode::Translate);
+			{
+				resetTarget();
+				const std::size_t depthBefore = stack.getDepth();
+				const glm::vec2 deltaPx = (tipX - pivot) * 0.5f;
+				std::string error;
+				bool movedAll = controller.beginDrag(
+					view, target, EditorGizmoHandle::TranslateX, tipX.x, tipX.y, &error);
+				for (int step = 1; step <= 6; ++step)
+				{
+					const float t = static_cast<float>(step) / 6.0f;
+					movedAll = movedAll && controller.updateDrag(tipX.x + deltaPx.x * t, tipX.y + deltaPx.y * t).ok;
+				}
+				const EditorGizmoDragResult ended = controller.endDrag();
+				const bool singleCommand = movedAll && ended.ok && ended.changed
+					&& stack.getDepth() == depthBefore + 1;
+				const float expectedX = 0.5f * layout.axisWorldLength;
+				EditorGizmoTarget fresh{};
+				const bool undone = stack.undo() && stack.getDepth() == depthBefore
+					&& readBack(fresh) && std::fabs(fresh.relativeLocation.x) < 1.0e-4f;
+				const bool redone = stack.redo() && stack.getDepth() == depthBefore + 1
+					&& readBack(fresh) && std::fabs(fresh.relativeLocation.x - expectedX) < 1.0e-3f;
+				undoOnce = singleCommand && undone;
+				redoRestores = redone;
+				stack.undo();
+			}
+
+			// Escape: the preview is rolled back, no command is pushed.
+			{
+				resetTarget();
+				const std::size_t depthBefore = stack.getDepth();
+				std::string error;
+				const bool began = controller.beginDrag(
+					view, target, EditorGizmoHandle::TranslateX, tipX.x, tipX.y, &error);
+				const EditorGizmoDragResult moved = controller.updateDrag(tipX.x + 24.0f, tipX.y);
+				EditorGizmoTarget fresh{};
+				const bool previewMoved = moved.ok && readBack(fresh) && fresh.relativeLocation.x > 0.1f;
+				const bool cancelled = controller.cancelDrag("escape");
+				const bool rolledBack = readBack(fresh)
+					&& glm::length(fresh.relativeLocation) < 1.0e-4f
+					&& glm::length(fresh.worldPosition) < 1.0e-4f;
+				escapeRollsBack = began && previewMoved && cancelled && rolledBack
+					&& !controller.active() && stack.getDepth() == depthBefore
+					&& controller.lastCancelReason() == "escape";
+			}
+
+			// Focus loss: same rollback contract with the focus-loss reason.
+			{
+				resetTarget();
+				const std::size_t depthBefore = stack.getDepth();
+				std::string error;
+				const bool began = controller.beginDrag(
+					view, target, EditorGizmoHandle::TranslateX, tipX.x, tipX.y, &error);
+				const EditorGizmoDragResult moved = controller.updateDrag(tipX.x + 24.0f, tipX.y);
+				EditorGizmoTarget fresh{};
+				const bool previewMoved = moved.ok && readBack(fresh) && fresh.relativeLocation.x > 0.1f;
+				const bool cancelled = controller.cancelDrag("window-focus-lost");
+				const bool rolledBack = readBack(fresh)
+					&& glm::length(fresh.relativeLocation) < 1.0e-4f;
+				focusLossRollsBack = began && previewMoved && cancelled && rolledBack
+					&& !controller.active() && stack.getDepth() == depthBefore
+					&& controller.lastCancelReason() == "window-focus-lost";
+			}
+
+			// Duplicate end / update after end: rejected without a second push.
+			{
+				resetTarget();
+				const std::size_t depthBefore = stack.getDepth();
+				std::string error;
+				const bool began = controller.beginDrag(
+					view, target, EditorGizmoHandle::TranslateX, tipX.x, tipX.y, &error);
+				const EditorGizmoDragResult moved = controller.updateDrag(tipX.x + 24.0f, tipX.y);
+				const EditorGizmoDragResult firstEnd = controller.endDrag();
+				const EditorGizmoDragResult secondEnd = controller.endDrag();
+				const EditorGizmoDragResult lateUpdate = controller.updateDrag(tipX.x + 30.0f, tipX.y);
+				duplicateEndRejected = began && moved.ok && firstEnd.ok && firstEnd.changed
+					&& !secondEnd.ok && secondEnd.reason == "no-active-drag"
+					&& !lateUpdate.ok && lateUpdate.reason == "no-active-drag"
+					&& stack.getDepth() == depthBefore + 1 && !controller.active();
+				stack.undo();
+			}
+
+			// Document generation change: cancel + rollback, no command pushed.
+			{
+				resetTarget();
+				const std::uint64_t generation = view.documentGeneration;
+				const std::size_t depthBefore = stack.getDepth();
+				std::string error;
+				const bool began = controller.beginDrag(
+					view, target, EditorGizmoHandle::TranslateX, tipX.x, tipX.y, &error);
+				const EditorGizmoDragResult moved = controller.updateDrag(tipX.x + 24.0f, tipX.y);
+				EditorGizmoTarget fresh{};
+				const bool previewMoved = moved.ok && readBack(fresh) && fresh.relativeLocation.x > 0.1f;
+				const bool invalidated = controller.onDocumentGeneration(generation + 1);
+				const bool rolledBack = readBack(fresh)
+					&& glm::length(fresh.relativeLocation) < 1.0e-4f;
+				generationInvalidates = began && previewMoved && invalidated && rolledBack
+					&& !controller.active() && stack.getDepth() == depthBefore
+					&& controller.lastCancelReason() == "document-generation-changed";
+			}
+
+			// A stale view generation can never start a drag.
+			{
+				resetTarget();
+				EditorGizmoView staleView = view;
+				staleView.documentGeneration = view.documentGeneration + 1;
+				std::string error;
+				const bool began = controller.beginDrag(
+					staleView, target, EditorGizmoHandle::TranslateX, tipX.x, tipX.y, &error);
+				staleTargetRejected = !began && error == "stale-target" && !controller.active();
+			}
+
+			// Nested under a parent component without a render mirror: the mirror
+			// object stays at the scene root with a world override (builder
+			// behaviour), so the gizmo write must keep the absolute world
+			// transform instead of collapsing to the relative TRS.
+			{
+				resetTarget();
+				const std::size_t depthBefore = stack.getDepth();
+				GLengine::Actor& parentActor = level->spawnActor<GLengine::Actor>("Gizmo Probe Nested Parent");
+				GLengine::SceneComponent& parentComponent =
+					parentActor.createComponent<GLengine::SceneComponent>("Gizmo Probe Nested Parent Component");
+				GLengine::Transform parentTransform{};
+				parentTransform.location = GLengine::Vector3{ 10.0f, 0.0f, 0.0f };
+				parentComponent.setRelativeTransform(parentTransform);
+
+				std::shared_ptr<GLframework::Object> nestedObject = std::make_shared<GLframework::Object>();
+				nestedObject->setType(GLframework::ObjectType::Object);
+				nestedObject->setName("Gizmo Probe Nested Object");
+				GLengine::Actor& nestedActor = level->spawnActor<GLengine::Actor>("Gizmo Probe Nested Actor");
+				GLengine::LegacyObjectComponent& nestedComponent =
+					nestedActor.createComponent<GLengine::LegacyObjectComponent>(nestedObject, "Gizmo Probe Nested Component");
+				nestedComponent.attachTo(&parentComponent);
+				GLengine::Transform nestedTransform{};
+				nestedTransform.location = GLengine::Vector3{ 2.0f, 0.0f, 0.0f };
+				nestedComponent.setRelativeTransform(nestedTransform);
+				nestedObject->setWorldMatrix(nestedComponent.getWorldMatrix());
+
+				EditorGizmoTarget nestedTarget{};
+				const bool resolvedNested = resolveEditorGizmoTarget(&world, true, nestedObject, &nestedTarget);
+				EditorGizmoScreenLayout nestedLayout{};
+				const bool nestedLayoutOk = resolvedNested
+					&& computeEditorGizmoScreenLayout(view, nestedTarget.worldPosition, &nestedLayout);
+				const glm::vec2 nestedTip = nestedLayout.axisTip[0];
+				const glm::vec2 nestedRelease = nestedTip + (nestedTip - nestedLayout.pivot) * 0.5f;
+				std::string nestedError;
+				const bool nestedBegan = nestedLayoutOk
+					&& controller.beginDrag(view, nestedTarget, EditorGizmoHandle::TranslateX,
+						nestedTip.x, nestedTip.y, &nestedError);
+				const EditorGizmoDragResult nestedMoved =
+					nestedBegan ? controller.updateDrag(nestedRelease.x, nestedRelease.y) : EditorGizmoDragResult{};
+				const float expectedDeltaX = 0.5f * nestedLayout.axisWorldLength;
+				const bool mirrorFollows = nestedMoved.ok
+					&& std::fabs(nestedObject->getModelMatrix()[3].x - (12.0f + expectedDeltaX)) < 1.0e-3f
+					&& std::fabs(nestedObject->getModelMatrix()[3].y) < 1.0e-3f
+					&& std::fabs(nestedObject->getModelMatrix()[3].z) < 1.0e-3f
+					&& nestedObject->getParent() == nullptr
+					&& std::fabs(nestedComponent.getWorldPosition().x - (12.0f + expectedDeltaX)) < 1.0e-3f;
+				const EditorGizmoDragResult nestedEnded = controller.endDrag();
+				const bool nestedCommitted = nestedEnded.ok && nestedEnded.changed
+					&& stack.getDepth() == depthBefore + 1;
+				const bool nestedUndone = stack.undo()
+					&& std::fabs(nestedObject->getModelMatrix()[3].x - 12.0f) < 1.0e-3f
+					&& std::fabs(nestedComponent.getWorldPosition().x - 12.0f) < 1.0e-3f;
+				stack.clear();
+				parentComponent.detachFromParent();
+				nestedComponent.detachFromParent();
+				nestedMirror = nestedBegan && mirrorFollows && nestedCommitted && nestedUndone;
+			}
+
+			// Router contract while a gizmo drag is active: moves stay in
+			// GizmoDrag with no camera events, and press/release/wheel never
+			// complete a click or start a camera drag.
+			{
+				EditorInputRouter router;
+				EditorInputCaptureState capture{};
+				capture.uiCaptured = false;
+				capture.windowFocused = true;
+				capture.contentValid = true;
+				router.setCaptureState(capture);
+				const std::uint64_t clicksBefore = router.clickCount();
+				const std::uint64_t dragsBefore = router.dragStartCount();
+				router.beginGizmoDrag("gizmo-handle");
+				const bool started = router.state() == EditorInputRouterState::GizmoDrag;
+				const EditorCursorRouting moved = router.onPointerMove(tipX.x + 120.0f, tipY.y + 70.0f);
+				const bool moveOk = router.state() == EditorInputRouterState::GizmoDrag
+					&& moved.events.empty()
+					&& router.clickCount() == clicksBefore && router.dragStartCount() == dragsBefore;
+				const EditorMouseRouting pressed = router.onPointerDown(
+					EditorPointerButton::Left, tipX.x + 120.0f, tipY.y + 70.0f, 0);
+				const bool pressOk = router.state() == EditorInputRouterState::GizmoDrag
+					&& pressed.events.empty() && !pressed.forwardToCamera
+					&& router.clickCount() == clicksBefore;
+				const EditorMouseRouting released = router.onPointerUp(
+					EditorPointerButton::Left, tipX.x + 140.0f, tipY.y + 80.0f, 0);
+				const bool releaseOk = router.state() == EditorInputRouterState::GizmoDrag
+					&& released.events.empty() && !released.forwardToCamera
+					&& router.clickCount() == clicksBefore && router.dragStartCount() == dragsBefore;
+				router.onWheel();
+				const bool wheelOk = router.state() == EditorInputRouterState::GizmoDrag;
+				router.endGizmoDrag();
+				cameraDragSuppressed = started && moveOk && pressOk && releaseOk && wheelOk
+					&& router.state() == EditorInputRouterState::Idle
+					&& router.clickCount() == clicksBefore && router.dragStartCount() == dragsBefore;
+			}
+		}
+
+		const bool passed = layoutOk && handleHitPriority && readonlyNoHandle
+			&& instancedNoHandle && emptyTargetNoHandle && axisTranslate && planeTranslate
+			&& rotateOk && scaleAxis && scaleUniform && cameraDragSuppressed
+			&& escapeRollsBack && focusLossRollsBack && duplicateEndRejected
+			&& undoOnce && redoRestores && generationInvalidates && staleTargetRejected
+			&& nestedMirror;
+		reportLine("Editor gizmo stats: layout=" + yesNo(layoutOk)
+			+ ", handleHitPriority=" + yesNo(handleHitPriority)
+			+ ", readonlyNoHandle=" + yesNo(readonlyNoHandle)
+			+ ", instancedNoHandle=" + yesNo(instancedNoHandle)
+			+ ", emptyTargetNoHandle=" + yesNo(emptyTargetNoHandle)
+			+ ", axisTranslate=" + yesNo(axisTranslate)
+			+ ", planeTranslate=" + yesNo(planeTranslate)
+			+ ", rotate=" + yesNo(rotateOk)
+			+ ", scaleAxis=" + yesNo(scaleAxis)
+			+ ", scaleUniform=" + yesNo(scaleUniform)
+			+ ", cameraDragSuppressed=" + yesNo(cameraDragSuppressed)
+			+ ", escapeRollsBack=" + yesNo(escapeRollsBack)
+			+ ", focusLossRollsBack=" + yesNo(focusLossRollsBack)
+			+ ", duplicateEndRejected=" + yesNo(duplicateEndRejected)
+			+ ", undoOnce=" + yesNo(undoOnce)
+			+ ", redoRestores=" + yesNo(redoRestores)
+			+ ", generationInvalidates=" + yesNo(generationInvalidates)
+      + ", staleTargetRejected=" + yesNo(staleTargetRejected)
+      + ", nestedMirror=" + yesNo(nestedMirror)
+      + ", passed=" + yesNo(passed));
+    if (!passed)
+    {
+      GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+    }
+  }
+
+  // F4-1/F4-2/F4-7: relative transform commands for the World inspector. The
+  // World SceneComponent is the single authority; the legacy render mirror is
+  // kept in sync on every apply/undo/redo; the document asset is the persisted
+  // projection written back at save time. No renderer or GUI is required.
+  void reportEditorTransformEdit()
+  {
+    using GLengine::Actor;
+    using GLengine::LegacyObjectComponent;
+    using GLengine::SceneComponent;
+    using GLengine::Transform;
+    using GLengine::Vector3;
+    using GLframework::Object;
+
+    const float eps = 1.0e-5f;
+    const auto near = [eps](float lhs, float rhs) { return std::fabs(lhs - rhs) <= eps; };
+    const auto vecNear = [&near](const auto& value, float x, float y, float z) {
+      return near(value.x, x) && near(value.y, y) && near(value.z, z);
+    };
+    // Independent reference implementation of the SceneComponent composition
+    // (translation, scale, rotation X/Y/Z) used to cross-check the engine's
+    // cached world matrix and the sheared non-uniform-scale cases.
+    const auto localMatrix = [](const Transform& transform) {
+      glm::mat4 matrix = glm::translate(
+        glm::mat4(1.0f),
+        glm::vec3(transform.location.x, transform.location.y, transform.location.z));
+      matrix = glm::scale(
+        matrix,
+        glm::vec3(transform.scale.x, transform.scale.y, transform.scale.z));
+      matrix = glm::rotate(matrix, glm::radians(transform.rotation.x), glm::vec3(1.0f, 0.0f, 0.0f));
+      matrix = glm::rotate(matrix, glm::radians(transform.rotation.y), glm::vec3(0.0f, 1.0f, 0.0f));
+      matrix = glm::rotate(matrix, glm::radians(transform.rotation.z), glm::vec3(0.0f, 0.0f, 1.0f));
+      return matrix;
+    };
+    const auto matricesNear = [&near](const glm::mat4& lhs, const glm::mat4& rhs) {
+      for (int column = 0; column < 4; ++column)
+      {
+        for (int row = 0; row < 4; ++row)
+        {
+          if (!near(lhs[column][row], rhs[column][row]))
+          {
+            return false;
+          }
+        }
+      }
+      return true;
+    };
+    const auto mirrorMatches = [&matricesNear](const std::shared_ptr<Object>& object, const SceneComponent& target) {
+      // The render mirror is the absolute world projection (same convention as
+      // the WorldSceneBuilder): compare its model matrix, not local TRS.
+      return object != nullptr && matricesNear(object->getModelMatrix(), target.getWorldMatrix());
+    };
+
+    bool commandApplyOk = false;
+    bool commandUndoOk = false;
+    bool commandRedoOk = false;
+    bool mirrorSyncedOk = false;
+    bool revisionTrackingOk = false;
+    bool dirtyTrackingOk = false;
+    bool fieldMaskOk = false;
+    bool gestureMergeOk = false;
+    bool gestureCancelOk = false;
+    bool gesturePreviewOk = false;
+    bool emptyParentOk = false;
+    bool nestedChainOk = false;
+    bool rotatedParentOk = false;
+    bool shearPreservedOk = false;
+    bool readOnlyGateOk = false;
+    bool editableGateOk = false;
+    bool draftNoDirtyOk = false;
+    bool stagedCommitOk = false;
+    bool saveWriteBackOk = false;
+    bool reopenedFieldsOk = false;
+    bool undoAfterSaveOk = false;
+    bool redoAfterSaveOk = false;
+    bool staleCommandRejected = false;
+    bool stalePendingDiscarded = false;
+    bool oldUndoIgnored = false;
+    bool writeFailureRollbackOk = false;
+    bool mirrorFailureRollbackOk = false;
+    bool plainNodeReadOnlyOk = false;
+
+    std::unique_ptr<GLengine::World> world =
+      std::make_unique<GLengine::World>("Editor Transform Probe");
+    GLengine::Level* level = world->getPersistentLevel();
+    std::shared_ptr<Object> mirror = std::make_shared<Object>();
+    SceneComponent* component = nullptr;
+    GL_EDITOR::EditCommandStack stack{};
+    const GL_EDITOR::DocumentGeneration generation = GL_EDITOR::sharedDocumentGeneration();
+
+    // ---- command apply / undo / redo, authority + mirror, revision ----
+    if (level != nullptr)
+    {
+      Actor& actor = level->spawnActor<GLengine::Actor>("Transform Command Probe");
+      LegacyObjectComponent& legacy =
+        actor.createComponent<LegacyObjectComponent>(mirror, "Transform Command Root");
+      component = &legacy;
+
+      const Transform before = legacy.getRelativeTransform();
+      Transform after = before;
+      after.location = Vector3{ 1.0f, 2.0f, 3.0f };
+      after.rotation = Vector3{ 10.0f, 20.0f, 30.0f };
+      after.scale = Vector3{ 2.0f, 2.0f, 2.0f };
+
+      std::unique_ptr<GL_EDITOR::SetRelativeTransformCommand> command =
+        GL_EDITOR::makeSetRelativeTransformCommand(
+          legacy,
+          generation,
+          GL_EDITOR::RelativeTransformField::Location,
+          before,
+          after);
+      fieldMaskOk = command && command->changedFieldMask() == 0x7u
+        && command->beforeTransform().location.x == before.location.x
+        && command->afterTransform().rotation.y == after.rotation.y;
+
+      const GL_EDITOR::CommandApplyResult applied = stack.push(std::move(command));
+      commandApplyOk = applied.ok
+        && GL_EDITOR::relativeTransformsEqual(legacy.getRelativeTransform(), after, eps)
+        && stack.getDepth() == 1;
+      mirrorSyncedOk = mirrorMatches(mirror, legacy);
+      revisionTrackingOk = stack.getStateRevision() == 2u && stack.getOperationSerial() == 2u;
+      dirtyTrackingOk = stack.isDirty();
+
+      const bool undone = stack.undo();
+      commandUndoOk = undone
+        && GL_EDITOR::relativeTransformsEqual(legacy.getRelativeTransform(), before, eps)
+        && mirrorMatches(mirror, legacy)
+        && !stack.isDirty()
+        && stack.getStateRevision() == 1u
+        && stack.getOperationSerial() == 3u;
+
+      const bool redone = stack.redo();
+      commandRedoOk = redone
+        && GL_EDITOR::relativeTransformsEqual(legacy.getRelativeTransform(), after, eps)
+        && mirrorMatches(mirror, legacy)
+        && stack.isDirty()
+        && stack.getStateRevision() == 2u
+        && stack.getOperationSerial() == 4u;
+      revisionTrackingOk = revisionTrackingOk
+        && stack.getStateRevision() == 2u
+        && stack.getOperationSerial() == 4u;
+      dirtyTrackingOk = dirtyTrackingOk && stack.isDirty();
+
+      // ---- gesture merge: one continuous drag -> previews -> one command ----
+      const Transform base = legacy.getRelativeTransform();
+      const std::size_t depthBeforeGesture = stack.getDepth();
+      GL_EDITOR::RelativeTransformGesture gesture(stack, GL_EDITOR::RelativeTransformField::Rotation);
+      const GL_EDITOR::CommandApplyResult begun = gesture.begin(
+        legacy,
+        [component, generation](const GLengine::SceneComponent* candidate) {
+          return candidate == component && GL_EDITOR::sharedDocumentGeneration() == generation;
+        });
+      bool updateOk = begun.ok && gesture.isActive();
+      Transform expected = base;
+      const float rotationValues[3] = { 15.0f, 45.0f, 90.0f };
+      for (float value : rotationValues)
+      {
+        expected.rotation.y = value;
+        const GL_EDITOR::CommandApplyResult updated =
+          gesture.update(glm::vec3{ expected.rotation.x, value, expected.rotation.z });
+        updateOk = updateOk
+          && updated.ok
+          && GL_EDITOR::relativeTransformsEqual(legacy.getRelativeTransform(), expected, eps)
+          && mirrorMatches(mirror, legacy)
+          && stack.getDepth() == depthBeforeGesture;
+      }
+      gesturePreviewOk = updateOk && gesture.getUpdateCount() == 3u;
+
+      const GL_EDITOR::CommandApplyResult ended = gesture.end();
+      gestureMergeOk = ended.ok
+        && gesture.getState() == GL_EDITOR::EditGestureState::Committed
+        && stack.getDepth() == depthBeforeGesture + 1u
+        && GL_EDITOR::relativeTransformsEqual(legacy.getRelativeTransform(), expected, eps)
+        && mirrorMatches(mirror, legacy)
+        && stack.undo()
+        && GL_EDITOR::relativeTransformsEqual(legacy.getRelativeTransform(), base, eps)
+        && mirrorMatches(mirror, legacy)
+        && stack.redo()
+        && GL_EDITOR::relativeTransformsEqual(legacy.getRelativeTransform(), expected, eps)
+        && mirrorMatches(mirror, legacy);
+
+      // cancel path: previews are rolled back, no command is pushed
+      const Transform cancelBase = legacy.getRelativeTransform();
+      const std::size_t depthBeforeCancel = stack.getDepth();
+      GL_EDITOR::RelativeTransformGesture cancelGesture(stack, GL_EDITOR::RelativeTransformField::Location);
+      const GL_EDITOR::CommandApplyResult cancelBegin = cancelGesture.begin(legacy);
+      const GL_EDITOR::CommandApplyResult cancelUpdate = cancelGesture.update(
+        glm::vec3{ cancelBase.location.x + 4.0f, cancelBase.location.y, cancelBase.location.z });
+      const GL_EDITOR::CommandApplyResult cancelled = cancelGesture.cancel();
+      gestureCancelOk = cancelBegin.ok && cancelUpdate.ok && cancelled.ok
+        && cancelled.rolledBack
+        && cancelGesture.getState() == GL_EDITOR::EditGestureState::RolledBack
+        && stack.getDepth() == depthBeforeCancel
+        && GL_EDITOR::relativeTransformsEqual(legacy.getRelativeTransform(), cancelBase, eps)
+        && mirrorMatches(mirror, legacy);
+
+      // ---- empty parent: child is the render mirror, parent is a plain node ----
+      {
+        Actor& parentActor = level->spawnActor<GLengine::Actor>("Empty Parent Probe");
+        SceneComponent& emptyParent = parentActor.createComponent<SceneComponent>("Empty Parent Node");
+        std::shared_ptr<Object> childMirror = std::make_shared<Object>();
+        LegacyObjectComponent& emptyChild =
+          parentActor.createComponent<LegacyObjectComponent>(childMirror, "Empty Parent Child");
+        emptyChild.attachTo(&emptyParent);
+        Transform parentTransform = emptyParent.getRelativeTransform();
+        parentTransform.location = Vector3{ 10.0f, 0.0f, 0.0f };
+        emptyParent.setRelativeTransform(parentTransform);
+        Transform childTransform = emptyChild.getRelativeTransform();
+        childTransform.location = Vector3{ 1.0f, 2.0f, 3.0f };
+        emptyChild.setRelativeTransform(childTransform);
+        GL_EDITOR::syncLegacyRenderMirror(emptyChild, childTransform);
+
+        const glm::vec3 worldPosition = emptyChild.getWorldPosition();
+        const bool beforeCommand = vecNear(worldPosition, 11.0f, 2.0f, 3.0f)
+          && mirrorMatches(childMirror, emptyChild);
+
+        // Moving the child through a command must accumulate the empty
+        // parent's translation and keep the mirror at the local transform.
+        GL_EDITOR::EditCommandStack childStack{};
+        Transform movedTransform = childTransform;
+        movedTransform.location = Vector3{ 3.0f, 4.0f, 5.0f };
+        std::unique_ptr<GL_EDITOR::SetRelativeTransformCommand> childCommand =
+          GL_EDITOR::makeSetRelativeTransformCommand(
+            emptyChild,
+            generation,
+            GL_EDITOR::RelativeTransformField::Location,
+            childTransform,
+            movedTransform);
+        const GL_EDITOR::CommandApplyResult childApplied = childStack.push(std::move(childCommand));
+        const glm::vec3 movedWorld = emptyChild.getWorldPosition();
+        emptyParentOk = beforeCommand
+          && childApplied.ok
+          && vecNear(movedWorld, 13.0f, 4.0f, 5.0f)
+          && mirrorMatches(childMirror, emptyChild)
+          && childStack.undo()
+          && vecNear(emptyChild.getWorldPosition(), 11.0f, 2.0f, 3.0f)
+          && mirrorMatches(childMirror, emptyChild);
+      }
+
+      // ---- nested chain: root -> mid -> leaf accumulates every level ----
+      {
+        Actor& chainActor = level->spawnActor<GLengine::Actor>("Nested Chain Probe");
+        SceneComponent& chainRoot = chainActor.createComponent<SceneComponent>("Chain Root");
+        SceneComponent& chainMid = chainActor.createComponent<SceneComponent>("Chain Mid");
+        std::shared_ptr<Object> chainMirror = std::make_shared<Object>();
+        LegacyObjectComponent& chainLeaf =
+          chainActor.createComponent<LegacyObjectComponent>(chainMirror, "Chain Leaf");
+        chainMid.attachTo(&chainRoot);
+        chainLeaf.attachTo(&chainMid);
+        Transform rootTransform = chainRoot.getRelativeTransform();
+        rootTransform.location = Vector3{ 0.0f, 5.0f, 0.0f };
+        chainRoot.setRelativeTransform(rootTransform);
+        Transform midTransform = chainMid.getRelativeTransform();
+        midTransform.location = Vector3{ 0.0f, 0.0f, 7.0f };
+        chainMid.setRelativeTransform(midTransform);
+        Transform leafTransform = chainLeaf.getRelativeTransform();
+        leafTransform.location = Vector3{ 1.0f, 1.0f, 1.0f };
+        chainLeaf.setRelativeTransform(leafTransform);
+        GL_EDITOR::syncLegacyRenderMirror(chainLeaf, leafTransform);
+
+        const glm::mat4 expectedLeaf =
+          localMatrix(rootTransform) * localMatrix(midTransform) * localMatrix(leafTransform);
+        const glm::vec3 leafWorld = chainLeaf.getWorldPosition();
+        nestedChainOk = matricesNear(chainLeaf.getWorldMatrix(), expectedLeaf)
+          && vecNear(leafWorld, 1.0f, 6.0f, 8.0f)
+          && mirrorMatches(chainMirror, chainLeaf);
+      }
+
+      // ---- rotated parent + non-uniform scale: shear survives, error <= 1e-5 ----
+      {
+        Actor& shearActor = level->spawnActor<GLengine::Actor>("Shear Probe");
+        SceneComponent& shearParent = shearActor.createComponent<SceneComponent>("Shear Parent");
+        std::shared_ptr<Object> shearMirror = std::make_shared<Object>();
+        LegacyObjectComponent& shearChild =
+          shearActor.createComponent<LegacyObjectComponent>(shearMirror, "Shear Child");
+        shearChild.attachTo(&shearParent);
+        Transform parentTransform = shearParent.getRelativeTransform();
+        parentTransform.location = Vector3{ 1.0f, 0.0f, 0.0f };
+        parentTransform.rotation = Vector3{ 0.0f, 45.0f, 0.0f };
+        parentTransform.scale = Vector3{ 2.0f, 1.0f, 1.0f };
+        shearParent.setRelativeTransform(parentTransform);
+        Transform childTransform = shearChild.getRelativeTransform();
+        childTransform.location = Vector3{ 1.0f, 0.0f, 0.0f };
+        childTransform.rotation = Vector3{ 0.0f, 0.0f, 30.0f };
+        childTransform.scale = Vector3{ 1.0f, 1.0f, 1.0f };
+        shearChild.setRelativeTransform(childTransform);
+        GL_EDITOR::syncLegacyRenderMirror(shearChild, childTransform);
+
+        const glm::mat4 expectedWorld = localMatrix(parentTransform) * localMatrix(childTransform);
+        const glm::mat4 actualWorld = shearChild.getWorldMatrix();
+        const glm::vec3 columnX = glm::vec3(actualWorld[0]);
+        const glm::vec3 columnY = glm::vec3(actualWorld[1]);
+        const glm::vec3 columnZ = glm::vec3(actualWorld[2]);
+        const float nonOrthogonality = std::fabs(glm::dot(columnX, columnY))
+          + std::fabs(glm::dot(columnX, columnZ))
+          + std::fabs(glm::dot(columnY, columnZ));
+        // A non-uniform parent scale times a child rotation is a shear: the
+        // basis is not orthogonal, so a translation/rotation/scale triple
+        // cannot represent it. The cached matrix must equal the reference
+        // product within 1e-5 AND expose that shear.
+        shearPreservedOk = matricesNear(actualWorld, expectedWorld)
+          && nonOrthogonality > 0.05f
+          && mirrorMatches(shearMirror, shearChild);
+      }
+
+      // ---- rotated parent: child world position/rotation follow the parent ----
+      {
+        Actor& rotatedActor = level->spawnActor<GLengine::Actor>("Rotated Parent Probe");
+        SceneComponent& rotatedParent =
+          rotatedActor.createComponent<SceneComponent>("Rotated Parent");
+        std::shared_ptr<Object> rotatedMirror = std::make_shared<Object>();
+        LegacyObjectComponent& rotatedChild =
+          rotatedActor.createComponent<LegacyObjectComponent>(rotatedMirror, "Rotated Child");
+        rotatedChild.attachTo(&rotatedParent);
+        Transform parentTransform = rotatedParent.getRelativeTransform();
+        parentTransform.location = Vector3{ 2.0f, 0.0f, 0.0f };
+        parentTransform.rotation = Vector3{ 0.0f, 90.0f, 0.0f };
+        rotatedParent.setRelativeTransform(parentTransform);
+        Transform childTransform = rotatedChild.getRelativeTransform();
+        childTransform.location = Vector3{ 1.0f, 0.0f, 0.0f };
+        childTransform.rotation = Vector3{ 0.0f, 0.0f, 30.0f };
+        rotatedChild.setRelativeTransform(childTransform);
+        GL_EDITOR::syncLegacyRenderMirror(rotatedChild, childTransform);
+
+        // rotateY(90) maps the parent's local +X onto world -Z, so the child
+        // one unit along local X lands at (2, 0, -1). The child's own Z rotation
+        // is inherited on top of the parent's Y rotation; a TRS mirror that
+        // re-decomposed a world transform could not keep both.
+        const glm::mat4 expectedRotated =
+          localMatrix(parentTransform) * localMatrix(childTransform);
+        const glm::vec3 rotatedWorld = rotatedChild.getWorldPosition();
+        rotatedParentOk = matricesNear(rotatedChild.getWorldMatrix(), expectedRotated)
+          && vecNear(rotatedWorld, 2.0f, 0.0f, -1.0f)
+          && mirrorMatches(rotatedMirror, rotatedChild);
+
+        // Moving the parent through the command must carry the child's cached
+        // world matrix AND its absolute render mirror along.
+        GL_EDITOR::EditCommandStack parentStack{};
+        Transform parentMoved = parentTransform;
+        parentMoved.location = Vector3{ 4.0f, 0.0f, 0.0f };
+        std::unique_ptr<GL_EDITOR::SetRelativeTransformCommand> parentCommand =
+          GL_EDITOR::makeSetRelativeTransformCommand(
+            rotatedParent,
+            generation,
+            GL_EDITOR::RelativeTransformField::Location,
+            parentTransform,
+            parentMoved);
+        const GL_EDITOR::CommandApplyResult parentApplied = parentStack.push(std::move(parentCommand));
+        const glm::vec3 movedChildWorld = rotatedChild.getWorldPosition();
+        rotatedParentOk = rotatedParentOk
+          && parentApplied.ok
+          && vecNear(movedChildWorld, 4.0f, 0.0f, -1.0f)
+          && mirrorMatches(rotatedMirror, rotatedChild)
+          && parentStack.undo()
+          && vecNear(rotatedChild.getWorldPosition(), 2.0f, 0.0f, -1.0f)
+          && mirrorMatches(rotatedMirror, rotatedChild);
+      }
+
+      // ---- read-only gate: engineWorldEditable == false keeps fields read-only ----
+      {
+        GL_EDITOR::EditCommandStack gateStack{};
+        GL_EDITOR::PendingRelativeTransformEdit gatePending{};
+        const Transform gateBefore = legacy.getRelativeTransform();
+        const GL_EDITOR::PropertyBuilder readOnlySchema =
+          GL_EDITOR::buildComponentPropertySchema(legacy, false, nullptr, &gateStack, &gatePending);
+        int readOnlyVec3 = 0;
+        bool readOnlyAll = true;
+        for (const GL_EDITOR::PropertyDescriptor& property : readOnlySchema.getProperties())
+        {
+          if (property.kind != GL_EDITOR::PropertyKind::Vec3)
+          {
+            continue;
+          }
+          if (property.label != "Relative Location"
+            && property.label != "Relative Rotation"
+            && property.label != "Relative Scale")
+          {
+            continue;
+          }
+          ++readOnlyVec3;
+          readOnlyAll = readOnlyAll && property.readOnly;
+          // The no-op setter of a read-only field must not reach the
+          // authority, the mirror, the pending edit or the command stack.
+          if (property.setVec3)
+          {
+            property.setVec3(glm::vec3{ 9.0f, 9.0f, 9.0f });
+          }
+        }
+        readOnlyGateOk = readOnlyVec3 == 3
+          && readOnlyAll
+          && gateStack.getDepth() == 0
+          && gateStack.getStateRevision() == 1u
+          && !gatePending.active
+          && GL_EDITOR::relativeTransformsEqual(legacy.getRelativeTransform(), gateBefore, eps)
+          && mirrorMatches(mirror, legacy);
+
+        // Editable gate: the same component with engineWorldEditable == true
+        // and a command stack exposes three editable Vec3 fields whose setter
+        // stages a prompt-style pending edit (no write until settle).
+        GL_EDITOR::EditCommandStack editableStack{};
+        GL_EDITOR::PendingRelativeTransformEdit editablePending{};
+        const GL_EDITOR::PropertyBuilder editableSchema =
+          GL_EDITOR::buildComponentPropertySchema(legacy, true, nullptr, &editableStack, &editablePending);
+        const GL_EDITOR::PropertyDescriptor* locationProperty = nullptr;
+        for (const GL_EDITOR::PropertyDescriptor& property : editableSchema.getProperties())
+        {
+          if (property.kind == GL_EDITOR::PropertyKind::Vec3 && property.label == "Relative Location")
+          {
+            locationProperty = &property;
+          }
+        }
+        editableGateOk = locationProperty != nullptr
+          && !locationProperty->readOnly
+          && locationProperty->setVec3 != nullptr
+          && locationProperty->getVec3 != nullptr;
+        if (editableGateOk)
+        {
+          const Transform authorityBefore = legacy.getRelativeTransform();
+          const glm::vec3 currentValue = locationProperty->getVec3();
+          locationProperty->setVec3(glm::vec3{ authorityBefore.location.x + 5.0f, authorityBefore.location.y, authorityBefore.location.z });
+          draftNoDirtyOk = editablePending.active
+            && editableStack.getDepth() == 0
+            && editableStack.getStateRevision() == 1u
+            && !editableStack.isDirty()
+            && GL_EDITOR::relativeTransformsEqual(legacy.getRelativeTransform(), authorityBefore, eps)
+            && mirrorMatches(mirror, legacy);
+          const glm::vec3 previewValue = locationProperty->getVec3();
+          const bool previewOk = near(previewValue.x, currentValue.x + 5.0f)
+            && near(previewValue.y, currentValue.y)
+            && near(previewValue.z, currentValue.z);
+          const std::size_t depthBeforeCommit = editableStack.getDepth();
+          const bool committed = GL_EDITOR::commitPendingRelativeTransformEdit(
+            GL_EDITOR::RelativeTransformEditBridge{ &editableStack, &editablePending });
+          Transform expectedAfter = authorityBefore;
+          expectedAfter.location.x += 5.0f;
+          stagedCommitOk = previewOk
+            && committed
+            && !editablePending.active
+            && GL_EDITOR::relativeTransformsEqual(legacy.getRelativeTransform(), expectedAfter, eps)
+            && mirrorMatches(mirror, legacy)
+            && editableStack.getDepth() == depthBeforeCommit + 1u
+            && editableStack.getStateRevision() == 2u
+            && editableStack.getOperationSerial() == 2u
+            && editableStack.isDirty()
+            && editableStack.undo()
+            && GL_EDITOR::relativeTransformsEqual(legacy.getRelativeTransform(), authorityBefore, eps)
+            && mirrorMatches(mirror, legacy);
+        }
+      }
+
+      // ---- plain SceneComponent (Object node) has no render mirror: read-only ----
+      {
+        Actor& plainActor = level->spawnActor<GLengine::Actor>("Plain Node Probe");
+        SceneComponent& plainRoot = plainActor.createComponent<SceneComponent>("Plain Root");
+        const GL_EDITOR::PropertyBuilder plainSchema =
+          GL_EDITOR::buildComponentPropertySchema(plainRoot, true, nullptr, nullptr, nullptr);
+        int plainVec3 = 0;
+        bool plainReadOnly = true;
+        for (const GL_EDITOR::PropertyDescriptor& property : plainSchema.getProperties())
+        {
+          if (property.kind == GL_EDITOR::PropertyKind::Vec3
+            && (property.label == "Relative Location"
+              || property.label == "Relative Rotation"
+              || property.label == "Relative Scale"))
+          {
+            ++plainVec3;
+            plainReadOnly = plainReadOnly && property.readOnly;
+          }
+        }
+        plainNodeReadOnlyOk = plainVec3 == 3 && plainReadOnly;
+      }
+
+      // ---- write-failure rollback: bad writer and missing mirror ----
+      {
+        GL_EDITOR::EditCommandStack failStack{};
+        const Transform failBefore = legacy.getRelativeTransform();
+        Transform failAfter = failBefore;
+        failAfter.location = Vector3{ 7.0f, 8.0f, 9.0f };
+        GL_EDITOR::SetRelativeTransformCommand::Writer rejectingWriter =
+          [](GLengine::SceneComponent&, const GLengine::Transform&) { return false; };
+        std::unique_ptr<GL_EDITOR::SetRelativeTransformCommand> rejectingCommand =
+          std::make_unique<GL_EDITOR::SetRelativeTransformCommand>(
+            "Transform Location",
+            [component]() -> SceneComponent* { return component; },
+            rejectingWriter,
+            failBefore,
+            failAfter);
+        const GL_EDITOR::CommandApplyResult rejected = failStack.push(std::move(rejectingCommand));
+        writeFailureRollbackOk = !rejected.ok
+          && rejected.reason == "write-failed"
+          && failStack.getDepth() == 0
+          && failStack.getStateRevision() == 1u
+          && !failStack.isDirty()
+          && GL_EDITOR::relativeTransformsEqual(legacy.getRelativeTransform(), failBefore, eps)
+          && mirrorMatches(mirror, legacy);
+
+        // Missing mirror: the adapter exists but owns no render object, so
+        // the sync fails and the authority is restored to its previous value.
+        Actor& brokenActor = level->spawnActor<GLengine::Actor>("Broken Mirror Probe");
+        std::shared_ptr<Object> noObject{};
+        LegacyObjectComponent& broken =
+          brokenActor.createComponent<LegacyObjectComponent>(noObject, "Broken Mirror Root");
+        const Transform brokenBefore = broken.getRelativeTransform();
+        Transform brokenTarget = brokenBefore;
+        brokenTarget.location = Vector3{ 3.0f, 0.0f, 0.0f };
+        const bool directWrite = GL_EDITOR::applySceneComponentRelativeTransform(broken, brokenTarget);
+        const bool directRolledBack = GL_EDITOR::relativeTransformsEqual(broken.getRelativeTransform(), brokenBefore, eps);
+        GL_EDITOR::EditCommandStack brokenStack{};
+        std::unique_ptr<GL_EDITOR::SetRelativeTransformCommand> brokenCommand =
+          GL_EDITOR::makeSetRelativeTransformCommand(
+            broken,
+            GL_EDITOR::sharedDocumentGeneration(),
+            GL_EDITOR::RelativeTransformField::Location,
+            brokenBefore,
+            brokenTarget);
+        const GL_EDITOR::CommandApplyResult brokenApplied = brokenStack.push(std::move(brokenCommand));
+        mirrorFailureRollbackOk = !directWrite
+          && directRolledBack
+          && !brokenApplied.ok
+          && brokenApplied.reason == "write-failed"
+          && brokenStack.getDepth() == 0
+          && brokenStack.getStateRevision() == 1u
+          && !brokenStack.isDirty()
+          && GL_EDITOR::relativeTransformsEqual(broken.getRelativeTransform(), brokenBefore, eps);
+      }
+
+      // ---- edit -> dirty -> save -> reopen; undo/redo after save ----
+      {
+        GL_EDITOR::EditTransactionLog transactions{};
+        GL_EDITOR::EditorDocument document(&transactions);
+        std::string documentError;
+        const bool documentReady = document.newDocument("Transform Probe", &documentError);
+        GLengine::Serialization::SceneAssetObject assetObject{};
+        assetObject.id = 7;
+        assetObject.className = "Object";
+        assetObject.name = "Transform Probe Object";
+        document.sceneAsset().objects.push_back(assetObject);
+        legacy.setPersistentId(GLengine::makePersistentId(
+          "component",
+          GLengine::PersistentIdSource::PresetAssigned,
+          "scene-asset",
+          { "object", "7" }));
+
+        const auto syncDirty = [&]() {
+          const bool commandsClean = !stack.isDirty();
+          const bool noPendingRecords = transactions.getDepth() == document.savedDepth();
+          if (commandsClean && noPendingRecords)
+          {
+            if (transactions.isDirty())
+            {
+              transactions.markSaved();
+            }
+          }
+          else if (!transactions.isDirty())
+          {
+            transactions.markDirty();
+          }
+        };
+
+        const Transform beforeSave = legacy.getRelativeTransform();
+        Transform edited = beforeSave;
+        edited.location = Vector3{ 4.0f, 5.0f, 6.0f };
+        edited.rotation = Vector3{ 0.0f, 90.0f, 0.0f };
+        edited.scale = Vector3{ 1.5f, 1.5f, 1.5f };
+        const std::size_t depthBeforeEdit = stack.getDepth();
+        std::unique_ptr<GL_EDITOR::SetRelativeTransformCommand> editCommand =
+          GL_EDITOR::makeSetRelativeTransformCommand(
+            legacy,
+            GL_EDITOR::sharedDocumentGeneration(),
+            GL_EDITOR::RelativeTransformField::Rotation,
+            beforeSave,
+            edited);
+        const GL_EDITOR::CommandApplyResult editApplied = stack.push(std::move(editCommand));
+        if (editApplied.ok)
+        {
+          document.markDirty();
+        }
+        const bool editedOk = documentReady
+          && editApplied.ok
+          && stack.getDepth() == depthBeforeEdit + 1u
+          && stack.isDirty()
+          && document.isDirty();
+        if (editedOk)
+        {
+          // Save-time writeback: World component is authoritative, asset is
+          // the projection, then mark the command stack clean point and save.
+          const GL_EDITOR::WorldTransformWriteBackStats stats =
+            GL_EDITOR::captureWorldTransformsIntoDocument(*world, document.sceneAsset());
+          stack.markSaved();
+          const std::string probePath = "out/editor_transform_edit_probe.scene";
+          std::string saveError;
+          const bool saved = document.save(probePath, &saveError);
+          const GLengine::Serialization::SceneAsset& savedAsset = document.sceneAsset();
+          saveWriteBackOk = saved
+            && !document.isDirty()
+            && !stack.isDirty()
+            && stats.objectsSynced == 1
+            && stats.objectsMissing == 0
+            && stats.lightsSynced == 0
+            && stats.camerasSkipped == 0
+            && savedAsset.objects.size() == 1
+            && GL_EDITOR::relativeTransformFieldEquals(savedAsset.objects[0].position, edited.location, eps)
+            && GL_EDITOR::relativeTransformFieldEquals(savedAsset.objects[0].rotation, edited.rotation, eps)
+            && GL_EDITOR::relativeTransformFieldEquals(savedAsset.objects[0].scale, edited.scale, eps);
+          if (saved)
+          {
+            const std::size_t savedRevision = stack.getStateRevision();
+            // Saving keeps history: undo after save reverts the component
+            // (and marks the document dirty again), redo restores the clean
+            // save point.
+            const bool undone = stack.undo();
+            syncDirty();
+            undoAfterSaveOk = undone
+              && GL_EDITOR::relativeTransformsEqual(legacy.getRelativeTransform(), beforeSave, eps)
+              && mirrorMatches(mirror, legacy)
+              && stack.getStateRevision() + 1u == savedRevision
+              && stack.isDirty()
+              && document.isDirty();
+            const bool redone = stack.redo();
+            syncDirty();
+            redoAfterSaveOk = redone
+              && GL_EDITOR::relativeTransformsEqual(legacy.getRelativeTransform(), edited, eps)
+              && mirrorMatches(mirror, legacy)
+              && stack.getStateRevision() == savedRevision
+              && !stack.isDirty()
+              && !document.isDirty();
+
+            // Reopen: every persisted field equals the edited authority.
+            GL_EDITOR::EditTransactionLog reopenedTransactions{};
+            GL_EDITOR::EditorDocument reopened(&reopenedTransactions);
+            std::string openError;
+            const bool reopenedOk = reopened.open(probePath, &openError);
+            reopenedFieldsOk = reopenedOk
+              && !reopened.isDirty()
+              && reopened.sceneAsset().objects.size() == 1
+              && GL_EDITOR::relativeTransformFieldEquals(reopened.sceneAsset().objects[0].position, edited.location, eps)
+              && GL_EDITOR::relativeTransformFieldEquals(reopened.sceneAsset().objects[0].rotation, edited.rotation, eps)
+              && GL_EDITOR::relativeTransformFieldEquals(reopened.sceneAsset().objects[0].scale, edited.scale, eps)
+              && reopened.sceneAsset().objects[0].position.x == edited.location.x
+              && reopened.sceneAsset().objects[0].rotation.y == edited.rotation.y
+              && reopened.sceneAsset().objects[0].scale.z == edited.scale.z;
+          }
+        }
+      }
+
+      // ---- reload: old commands and staged edits stop writing ----
+      {
+        const GL_EDITOR::DocumentGeneration oldGeneration = GL_EDITOR::sharedDocumentGeneration();
+        const Transform frozen = legacy.getRelativeTransform();
+        Transform staleTarget = frozen;
+        staleTarget.location = Vector3{ 40.0f, 50.0f, 60.0f };
+
+        // A command already recorded in history under the old generation:
+        // after the reload its undo must not touch the (possibly released)
+        // storage.
+        GL_EDITOR::EditCommandStack oldStack{};
+        std::unique_ptr<GL_EDITOR::SetRelativeTransformCommand> oldCommand =
+          GL_EDITOR::makeSetRelativeTransformCommand(
+            legacy,
+            oldGeneration,
+            GL_EDITOR::RelativeTransformField::Location,
+            frozen,
+            staleTarget);
+        const bool oldPushed = oldStack.push(std::move(oldCommand)).ok;
+        const Transform staleBaseline = legacy.getRelativeTransform();
+        const bool oldPushOk = oldPushed
+          && GL_EDITOR::relativeTransformsEqual(staleBaseline, staleTarget, eps)
+          && mirrorMatches(mirror, legacy);
+
+        GL_EDITOR::PendingRelativeTransformEdit stalePending{};
+        GL_EDITOR::RelativeTransformEditBridge staleBridge{ &stack, &stalePending };
+        const bool staged = GL_EDITOR::stagePendingRelativeTransformField(
+          staleBridge,
+          legacy,
+          GL_EDITOR::RelativeTransformField::Location,
+          glm::vec3{ 40.0f, 50.0f, 60.0f });
+        const std::size_t depthBeforeStale = stack.getDepth();
+        const std::size_t revisionBeforeStale = stack.getStateRevision();
+        std::unique_ptr<GL_EDITOR::SetRelativeTransformCommand> staleCommand =
+          GL_EDITOR::makeSetRelativeTransformCommand(
+            legacy,
+            oldGeneration,
+            GL_EDITOR::RelativeTransformField::Location,
+            frozen,
+            staleTarget);
+
+        const GL_EDITOR::DocumentGeneration advanced = GL_EDITOR::advanceSharedDocumentGeneration();
+        const bool advancedOk = advanced > oldGeneration
+          && GL_EDITOR::sharedDocumentGeneration() == advanced;
+        const GL_EDITOR::CommandApplyResult staleApplied = stack.push(std::move(staleCommand));
+        staleCommandRejected = oldPushOk
+          && advancedOk
+          && staged
+          && !staleApplied.ok
+          && staleApplied.reason == "target-unavailable"
+          && stack.getDepth() == depthBeforeStale
+          && stack.getStateRevision() == revisionBeforeStale
+          && GL_EDITOR::relativeTransformsEqual(legacy.getRelativeTransform(), staleBaseline, eps)
+          && mirrorMatches(mirror, legacy);
+        const bool staleCommit = GL_EDITOR::commitPendingRelativeTransformEdit(staleBridge);
+        stalePendingDiscarded = staleCommit
+          && !stalePending.active
+          && stack.getDepth() == depthBeforeStale
+          && stack.getStateRevision() == revisionBeforeStale
+          && GL_EDITOR::relativeTransformsEqual(legacy.getRelativeTransform(), staleBaseline, eps)
+          && mirrorMatches(mirror, legacy);
+        const bool oldUndoReturned = oldStack.undo();
+        oldUndoIgnored = oldUndoReturned
+          && GL_EDITOR::relativeTransformsEqual(legacy.getRelativeTransform(), staleBaseline, eps)
+          && mirrorMatches(mirror, legacy);
+      }
+    }
+
+    const bool passed = commandApplyOk && commandUndoOk && commandRedoOk
+      && mirrorSyncedOk && revisionTrackingOk && dirtyTrackingOk && fieldMaskOk
+      && gestureMergeOk && gestureCancelOk && gesturePreviewOk
+      && emptyParentOk && nestedChainOk && rotatedParentOk && shearPreservedOk
+      && readOnlyGateOk && editableGateOk && draftNoDirtyOk && stagedCommitOk
+      && saveWriteBackOk && reopenedFieldsOk && undoAfterSaveOk && redoAfterSaveOk
+      && staleCommandRejected && stalePendingDiscarded && oldUndoIgnored
+      && writeFailureRollbackOk && mirrorFailureRollbackOk && plainNodeReadOnlyOk;
+    reportLine("Editor transform edit stats: commandApply=" + yesNo(commandApplyOk)
+      + ", commandUndo=" + yesNo(commandUndoOk)
+      + ", commandRedo=" + yesNo(commandRedoOk)
+      + ", mirrorSynced=" + yesNo(mirrorSyncedOk)
+      + ", revisionTracking=" + yesNo(revisionTrackingOk)
+      + ", dirtyTracking=" + yesNo(dirtyTrackingOk)
+      + ", fieldMask=" + yesNo(fieldMaskOk)
+      + ", gestureMerge=" + yesNo(gestureMergeOk)
+      + ", gestureCancel=" + yesNo(gestureCancelOk)
+      + ", gesturePreview=" + yesNo(gesturePreviewOk)
+      + ", emptyParent=" + yesNo(emptyParentOk)
+      + ", nestedChain=" + yesNo(nestedChainOk)
+      + ", rotatedParent=" + yesNo(rotatedParentOk)
+      + ", shearPreserved=" + yesNo(shearPreservedOk)
+      + ", readOnlyGate=" + yesNo(readOnlyGateOk)
+      + ", editableGate=" + yesNo(editableGateOk)
+      + ", draftNoDirty=" + yesNo(draftNoDirtyOk)
+      + ", stagedCommit=" + yesNo(stagedCommitOk)
+      + ", saveWriteBack=" + yesNo(saveWriteBackOk)
+      + ", reopenedFields=" + yesNo(reopenedFieldsOk)
+      + ", undoAfterSave=" + yesNo(undoAfterSaveOk)
+      + ", redoAfterSave=" + yesNo(redoAfterSaveOk)
+      + ", staleCommandRejected=" + yesNo(staleCommandRejected)
+      + ", stalePendingDiscarded=" + yesNo(stalePendingDiscarded)
+      + ", oldUndoIgnored=" + yesNo(oldUndoIgnored)
+      + ", writeFailureRollback=" + yesNo(writeFailureRollbackOk)
+      + ", mirrorFailureRollback=" + yesNo(mirrorFailureRollbackOk)
+      + ", plainNodeReadOnly=" + yesNo(plainNodeReadOnlyOk)
+      + ", passed=" + yesNo(passed));
+    if (!passed)
+    {
+      GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+    }
+  }
 }
 
 namespace GL_RUNTIME
@@ -5654,6 +7428,10 @@ namespace GL_RUNTIME
 		{
 			reportEditorOverlay();
 		}
+		if (config.scene.enableEditorPickPerf)
+		{
+			reportEditorPickPerf(context);
+		}
 
 		if (config.scene.enableSceneDocumentReload)
 		{
@@ -5695,7 +7473,17 @@ namespace GL_RUNTIME
 			reportSceneIds();
 		}
 
-		if (config.scene.enableGeneratorSolar)
+    if (config.scene.enableEditorGizmo)
+    {
+      reportEditorGizmo();
+    }
+
+    if (config.scene.enableEditorTransformEdit)
+    {
+      reportEditorTransformEdit();
+    }
+
+    if (config.scene.enableGeneratorSolar)
 		{
 			reportSceneGeneratorSolar(context);
 		}

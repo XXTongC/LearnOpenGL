@@ -173,6 +173,12 @@ namespace GL_RUNTIME
 		if (mReplaceRenderScene && mStagingScene)
 		{
 			mContext.renderResources.sceneOffScreen() = mStagingScene;
+			// F4/F5-G: a world adopted from a scene document and rendered through
+			// the world scene is the editable scene. The Inspector transform
+			// provider and the gizmo gate on this flag (plus a legacy object
+			// mapping per actor), so opening a document enables editing while
+			// the legacy default scene stays read-only.
+			mContext.engineAttachments.engineWorldEditable = true;
 		}
 
 		if (mContext.engineAttachments.assetSubsystem != nullptr && mStagingRegistry)

@@ -4,7 +4,7 @@
     Runs the scene-serialization verification modes and fails on any non-passing line.
 
 .DESCRIPTION
-    verify_pbr.ps1 keeps owning the 34 rendering modes. This script covers all 23 save-system
+verify_pbr.ps1 keeps owning the 34 rendering modes. This script covers all 26 save-system
     modes that live in the executable but not in that table:
         --verify-scene-geometry-source   geometry recipe / bounds / archive roundtrip / negative cases
         --verify-scene-path-layer        project root, game:/ paths, atomic write, backups, assets hash
@@ -20,6 +20,8 @@
         --verify-editor-input            input arbitration (pending click / camera drag) + displayed-frame pick snapshot (S3a)
         --verify-editor-picking          ray/AABB nearest-hit picking, tie-break, Invalid!=Miss, stable instance mapping (S3b)
         --verify-editor-overlay          selection outline overlay: projection, near-plane clip, screen clip, ordering (S15)
+        --verify-editor-pick-perf        CPU pick latency benchmark: 50 objects + 1200 instances, 1000 queries, p95 <= 2 ms gate (FIX-3)
+        --verify-editor-gizmo            gizmo layout, handle hit test and drag/apply/undo/redo through the edit command stack (F5-G)
         --verify-scene-document-reload   save -> reopen -> rebuild World/Scene -> camera restore (AC-3)
         --verify-scene-reload-failure    six rejected reload classes leave World/Scene/registry untouched (AC-E5)
         --verify-scene-asset-migration   scene.v1 & scenePackage.v1 -> v2 migration chain (AC-4)
@@ -28,6 +30,7 @@
         --verify-scene-generator-solar   [scene.generator.solar] + [scene.camera] rig roundtrip & rebuild (AC-3)
         --verify-scene-ids               [scene.ids] nextAvailable semantics, builder persistentId write-back & migration
         --verify-scene-world-matrix     SceneComponent world matrix -> mirror matrices (absolute, shear kept, no double parent transform)
+        --verify-editor-transform-edit   relative transform commands: apply/undo/redo, gesture merge, hierarchy/shear, save writeback, read-only gate, stale generation (F4-1/F4-2/F4-7)
 
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify_scene.ps1
@@ -102,6 +105,8 @@ $checks = @(
     @{ Mode = "--verify-editor-input"; Expect = @("Editor input router stats:.*passed=yes") },
     @{ Mode = "--verify-editor-picking"; Expect = @("Editor pick stats:.*passed=yes") },
     @{ Mode = "--verify-editor-overlay"; Expect = @("Editor overlay stats:.*passed=yes") },
+    @{ Mode = "--verify-editor-pick-perf"; Expect = @("Editor pick perf stats:.*passed=yes") },
+    @{ Mode = "--verify-editor-gizmo"; Expect = @("Editor gizmo stats:.*passed=yes") },
     @{ Mode = "--verify-scene-document-reload"; Expect = @("Scene document reload stats:.*passed=yes") },
     @{ Mode = "--verify-scene-reload-failure"; Expect = @("Scene reload failure stats:.*passed=yes") },
     @{ Mode = "--verify-scene-asset-migration"; Expect = @("Scene asset migration stats:.*passed=yes") },
@@ -110,7 +115,8 @@ $checks = @(
     @{ Mode = "--verify-scene-ownership"; Expect = @("Scene ownership stats:.*passed=yes") },
     @{ Mode = "--verify-scene-generator-solar"; Expect = @("Scene generator solar stats:.*passed=yes") },
     @{ Mode = "--verify-scene-ids"; Expect = @("Scene ids stats:.*passed=yes") },
-    @{ Mode = "--verify-scene-world-matrix"; Expect = @("Scene world matrix stats:.*passed=yes") }
+    @{ Mode = "--verify-scene-world-matrix"; Expect = @("Scene world matrix stats:.*passed=yes") },
+    @{ Mode = "--verify-editor-transform-edit"; Expect = @("Editor transform edit stats:.*passed=yes") }
 )
 
 foreach ($check in $checks) {

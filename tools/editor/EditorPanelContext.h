@@ -21,7 +21,9 @@ namespace GLframework
 
 namespace GL_EDITOR
 {
+	class EditCommandStack;
 	class EditTransactionLog;
+	struct PendingRelativeTransformEdit;
 	struct EditorUiModuleRegistries;
 
 	struct EditorPanelContext
@@ -36,6 +38,8 @@ namespace GL_EDITOR
 		const GLengine::AssetRegistry* assetRegistry{ nullptr };
 		bool engineWorldEditable{ false };
 		EditTransactionLog* editTransactions{ nullptr };
+		EditCommandStack* editCommands{ nullptr };
+		PendingRelativeTransformEdit* pendingTransformEdit{ nullptr };
 		const EditorUiModuleRegistries* editorUiModules{ nullptr };
 	};
 }

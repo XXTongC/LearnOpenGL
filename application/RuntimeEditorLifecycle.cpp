@@ -20,6 +20,8 @@
 #include "../third_party/GLFW/glfw3.h"
 #include "../third_party/imgui/imgui.h"
 #include "../tools/editor/DocumentGeneration.h"
+#include "../tools/editor/EditCommand.h"
+#include "../tools/editor/EditorGizmo.h"
 #include "../tools/editor/EditorInputRouter.h"
 #include "../tools/editor/EditorPicking.h"
 #include "../tools/editor/EditorSelectionOverlay.h"
@@ -31,6 +33,11 @@
 namespace
 {
 	GL_RUNTIME::RuntimeEditorLifecycleState* gCloseRequestState = nullptr;
+	// F5-G: the gizmo controller lives in the editor state; these pointers let
+	// the window layer and the close callback reach the current session
+	// without threading the whole context through GLFW callbacks.
+	GL_RUNTIME::RuntimeEditorLifecycleState* gGizmoState = nullptr;
+	GLframework::AppRuntimeContext* gGizmoContext = nullptr;
 
 	void captureDisplayedPickFrame(
 		GLframework::AppRuntimeContext& context,
@@ -186,6 +193,17 @@ namespace
 		glfwSetWindowShouldClose(window, GLFW_FALSE);
 		if (gCloseRequestState != nullptr)
 		{
+			if (gGizmoState != nullptr && gGizmoState->editorGizmo().active())
+			{
+				// F5-G: closing a window cancels the active drag and rolls the
+				// preview back before the unsaved-changes question is asked.
+				gGizmoState->editorGizmo().cancelDrag("window-close");
+				if (gGizmoState->editorInputRouter().state() == GL_EDITOR::EditorInputRouterState::GizmoDrag)
+				{
+					gGizmoState->editorInputRouter().endGizmoDrag();
+				}
+				gGizmoState->setEditStatus("Gizmo drag cancelled: window close");
+			}
 			gCloseRequestState->setCloseRequested(true);
 		}
 	}
@@ -266,6 +284,64 @@ namespace
 			GL_EDITOR::buildSelectionOverlaySegments(viewProjection, contentRect, boxes);
 		GL_EDITOR::drawSelectionOverlay(segments);
 	}
+
+	// F5-G: the current gizmo view/target for the displayed frame. True only
+	// for a single selected writable object owned by a World SceneComponent.
+	bool buildEditorGizmoContext(
+		GLframework::AppRuntimeContext& context,
+		GL_RUNTIME::RuntimeEditorLifecycleState& state,
+		GL_EDITOR::EditorGizmoView& view,
+		GL_EDITOR::EditorGizmoTarget& target
+	)
+	{
+		view = GL_EDITOR::EditorGizmoView{};
+		target = GL_EDITOR::EditorGizmoTarget{};
+		const GL_EDITOR::PickFrame& frame = state.editorInputRouter().pickFrame();
+		if (!frame.valid)
+		{
+			return false;
+		}
+		view = GL_EDITOR::makeEditorGizmoView(frame);
+		if (!view.valid)
+		{
+			return false;
+		}
+		const GL_EDITOR::SelectionContext& selection = state.selection();
+		if (selection.objectSelection.selectionCount() != 1)
+		{
+			return false;
+		}
+		const std::shared_ptr<GLframework::Object> primary = selection.objectSelection.primaryObject();
+		if (!primary)
+		{
+			return false;
+		}
+		return GL_EDITOR::resolveEditorGizmoTarget(
+			context.engineAttachments.engineWorld,
+			context.engineAttachments.engineWorldEditable,
+			primary,
+			&target
+		);
+	}
+
+	void drawEditorGizmoOverlay(
+		GLframework::AppRuntimeContext& context,
+		GL_RUNTIME::RuntimeEditorLifecycleState& state
+	)
+	{
+		GL_EDITOR::EditorGizmoView view{};
+		GL_EDITOR::EditorGizmoTarget target{};
+		if (!buildEditorGizmoContext(context, state, view, target) || !target.writable)
+		{
+			return;
+		}
+		GL_EDITOR::EditorGizmoController& gizmo = state.editorGizmo();
+		const GL_EDITOR::EditorGizmoHandle activeHandle = gizmo.active()
+			&& gizmo.activeObjectSerial() == target.objectSerial
+			? gizmo.activeHandle()
+			: GL_EDITOR::EditorGizmoHandle::None;
+		GL_EDITOR::drawEditorGizmo(view, gizmo.mode(), target.worldPosition, activeHandle);
+	}
 }
 
 namespace GL_RUNTIME
@@ -275,6 +351,8 @@ namespace GL_RUNTIME
 		const RuntimeEditorLifecycleConfig& config
 	)
 	{
+		gGizmoState = &state;
+		gGizmoContext = nullptr;
 		state.configureEditorUiModules(config.editorUiModulePolicy);
 
 		if (!config.enableGui)
@@ -301,6 +379,8 @@ namespace GL_RUNTIME
 	)
 	{
 		RuntimeFrameCallbacks callbacks{};
+		gGizmoState = &state;
+		gGizmoContext = &context;
 		if (!config.enableGui)
 		{
 			return callbacks;
@@ -317,12 +397,70 @@ namespace GL_RUNTIME
 					const bool windowFocused = config.window != nullptr
 						? glfwGetWindowAttrib(config.window, GLFW_FOCUSED) != 0
 						: true;
+					const bool focusLostNow = inputRouter.captureState().windowFocused && !windowFocused;
 					inputRouter.setCaptureState(GL_EDITOR::EditorInputCaptureState{
 						io.WantCaptureMouse,
 						windowFocused,
 						config.window != nullptr
 					});
 					inputRouter.setDocumentGeneration(GL_EDITOR::sharedDocumentGeneration());
+
+					// F5-G: keep an active gizmo drag honest across frame
+					// boundaries. The pointer hooks run in the window layer;
+					// these checks cover state that can change without pointer
+					// input: a document reload (generation), losing window
+					// focus, a selection change or the target disappearing.
+					GL_EDITOR::EditorGizmoController& gizmo = state.editorGizmo();
+					if (gizmo.active())
+					{
+						if (gizmo.onDocumentGeneration(GL_EDITOR::sharedDocumentGeneration()))
+						{
+							inputRouter.endGizmoDrag();
+							state.setEditStatus("Gizmo drag cancelled: document generation changed");
+						}
+						else if (focusLostNow)
+						{
+							gizmo.cancelDrag("window-focus-lost");
+							inputRouter.endGizmoDrag();
+							state.setEditStatus("Gizmo drag cancelled: window focus lost");
+						}
+						else
+						{
+							GL_EDITOR::EditorGizmoView gizmoView{};
+							GL_EDITOR::EditorGizmoTarget gizmoTarget{};
+							if (!buildEditorGizmoContext(context, state, gizmoView, gizmoTarget)
+								|| !gizmoTarget.writable
+								|| gizmoTarget.objectSerial != gizmo.activeObjectSerial()
+								|| gizmoTarget.documentGeneration != gizmo.activeGeneration())
+							{
+								gizmo.cancelDrag("target-unavailable");
+								inputRouter.endGizmoDrag();
+								state.setEditStatus("Gizmo drag cancelled: target unavailable");
+							}
+						}
+					}
+					if (!gizmo.active() && !RuntimeSolarSystemVerification::isActive()
+						&& !io.WantTextInput && !io.KeyCtrl && !io.KeyAlt)
+					{
+						GL_EDITOR::EditorGizmoMode nextMode = gizmo.mode();
+						if (ImGui::IsKeyPressed(ImGuiKey_W, false))
+						{
+							nextMode = GL_EDITOR::EditorGizmoMode::Translate;
+						}
+						else if (ImGui::IsKeyPressed(ImGuiKey_E, false))
+						{
+							nextMode = GL_EDITOR::EditorGizmoMode::Rotate;
+						}
+						else if (ImGui::IsKeyPressed(ImGuiKey_R, false))
+						{
+							nextMode = GL_EDITOR::EditorGizmoMode::Scale;
+						}
+						if (nextMode != gizmo.mode())
+						{
+							gizmo.setMode(nextMode);
+							state.setEditStatus(std::string("Gizmo mode: ") + GL_EDITOR::editorGizmoModeName(nextMode));
+						}
+					}
 
 					// F5-4b: consume click completions queued by the window layer.
 					applyEditorViewportClicks(context, state);
@@ -342,6 +480,7 @@ namespace GL_RUNTIME
 						);
 						state.applyPendingEditorUiModuleReconfiguration();
 						drawEditorSelectionOverlay(context, state);
+						drawEditorGizmoOverlay(context, state);
 					}
 
 					// Snapshot the frame that is being displayed so a click in
@@ -351,5 +490,136 @@ namespace GL_RUNTIME
 			});
 		};
 		return callbacks;
+	}
+
+	// F5-G: pointer hooks for the window layer. Press-time hit testing and drag
+	// startup happen here so the router never enters PendingClick for a handle
+	// and the camera is never fed while the router is in GizmoDrag.
+	bool RuntimeEditorLifecycle::tryBeginEditorGizmoDrag(double x, double y)
+	{
+		if (gGizmoState == nullptr || gGizmoContext == nullptr)
+		{
+			return false;
+		}
+		GL_EDITOR::EditorInputRouter& router = gGizmoState->editorInputRouter();
+		if (router.state() != GL_EDITOR::EditorInputRouterState::Idle)
+		{
+			return false;
+		}
+		const GL_EDITOR::EditorInputCaptureState capture = router.captureState();
+		if (capture.uiCaptured || !capture.windowFocused || !capture.contentValid)
+		{
+			return false;
+		}
+		if (RuntimeSolarSystemVerification::isActive())
+		{
+			return false;
+		}
+		GL_EDITOR::EditorGizmoView view{};
+		GL_EDITOR::EditorGizmoTarget target{};
+		if (!buildEditorGizmoContext(*gGizmoContext, *gGizmoState, view, target))
+		{
+			return false;
+		}
+		GL_EDITOR::EditorGizmoController& controller = gGizmoState->editorGizmo();
+		const GL_EDITOR::EditorGizmoHit hit = controller.hitTest(view, target, x, y);
+		if (!hit.hit())
+		{
+			return false;
+		}
+		std::string error{};
+		if (!controller.beginDrag(view, target, hit.handle, x, y, &error))
+		{
+			return false;
+		}
+		router.beginGizmoDrag("gizmo-handle");
+		gGizmoState->setEditStatus(std::string("Gizmo drag: ") + GL_EDITOR::editorGizmoHandleName(hit.handle));
+		LogInfo(std::string("Editor gizmo drag started: mode=") + GL_EDITOR::editorGizmoModeName(controller.mode())
+			+ " handle=" + GL_EDITOR::editorGizmoHandleName(hit.handle)
+			+ " objectSerial=" + std::to_string(target.objectSerial));
+		return true;
+	}
+
+	void RuntimeEditorLifecycle::updateEditorGizmoDrag(double x, double y)
+	{
+		if (gGizmoState == nullptr)
+		{
+			return;
+		}
+		GL_EDITOR::EditorGizmoController& controller = gGizmoState->editorGizmo();
+		if (!controller.active())
+		{
+			return;
+		}
+		if (controller.onDocumentGeneration(GL_EDITOR::sharedDocumentGeneration()))
+		{
+			gGizmoState->editorInputRouter().endGizmoDrag();
+			gGizmoState->setEditStatus("Gizmo drag cancelled: document generation changed");
+			return;
+		}
+		const GL_EDITOR::EditorGizmoDragResult result = controller.updateDrag(x, y);
+		if (!result.ok)
+		{
+			gGizmoState->setEditStatus("Gizmo drag rejected: " + result.reason);
+		}
+	}
+
+	void RuntimeEditorLifecycle::endEditorGizmoDrag()
+	{
+		if (gGizmoState == nullptr)
+		{
+			return;
+		}
+		GL_EDITOR::EditorGizmoController& controller = gGizmoState->editorGizmo();
+		const GL_EDITOR::EditorGizmoMode mode = controller.mode();
+		const GL_EDITOR::EditorGizmoDragResult result = controller.endDrag();
+		GL_EDITOR::EditorInputRouter& router = gGizmoState->editorInputRouter();
+		if (router.state() == GL_EDITOR::EditorInputRouterState::GizmoDrag)
+		{
+			router.endGizmoDrag();
+		}
+		if (result.ok && result.changed)
+		{
+			gGizmoState->markCommandEditDirty();
+			gGizmoState->setEditStatus(std::string("Gizmo ") + GL_EDITOR::editorGizmoModeName(mode)
+				+ " recorded (commands=" + std::to_string(gGizmoState->editCommands().getDepth())
+				+ ", revision=" + std::to_string(gGizmoState->editCommands().getStateRevision()) + ")");
+			LogInfo(std::string("Editor gizmo drag committed: mode=") + GL_EDITOR::editorGizmoModeName(mode)
+				+ " commands=" + std::to_string(gGizmoState->editCommands().getDepth()));
+		}
+		else if (result.ok)
+		{
+			gGizmoState->setEditStatus("Gizmo drag: no change");
+		}
+		else
+		{
+			gGizmoState->setEditStatus("Gizmo drag rejected: " + result.reason);
+			LogWarning("Editor gizmo drag rejected: " + result.reason);
+		}
+	}
+
+	void RuntimeEditorLifecycle::cancelEditorGizmoDrag(const std::string& reason)
+	{
+		if (gGizmoState == nullptr)
+		{
+			return;
+		}
+		GL_EDITOR::EditorGizmoController& controller = gGizmoState->editorGizmo();
+		if (!controller.active())
+		{
+			return;
+		}
+		controller.cancelDrag(reason);
+		if (gGizmoState->editorInputRouter().state() == GL_EDITOR::EditorInputRouterState::GizmoDrag)
+		{
+			gGizmoState->editorInputRouter().endGizmoDrag();
+		}
+		gGizmoState->setEditStatus("Gizmo drag cancelled: " + reason);
+		LogInfo("Editor gizmo drag cancelled: " + reason);
+	}
+
+	bool RuntimeEditorLifecycle::isEditorGizmoDragging()
+	{
+		return gGizmoState != nullptr && gGizmoState->editorGizmo().active();
 	}
 }

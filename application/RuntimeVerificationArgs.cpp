@@ -78,7 +78,10 @@ namespace
 		bool sceneEditorInput{ false };
 	bool sceneEditorPicking{ false };
 	bool sceneEditorOverlay{ false };
-		bool sceneWorldMatrix{ false };
+bool sceneEditorPickPerf{ false };
+bool sceneEditorGizmo{ false };
+bool sceneEditorTransformEdit{ false };
+bool sceneWorldMatrix{ false };
 		bool sceneIds{ false };
 	};
 
@@ -141,7 +144,10 @@ namespace
 		{ .argument = "--verify-editor-input", .capturePath = "out/editor_input_verification.ppm", .sceneEditorInput = true },
 		{ .argument = "--verify-editor-picking", .capturePath = "out/editor_picking_verification.ppm", .sceneEditorPicking = true },
 		{ .argument = "--verify-editor-overlay", .capturePath = "out/editor_overlay_verification.ppm", .sceneEditorOverlay = true },
-		{ .argument = "--verify-scene-world-matrix", .capturePath = "out/scene_world_matrix_verification.ppm", .sceneWorldMatrix = true },
+		{ .argument = "--verify-editor-pick-perf", .capturePath = "out/editor_pick_perf_verification.ppm", .sceneEditorPickPerf = true },
+{ .argument = "--verify-editor-gizmo", .capturePath = "out/editor_gizmo_verification.ppm", .sceneEditorGizmo = true },
+{ .argument = "--verify-editor-transform-edit", .capturePath = "out/editor_transform_edit_verification.ppm", .sceneEditorTransformEdit = true },
+{ .argument = "--verify-scene-world-matrix", .capturePath = "out/scene_world_matrix_verification.ppm", .sceneWorldMatrix = true },
 		{ .argument = "--verify-scene-ids", .capturePath = "out/scene_ids_verification.ppm", .sceneIds = true },
 		{ .argument = "--verify-scene-reload-failure", .capturePath = "out/scene_reload_failure_verification.ppm", .sceneReloadFailure = true },
 		{ "--verify-solar-system", "out/solar_system_verification.ppm", OptionSolarSystemScene },
@@ -299,7 +305,10 @@ scene.enableEditorAutosave |= mode.sceneEditorAutosave;
 		scene.enableEditorInput |= mode.sceneEditorInput;
 		scene.enableEditorPicking |= mode.sceneEditorPicking;
 		scene.enableEditorOverlay |= mode.sceneEditorOverlay;
-		scene.enableSceneWorldMatrix |= mode.sceneWorldMatrix;
+scene.enableEditorPickPerf |= mode.sceneEditorPickPerf;
+scene.enableEditorGizmo |= mode.sceneEditorGizmo;
+scene.enableEditorTransformEdit |= mode.sceneEditorTransformEdit;
+scene.enableSceneWorldMatrix |= mode.sceneWorldMatrix;
 		scene.enableSceneIds |= mode.sceneIds;
 	}
 

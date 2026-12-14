@@ -9,6 +9,7 @@
 #include "../tools/editor/EditorAutosave.h"
 #include "../tools/editor/EditorDocument.h"
 #include "../tools/editor/EditorFileMenu.h"
+#include "../tools/editor/EditorGizmo.h"
 #include "../tools/editor/EditorUiModuleComposition.h"
 #include "../tools/editor/EditorUiModulePolicyDiagnostics.h"
 #include "../tools/editor/EditorUiModuleProfile.h"
@@ -73,6 +74,7 @@ namespace GL_RUNTIME
 		GL_EDITOR::SelectionContext selection{};
 		GL_EDITOR::EditTransactionLog editTransactions{};
 		GL_EDITOR::EditCommandStack editCommands{};
+		GL_EDITOR::EditorGizmoController editorGizmo{ editCommands };
 		GL_EDITOR::EditorDocument editorDocument{ &editTransactions };
 		GL_EDITOR::EditorInputRouter editorInputRouter{};
 		GL_EDITOR::EditorRecentFiles editorRecentFiles{};
@@ -136,6 +138,16 @@ namespace GL_RUNTIME
 	const GL_EDITOR::EditCommandStack& RuntimeEditorLifecycleState::editCommands() const
 	{
 		return mImpl->editCommands;
+	}
+
+	GL_EDITOR::EditorGizmoController& RuntimeEditorLifecycleState::editorGizmo()
+	{
+		return mImpl->editorGizmo;
+	}
+
+	const GL_EDITOR::EditorGizmoController& RuntimeEditorLifecycleState::editorGizmo() const
+	{
+		return mImpl->editorGizmo;
 	}
 
 	GL_EDITOR::EditorInputRouter& RuntimeEditorLifecycleState::editorInputRouter()

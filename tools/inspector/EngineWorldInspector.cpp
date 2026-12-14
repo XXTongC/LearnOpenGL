@@ -61,7 +61,9 @@ namespace GL_EDITOR
 	PropertyBuilder buildComponentPropertySchema(
 		GLengine::ActorComponent& component,
 		bool engineWorldEditable,
-		EditTransactionLog* editTransactions
+		EditTransactionLog* editTransactions,
+		EditCommandStack* editCommands,
+		PendingRelativeTransformEdit* pendingTransformEdit
 	)
 	{
 		PropertyBuilder builder{};
@@ -80,7 +82,9 @@ namespace GL_EDITOR
 			builder.addReadOnlyString("Owner", "None");
 		}
 
-		ActorComponentPropertyProviderContext providerContext{ component, engineWorldEditable, editTransactions };
+		ActorComponentPropertyProviderContext providerContext{
+			component, engineWorldEditable, editTransactions, editCommands, pendingTransformEdit
+		};
 		getDefaultActorComponentPropertyProviderRegistry().buildMatching(builder, providerContext);
 
 		return builder;

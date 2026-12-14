@@ -350,6 +350,60 @@ namespace GL_EDITOR
 		}
 		const glm::mat4 viewProjection = projection * view;
 
+		// FIX-3 (edit/selection-design.md §6): hot-path restructuring. The
+		// original per-candidate path inverted every world matrix, transformed
+		// eight corners and re-normalised six frustum planes per candidate,
+		// which measured about 21 ms/query in Debug|x64 for 1250 candidates.
+		// The order below keeps the exact same acceptance semantics:
+		//   1. singular matrices are still classified Invalid;
+		//   2. the same tight world AABB (AABB of the transformed local box) is
+		//      tested against the same six normalized frustum planes;
+		//   3. a conservative world-space ray/AABB slab test rejects candidates
+		//      before the exact local-space box test; the exact test, tie
+		//      tolerance and canonical key tie-break are unchanged.
+		// Frustum planes are built and normalized once per query.
+		float planeCoefficients[6][4]{};
+		{
+			for (int column = 0; column < 4; ++column)
+			{
+				planeCoefficients[0][column] = viewProjection[column][3] + viewProjection[column][0];
+				planeCoefficients[1][column] = viewProjection[column][3] - viewProjection[column][0];
+				planeCoefficients[2][column] = viewProjection[column][3] + viewProjection[column][1];
+				planeCoefficients[3][column] = viewProjection[column][3] - viewProjection[column][1];
+				planeCoefficients[4][column] = viewProjection[column][3] + viewProjection[column][2];
+				planeCoefficients[5][column] = viewProjection[column][3] - viewProjection[column][2];
+			}
+			for (int index = 0; index < 6; ++index)
+			{
+				const float length = std::sqrt(
+					planeCoefficients[index][0] * planeCoefficients[index][0]
+					+ planeCoefficients[index][1] * planeCoefficients[index][1]
+					+ planeCoefficients[index][2] * planeCoefficients[index][2]);
+				if (length > 1e-12f)
+				{
+					const float inverseLength = 1.0f / length;
+					for (int column = 0; column < 4; ++column)
+					{
+						planeCoefficients[index][column] *= inverseLength;
+					}
+				}
+				else
+				{
+					// Degenerate plane: never cull (matches worldAabbInsideFrustum).
+					planeCoefficients[index][0] = 0.0f;
+					planeCoefficients[index][1] = 0.0f;
+					planeCoefficients[index][2] = 0.0f;
+					planeCoefficients[index][3] = 1.0f;
+				}
+			}
+		}
+		const float rayOriginX = ray.origin.x;
+		const float rayOriginY = ray.origin.y;
+		const float rayOriginZ = ray.origin.z;
+		const float rayDeltaX = ray.delta.x;
+		const float rayDeltaY = ray.delta.y;
+		const float rayDeltaZ = ray.delta.z;
+
 		float bestT = std::numeric_limits<float>::infinity();
 		const EditorPickCandidate* best = nullptr;
 		std::uint32_t invalidCandidates = 0;
@@ -363,36 +417,128 @@ namespace GL_EDITOR
 			{
 				continue;
 			}
-			glm::mat4 inverseWorld{ 1.0f };
-			if (isSingular(candidate.worldMatrix, inverseWorld))
+			// Affine matrices: determinant of the 4x4 equals the determinant of
+			// the upper-left 3x3, which is what isSingular() compares against
+			// 1e-12 (plus a finite check).
+			const float* matrix = &candidate.worldMatrix[0][0];
+			const float m00 = matrix[0];
+			const float m01 = matrix[4];
+			const float m02 = matrix[8];
+			const float m10 = matrix[1];
+			const float m11 = matrix[5];
+			const float m12 = matrix[9];
+			const float m20 = matrix[2];
+			const float m21 = matrix[6];
+			const float m22 = matrix[10];
+			const float determinant3 =
+				m00 * (m11 * m22 - m12 * m21)
+				- m01 * (m10 * m22 - m12 * m20)
+				+ m02 * (m10 * m21 - m11 * m20);
+			if (!std::isfinite(determinant3) || std::fabs(determinant3) <= 1e-12f)
 			{
 				++invalidCandidates;
 				continue;
 			}
-			glm::vec3 worldCorners[8]{};
-			for (int corner = 0; corner < 8; ++corner)
+			// Tight world AABB of the transformed local box:
+			// center' = M * center, extent' = |M| * extent.
+			const float centerX = (candidate.localBoundsMin.x + candidate.localBoundsMax.x) * 0.5f;
+			const float centerY = (candidate.localBoundsMin.y + candidate.localBoundsMax.y) * 0.5f;
+			const float centerZ = (candidate.localBoundsMin.z + candidate.localBoundsMax.z) * 0.5f;
+			const float extentX = std::fabs(candidate.localBoundsMax.x - candidate.localBoundsMin.x) * 0.5f;
+			const float extentY = std::fabs(candidate.localBoundsMax.y - candidate.localBoundsMin.y) * 0.5f;
+			const float extentZ = std::fabs(candidate.localBoundsMax.z - candidate.localBoundsMin.z) * 0.5f;
+			const float worldCenterX = matrix[0] * centerX + matrix[4] * centerY + matrix[8] * centerZ + matrix[12];
+			const float worldCenterY = matrix[1] * centerX + matrix[5] * centerY + matrix[9] * centerZ + matrix[13];
+			const float worldCenterZ = matrix[2] * centerX + matrix[6] * centerY + matrix[10] * centerZ + matrix[14];
+			const float worldExtentX = std::fabs(matrix[0]) * extentX + std::fabs(matrix[4]) * extentY + std::fabs(matrix[8]) * extentZ;
+			const float worldExtentY = std::fabs(matrix[1]) * extentX + std::fabs(matrix[5]) * extentY + std::fabs(matrix[9]) * extentZ;
+			const float worldExtentZ = std::fabs(matrix[2]) * extentX + std::fabs(matrix[6]) * extentY + std::fabs(matrix[10]) * extentZ;
+			const float worldMinX = worldCenterX - worldExtentX;
+			const float worldMinY = worldCenterY - worldExtentY;
+			const float worldMinZ = worldCenterZ - worldExtentZ;
+			const float worldMaxX = worldCenterX + worldExtentX;
+			const float worldMaxY = worldCenterY + worldExtentY;
+			const float worldMaxZ = worldCenterZ + worldExtentZ;
+			// Frustum test: the AABB is outside a plane iff its farthest corner
+			// along the plane normal is behind the plane (p-vertex). Equivalent
+			// to worldAabbInsideFrustum's "any corner with distance >= 0" loop.
+			bool insideFrustum = true;
+			for (int index = 0; index < 6; ++index)
 			{
-				const glm::vec3 local(
-					(corner & 1) != 0 ? candidate.localBoundsMax.x : candidate.localBoundsMin.x,
-					(corner & 2) != 0 ? candidate.localBoundsMax.y : candidate.localBoundsMin.y,
-					(corner & 4) != 0 ? candidate.localBoundsMax.z : candidate.localBoundsMin.z
-				);
-				worldCorners[corner] = glm::vec3(candidate.worldMatrix * glm::vec4(local, 1.0f));
+				const float* plane = planeCoefficients[index];
+				const float px = plane[0] >= 0.0f ? worldMaxX : worldMinX;
+				const float py = plane[1] >= 0.0f ? worldMaxY : worldMinY;
+				const float pz = plane[2] >= 0.0f ? worldMaxZ : worldMinZ;
+				if (plane[0] * px + plane[1] * py + plane[2] * pz + plane[3] < 0.0f)
+				{
+					insideFrustum = false;
+					break;
+				}
 			}
-			glm::vec3 worldMin = worldCorners[0];
-			glm::vec3 worldMax = worldCorners[0];
-			for (int corner = 1; corner < 8; ++corner)
-			{
-				worldMin = glm::min(worldMin, worldCorners[corner]);
-				worldMax = glm::max(worldMax, worldCorners[corner]);
-			}
-			if (!worldAabbInsideFrustum(viewProjection, worldMin, worldMax))
+			if (!insideFrustum)
 			{
 				++result.frustumCulledCount;
 				continue;
 			}
 
 			++result.testedCount;
+			// Conservative world-space segment/AABB slab pre-test. A ray that
+			// misses the world AABB cannot hit the transformed local box; hits
+			// fall through to the exact local-space test below.
+			bool slabHit = true;
+			{
+				float tMinWorld = 0.0f;
+				float tMaxWorld = 1.0f;
+				const float origins[3] = { rayOriginX, rayOriginY, rayOriginZ };
+				const float deltas[3] = { rayDeltaX, rayDeltaY, rayDeltaZ };
+				const float minimums[3] = { worldMinX, worldMinY, worldMinZ };
+				const float maximums[3] = { worldMaxX, worldMaxY, worldMaxZ };
+				for (int axis = 0; axis < 3; ++axis)
+				{
+					const float origin = origins[axis];
+					const float direction = deltas[axis];
+					if (std::fabs(direction) < kSlabEpsilon)
+					{
+						if (origin < minimums[axis] || origin > maximums[axis])
+						{
+							slabHit = false;
+							break;
+						}
+						continue;
+					}
+					const float inverseDirection = 1.0f / direction;
+					float axisMin = (minimums[axis] - origin) * inverseDirection;
+					float axisMax = (maximums[axis] - origin) * inverseDirection;
+					if (axisMin > axisMax)
+					{
+						const float swap = axisMin;
+						axisMin = axisMax;
+						axisMax = swap;
+					}
+					if (axisMin > tMinWorld)
+					{
+						tMinWorld = axisMin;
+					}
+					if (axisMax < tMaxWorld)
+					{
+						tMaxWorld = axisMax;
+					}
+					if (tMinWorld > tMaxWorld)
+					{
+						slabHit = false;
+						break;
+					}
+				}
+				if (tMaxWorld < 0.0f || tMinWorld > 1.0f)
+				{
+					slabHit = false;
+				}
+			}
+			if (!slabHit)
+			{
+				continue;
+			}
+
 			float t = 0.0f;
 			std::string intersectError;
 			if (!intersectPickSegmentModelAabb(
@@ -486,6 +632,12 @@ namespace GL_EDITOR
 				{
 					const glm::vec3 boundsMin = mesh->getGeometry()->getBoundsMin();
 					const glm::vec3 boundsMax = mesh->getGeometry()->getBoundsMax();
+					// FIX-3 (edit/selection-design.md §6): hoist the per-object
+					// work out of the instance loop. `getModelMatrix()` walks the
+					// parent chain and composes TRS; calling it once per instance
+					// dominated candidate collection in the benchmark.
+					const SelectionKey baseKey = makeKey(*object);
+					const glm::mat4 hostWorld = object->getModelMatrix();
 					if (object->getType() == GLframework::ObjectType::InstancedMesh)
 					{
 						auto instanced = std::static_pointer_cast<GLframework::InstancedMesh>(object);
@@ -501,11 +653,11 @@ namespace GL_EDITOR
 								continue;
 							}
 							EditorPickCandidate candidate{};
-							candidate.key = makeKey(*object);
+							candidate.key = baseKey;
 							candidate.key.hasInstance = true;
 							candidate.key.stableInstanceIndex = stableIndex;
 							candidate.key.instanceSetEpoch = epoch;
-							candidate.worldMatrix = object->getModelMatrix() * stable[stableIndex];
+							candidate.worldMatrix = hostWorld * stable[stableIndex];
 							candidate.localBoundsMin = boundsMin;
 							candidate.localBoundsMax = boundsMax;
 							candidate.object = object;
@@ -515,8 +667,8 @@ namespace GL_EDITOR
 					else
 					{
 						EditorPickCandidate candidate{};
-						candidate.key = makeKey(*object);
-						candidate.worldMatrix = object->getModelMatrix();
+						candidate.key = baseKey;
+						candidate.worldMatrix = hostWorld;
 						candidate.localBoundsMin = boundsMin;
 						candidate.localBoundsMax = boundsMax;
 						candidate.object = object;

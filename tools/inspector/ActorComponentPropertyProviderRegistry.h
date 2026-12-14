@@ -14,13 +14,17 @@ namespace GLengine
 
 namespace GL_EDITOR
 {
+	class EditCommandStack;
 	class EditTransactionLog;
+	struct PendingRelativeTransformEdit;
 
 	struct ActorComponentPropertyProviderContext
 	{
 		GLengine::ActorComponent& component;
 		bool engineWorldEditable{ false };
 		EditTransactionLog* editTransactions{ nullptr };
+		EditCommandStack* editCommands{ nullptr };
+		PendingRelativeTransformEdit* pendingTransformEdit{ nullptr };
 	};
 
 	using ActorComponentPropertyCanBuild = std::function<bool(const ActorComponentPropertyProviderContext&)>;

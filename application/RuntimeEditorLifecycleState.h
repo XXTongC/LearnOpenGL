@@ -9,6 +9,7 @@ namespace GL_EDITOR
 	class EditTransactionLog;
 	class EditorAutosave;
 	class EditorDocument;
+	class EditorGizmoController;
 	class EditorInputRouter;
 	class EditorRecentFiles;
 	struct EditorUiModuleCompositionPolicy;
@@ -41,6 +42,11 @@ namespace GL_RUNTIME
 		// probes and the paths that still record there.
 		GL_EDITOR::EditCommandStack& editCommands();
 		const GL_EDITOR::EditCommandStack& editCommands() const;
+
+		// F5-G: the gizmo drag controller (one per editor session; its single
+		// EditGesture pushes into the shared command stack like the camera path).
+		GL_EDITOR::EditorGizmoController& editorGizmo();
+		const GL_EDITOR::EditorGizmoController& editorGizmo() const;
 
 		// F1 dirty bridge: the command stack owns undo for the camera path, while
 		// EditorDocument still derives its clean/dirty identity from the

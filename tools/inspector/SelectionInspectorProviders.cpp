@@ -75,9 +75,9 @@ namespace
 		GL_EDITOR::drawProperties(cameraProperties);
 	}
 
-	void renderActorInspector(GLengine::Actor& actor, bool engineWorldEditable, GL_EDITOR::EditTransactionLog* editTransactions)
+	void renderActorInspector(GLengine::Actor& actor, const GL_EDITOR::EditorPanelContext& panelContext)
 	{
-		const auto actorProperties = GL_EDITOR::buildActorPropertySchema(actor, engineWorldEditable);
+		const auto actorProperties = GL_EDITOR::buildActorPropertySchema(actor, panelContext.engineWorldEditable);
 		GL_EDITOR::drawProperties(actorProperties);
 
 		if (ImGui::TreeNodeEx("actor-components", ImGuiTreeNodeFlags_DefaultOpen, "%s", "Components"))
@@ -101,7 +101,13 @@ namespace
 				);
 				if (componentOpen)
 				{
-					const auto componentProperties = GL_EDITOR::buildComponentPropertySchema(*component, engineWorldEditable, editTransactions);
+					const auto componentProperties = GL_EDITOR::buildComponentPropertySchema(
+						*component,
+						panelContext.engineWorldEditable,
+						panelContext.editTransactions,
+						panelContext.editCommands,
+						panelContext.pendingTransformEdit
+					);
 					GL_EDITOR::drawProperties(componentProperties);
 					ImGui::TreePop();
 				}
@@ -111,9 +117,15 @@ namespace
 		}
 	}
 
-	void renderComponentInspector(GLengine::ActorComponent& component, bool engineWorldEditable, GL_EDITOR::EditTransactionLog* editTransactions)
+	void renderComponentInspector(GLengine::ActorComponent& component, const GL_EDITOR::EditorPanelContext& panelContext)
 	{
-		const auto componentProperties = GL_EDITOR::buildComponentPropertySchema(component, engineWorldEditable, editTransactions);
+		const auto componentProperties = GL_EDITOR::buildComponentPropertySchema(
+			component,
+			panelContext.engineWorldEditable,
+			panelContext.editTransactions,
+			panelContext.editCommands,
+			panelContext.pendingTransformEdit
+		);
 		GL_EDITOR::drawProperties(componentProperties);
 	}
 
@@ -301,8 +313,7 @@ namespace
 
 		renderComponentInspector(
 			*selectedComponent,
-			context.panelContext.engineWorldEditable,
-			context.panelContext.editTransactions
+			context.panelContext
 		);
 		renderEditTransactionSummary(
 			context.panelContext.editTransactions,
@@ -326,8 +337,7 @@ namespace
 
 		renderActorInspector(
 			*selectedActor,
-			context.panelContext.engineWorldEditable,
-			context.panelContext.editTransactions
+			context.panelContext
 		);
 		renderEditTransactionSummary(
 			context.panelContext.editTransactions,

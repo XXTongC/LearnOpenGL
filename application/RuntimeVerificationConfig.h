@@ -83,7 +83,19 @@ namespace GL_RUNTIME
 	bool enableEditorPicking{ false };
 	// F5-5: selection outline overlay (screen-space AABB edges) for --verify-editor-overlay.
 	bool enableEditorOverlay{ false };
-		// F2-7 (ADR-E020): component world matrix cache and the render mirror
+	// FIX-3 (edit/selection-design.md §6): headless CPU pick latency benchmark
+	// (p50/p95/p99 over 1000 recorded queries, gate p95 <= 2 ms in Debug|x64).
+	bool enableEditorPickPerf{ false };
+	// F5-G: translate/rotate/scale gizmo controller (headless synthetic drags
+	// plus camera-blocking, rollback and generation-invalidation rules) for
+	// --verify-editor-gizmo.
+	bool enableEditorGizmo{ false };
+	// F4-1/F4-2/F4-7: relative transform commands + inspector field wiring
+	// (apply/undo/redo, gesture merge, hierarchy/shear, save-time writeback,
+	// read-only gate, write-failure rollback, stale generation) for
+	// --verify-editor-transform-edit.
+	bool enableEditorTransformEdit{ false };
+	// F2-7 (ADR-E020): component world matrix cache and the render mirror
 		// receiving absolute matrices (empty parent, chain, rotation, scale,
 		// shear, mirror equality) for --verify-scene-world-matrix.
   bool enableSceneWorldMatrix{ false };

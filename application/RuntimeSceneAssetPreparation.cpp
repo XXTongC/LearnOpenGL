@@ -131,6 +131,14 @@ namespace GL_RUNTIME
 		const GL_SCENE::WorldSceneBuildStats sceneStats =
 			GL_SCENE::WorldSceneBuilder::build(*world, worldScene);
 		context.renderResources.sceneOffScreen() = worldScene;
+
+		// F5-G / F4: a scene loaded from a document through the world scene
+		// builder is the editable scene. The legacy mirror world is created
+		// read-only by the setup pipeline; once the document has been prepared
+		// into it and the world scene is live, flip the attached World to
+		// editable so the Inspector transform provider and the gizmo accept
+		// commands (both still require a legacy object mapping per actor).
+		context.engineAttachments.engineWorldEditable = true;
 		LogInfo(
 			"World scene built: meshes=" + std::to_string(sceneStats.meshObjects)
 			+ ", lights=" + std::to_string(sceneStats.lightObjects)

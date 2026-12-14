@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+
 namespace GLframework
 {
 	struct AppRuntimeContext;
@@ -24,5 +26,16 @@ namespace GL_RUNTIME
 			RuntimeEditorLifecycleState& state,
 			const RuntimeEditorLifecycleConfig& config
 		);
+
+		// F5-G: pointer hooks called by the window layer. A press that hits a
+		// gizmo handle starts a drag here (the router never enters PendingClick
+		// and the camera is never fed); moves/release/escape/focus-loss route
+		// through the same controller. All return false / no-op when no drag is
+		// active or the editor has not been wired yet.
+		static bool tryBeginEditorGizmoDrag(double x, double y);
+		static void updateEditorGizmoDrag(double x, double y);
+		static void endEditorGizmoDrag();
+		static void cancelEditorGizmoDrag(const std::string& reason);
+		static bool isEditorGizmoDragging();
 	};
 }
