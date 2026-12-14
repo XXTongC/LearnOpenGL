@@ -70,6 +70,11 @@ namespace GLframework
 		static std::uint64_t allocateSerialId();
 
 		glm::mat4 getModelMatrix() const;
+
+		// F2-7 (ADR-E020): absolute world matrix override supplied by the engine-side
+		// SceneComponent world cache. The legacy TRS path is untouched; a later local
+		// TRS setter clears the override again.
+		void setWorldMatrix(const glm::mat4& matrix);
 		const glm::mat3& getNormalMatrix() const;
 		glm::vec3 getDirection() const;
 
@@ -106,5 +111,6 @@ namespace GLframework
 		mutable bool      mWorldDirty{ true };
 		mutable bool      mNormalDirty{ true };
 		mutable bool      mLocalDirty{ true };
+		bool              mWorldMatrixOverride{ false };
 	};
 }

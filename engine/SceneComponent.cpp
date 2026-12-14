@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <utility>
 
+#include <glm/glm.hpp>
+
 using namespace GLengine;
 
 SceneComponent::SceneComponent(std::string name)
@@ -32,6 +34,60 @@ const Transform& SceneComponent::getRelativeTransform() const
 void SceneComponent::setRelativeTransform(const Transform& transform)
 {
 	mRelativeTransform = transform;
+	markWorldDirty();
+}
+
+const glm::mat4& SceneComponent::getWorldMatrix() const
+{
+	if (mWorldDirty)
+	{
+		const glm::mat4 parentMatrix = mParent
+			? mParent->getWorldMatrix()
+			: glm::mat4(1.0f);
+		mWorldMatrix = parentMatrix
+			* glm::translate(glm::mat4(1.0f), glm::vec3(
+				mRelativeTransform.location.x,
+				mRelativeTransform.location.y,
+				mRelativeTransform.location.z))
+			* buildLocalMatrix();
+		mWorldDirty = false;
+	}
+	return mWorldMatrix;
+}
+
+glm::vec3 SceneComponent::getWorldPosition() const
+{
+	const glm::mat4& worldMatrix = getWorldMatrix();
+	return glm::vec3(worldMatrix[3]);
+}
+
+glm::mat4 SceneComponent::buildLocalMatrix() const
+{
+	// Same composition as GLframework::Object::buildLocalMatrix (scale, then
+	// rotation X/Y/Z); the translation term is applied by getWorldMatrix. F2-7
+	// keeps the two paths bit-compatible so mirrored renders do not shift.
+	glm::mat4 transform{ 1.0f };
+	const Transform& relative = mRelativeTransform;
+	transform = glm::scale(transform, glm::vec3(
+		relative.scale.x,
+		relative.scale.y,
+		relative.scale.z));
+	transform = glm::rotate(transform, glm::radians(relative.rotation.x), glm::vec3(1.0f, 0.0f, 0.0f));
+	transform = glm::rotate(transform, glm::radians(relative.rotation.y), glm::vec3(0.0f, 1.0f, 0.0f));
+	transform = glm::rotate(transform, glm::radians(relative.rotation.z), glm::vec3(0.0f, 0.0f, 1.0f));
+	return transform;
+}
+
+void SceneComponent::markWorldDirty()
+{
+	mWorldDirty = true;
+	for (SceneComponent* child : mChildren)
+	{
+		if (child)
+		{
+			child->markWorldDirty();
+		}
+	}
 }
 
 SceneComponent* SceneComponent::getParent() const
@@ -72,6 +128,7 @@ void SceneComponent::attachTo(SceneComponent* parent)
 	{
 		mParent->mChildren.push_back(this);
 	}
+	markWorldDirty();
 }
 
 void SceneComponent::detachFromParent()
@@ -84,4 +141,5 @@ void SceneComponent::detachFromParent()
 	auto& siblings = mParent->mChildren;
 	siblings.erase(std::remove(siblings.begin(), siblings.end(), this), siblings.end());
 	mParent = nullptr;
+	markWorldDirty();
 }

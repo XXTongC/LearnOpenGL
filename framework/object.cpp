@@ -44,6 +44,19 @@ glm::mat4 Object::getModelMatrix() const
 	return ensureWorldMatrix();
 }
 
+void Object::setWorldMatrix(const glm::mat4& matrix)
+{
+	// F2-7 (ADR-E020): the absolute matrix from the engine-side world replaces
+	// the parent*local composition for the render mirror (no second parent
+	// transform, no TRS decomposition). A later legacy TRS setter clears the
+	// override, so the old path keeps its exact behavior.
+	mWorldMatrix = matrix;
+	mWorldMatrixOverride = true;
+	mNormalDirty = true;
+	markWorldDirty();
+	mWorldDirty = false;
+}
+
 const glm::mat3& Object::getNormalMatrix() const
 {
 	ensureWorldMatrix();
@@ -57,6 +70,11 @@ const glm::mat3& Object::getNormalMatrix() const
 
 const glm::mat4& Object::ensureWorldMatrix() const
 {
+	if (mWorldMatrixOverride)
+	{
+		return mWorldMatrix;
+	}
+
 	if (mWorldDirty)
 	{
 		// F2-6: the parent link is weak, so lock it for the duration of the
@@ -117,6 +135,7 @@ glm::vec3 Object::getScale() const
 
 void Object::rotateX(float angle)
 {
+	mWorldMatrixOverride = false;
 	mAngleX += angle;
 	mLocalDirty = true;
 	markWorldDirty();
@@ -124,6 +143,7 @@ void Object::rotateX(float angle)
 
 void Object::rotateY(float angle)
 {
+	mWorldMatrixOverride = false;
 	mAngleY += angle;
 	mLocalDirty = true;
 	markWorldDirty();
@@ -131,6 +151,7 @@ void Object::rotateY(float angle)
 
 void Object::rotateZ(float angle)
 {
+	mWorldMatrixOverride = false;
 	mAngleZ += angle;
 	mLocalDirty = true;
 	markWorldDirty();
@@ -138,12 +159,14 @@ void Object::rotateZ(float angle)
 
 void Object::setPosition(glm::vec3 pos)
 {
+	mWorldMatrixOverride = false;
 	mPosition = pos;
 	markWorldDirty();
 }
 
 void Object::setScale(glm::vec3 scale)
 {
+	mWorldMatrixOverride = false;
 	mScale = scale;
 	mLocalDirty = true;
 	markWorldDirty();
@@ -257,6 +280,7 @@ void Object::setType(ObjectType type)
 
 void Object::setAngleX(float angle)
 {
+	mWorldMatrixOverride = false;
 	mAngleX = angle;
 	mLocalDirty = true;
 	markWorldDirty();
@@ -264,6 +288,7 @@ void Object::setAngleX(float angle)
 
 void Object::setAngleY(float angle)
 {
+	mWorldMatrixOverride = false;
 	mAngleY = angle;
 	mLocalDirty = true;
 	markWorldDirty();
@@ -271,6 +296,7 @@ void Object::setAngleY(float angle)
 
 void Object::setAngleZ(float angle)
 {
+	mWorldMatrixOverride = false;
 	mAngleZ = angle;
 	mLocalDirty = true;
 	markWorldDirty();

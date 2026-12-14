@@ -205,6 +205,12 @@ GL_RUNTIME::SceneDocumentReloadStats GL_RUNTIME::reloadSceneFromDocument(
 	stats.sceneObjects = transactionStats.sceneObjects;
 	stats.sceneRoots = transactionStats.sceneRoots;
 	stats.renderSceneRebuilt = transactionStats.renderSceneRebuilt;
+	stats.previousWorldEnded = transactionStats.previousWorldEnded;
+	stats.newWorldPlaying = transactionStats.newWorldPlaying;
+	stats.oldWorldReleased = transactionStats.oldWorldReleased;
+	stats.engineInitialized = transactionStats.engineInitialized;
+	stats.previousWorldPresent = transactionStats.previousWorldPresent;
+	stats.generation = transactionStats.generation;
 
 	stats.cameraApplied = applyDocumentCamera(asset, context);
 	stats.ok = true;

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <set>
 #include <string>
@@ -21,6 +22,7 @@
 #include "engine/Actor.h"
 #include "engine/ActorAdapters.h"
 #include "engine/Level.h"
+#include "engine/PersistentIdPolicy.h"
 #include "engine/SceneComponent.h"
 #include "engine/World.h"
 #include "engine/serialization/MaterialFieldRegistry.h"
@@ -28,6 +30,8 @@
 namespace
 {
 	using GLengine::Level;
+	using GLengine::makePersistentId;
+	using GLengine::PersistentIdSource;
 	using GLengine::SceneComponent;
 	using GLengine::Transform;
 	using GLengine::Vector3;
@@ -717,7 +721,10 @@ namespace GLengine
 				&& assetHashMismatches == other.assetHashMismatches
 				&& assetMissingFiles == other.assetMissingFiles
 				&& assetDiagnostics == other.assetDiagnostics
-				&& unsupportedClasses == other.unsupportedClasses;
+				&& unsupportedClasses == other.unsupportedClasses
+				&& idAssigned == other.idAssigned
+				&& idRemapped == other.idRemapped
+				&& idsNextAvailable == other.idsNextAvailable;
 		}
 
 		bool SceneAssetWorldBuilder::build(
@@ -778,6 +785,84 @@ namespace GLengine
 					MaterialFieldRegistry::instance().textureFieldCount(type));
 			}
 
+			// F2-5 / ADR-E015: validate the documented id high-water marks before
+			// anything is spawned, then derive the marks the document omitted (a v1
+			// document has no [scene.ids]; max live + 1 keeps the next allocation
+			// monotonic). A declared mark always wins, so deleting the highest id
+			// never recycles it once the section was written back.
+			int nextObjectId = 0;
+			int nextLightId = 0;
+			int nextCameraId = 0;
+			const auto maxLiveId = [](const auto& nodes)
+			{
+				int maximum = 0;
+				for (const auto& node : nodes)
+				{
+					maximum = std::max(maximum, node.id);
+				}
+				return maximum;
+			};
+			const auto resolveNextId = [&](const char* name, const char* label, int declared, int maximum, int* outNext)
+			{
+				if (declared > 0)
+				{
+					if (declared <= maximum)
+					{
+						return fail(
+							error,
+							std::string(name) + "=" + std::to_string(declared)
+								+ " must be greater than the maximum live " + label + " id " + std::to_string(maximum));
+					}
+					*outNext = declared;
+					return true;
+				}
+				if (maximum == 0)
+				{
+					*outNext = 0;
+					return true;
+				}
+				if (maximum == std::numeric_limits<int>::max())
+				{
+					return fail(error, std::string(label) + " id space is exhausted (cannot derive the next " + label + " id)");
+				}
+				*outNext = maximum + 1;
+				++local.idRemapped;
+				return true;
+			};
+			const int declaredObjectId = asset.hasIds ? asset.ids.nextObject : 0;
+			const int declaredLightId = asset.hasIds ? asset.ids.nextLight : 0;
+			const int declaredCameraId = asset.hasIds ? asset.ids.nextCamera : 0;
+			if (!resolveNextId("next.object", "object", declaredObjectId, maxLiveId(asset.objects), &nextObjectId)
+				|| !resolveNextId("next.light", "light", declaredLightId, maxLiveId(asset.lights), &nextLightId)
+				|| !resolveNextId("next.camera", "camera", declaredCameraId, maxLiveId(asset.cameras), &nextCameraId))
+			{
+				return false;
+			}
+			local.idsNextAvailable = "object=" + std::to_string(nextObjectId)
+				+ ",light=" + std::to_string(nextLightId)
+				+ ",camera=" + std::to_string(nextCameraId);
+			// The persistentId is the stable bridge back to the document id:
+			// "<kind>:preset:scene-asset:<namespace>:<id>", so callers can recover
+			// the document id (and namespace) without a second side table.
+			const auto assignPersistentId = [&local](SceneComponent* component, const char* namespaceName, int id)
+			{
+				const std::string namespaceSegment = namespaceName;
+				component->setPersistentId(makePersistentId(
+					"component",
+					PersistentIdSource::PresetAssigned,
+					"scene-asset",
+					{ namespaceSegment, std::to_string(id) }));
+				if (Actor* owner = component->getOwner())
+				{
+					owner->setPersistentId(makePersistentId(
+						"actor",
+						PersistentIdSource::PresetAssigned,
+						"scene-asset",
+						{ namespaceSegment, std::to_string(id) }));
+				}
+				local.idAssigned += 2;
+			};
+
 			// Pass 1: every object section becomes an actor with a scene root.
 			for (const SceneAssetObject& source : asset.objects)
 			{
@@ -824,6 +909,7 @@ namespace GLengine
 					return fail(error, "object " + std::to_string(source.id) + " has no root component");
 				}
 				component->setRelativeTransform(makeTransform(source.position, source.rotation, source.scale));
+				assignPersistentId(component, "object", source.id);
 				objectComponents[source.id] = component;
 				declaredParents[source.id] = source.parent;
 				++local.actorsCreated;
@@ -847,6 +933,7 @@ namespace GLengine
 					return fail(error, "light " + std::to_string(source.id) + " has no root component");
 				}
 				component->setRelativeTransform(makeTransform(source.position, source.rotation));
+				assignPersistentId(component, "light", source.id);
 				lightComponents[source.id] = component;
 				++local.actorsCreated;
 				++local.componentsCreated;
@@ -870,6 +957,7 @@ namespace GLengine
 					return fail(error, "camera " + std::to_string(source.id) + " has no root component");
 				}
 				component->setRelativeTransform(makeTransform(source.position));
+				assignPersistentId(component, "camera", source.id);
 				cameraComponents[source.id] = component;
 				++local.actorsCreated;
 				++local.componentsCreated;

@@ -647,6 +647,14 @@ namespace GLengine
 				&& farClip == other.farClip;
 		}
 
+		bool SceneAssetIds::operator==(const SceneAssetIds& other) const
+		{
+			return nextObject == other.nextObject
+				&& nextLight == other.nextLight
+				&& nextCamera == other.nextCamera
+				&& unknownEntries == other.unknownEntries;
+		}
+
 		std::string SceneAsset::fileHash(const std::string& path, std::string* error)
 		{
 			std::ifstream file(path, std::ios::binary);
@@ -756,6 +764,28 @@ namespace GLengine
 				stream << "fov=" << numberText(rig.fov) << '\n';
 				stream << "near=" << numberText(rig.nearClip) << '\n';
 				stream << "far=" << numberText(rig.farClip) << '\n';
+				stream << '\n';
+			}
+
+			if (hasIds)
+			{
+				stream << "[scene.ids]\n";
+				if (ids.nextObject > 0)
+				{
+					stream << "next.object=" << ids.nextObject << '\n';
+				}
+				if (ids.nextLight > 0)
+				{
+					stream << "next.light=" << ids.nextLight << '\n';
+				}
+				if (ids.nextCamera > 0)
+				{
+					stream << "next.camera=" << ids.nextCamera << '\n';
+				}
+				for (const std::pair<std::string, std::string>& entry : ids.unknownEntries)
+				{
+					stream << entry.first << '=' << entry.second << '\n';
+				}
 				stream << '\n';
 			}
 
@@ -917,7 +947,7 @@ namespace GLengine
 
 		bool SceneAsset::fromText(const std::string& text, SceneAsset& out, std::string* error)
 		{
-			enum class Target { None, Scene, Settings, SolarGenerator, CameraRig, Geometry, Material, AssetManifest, Light, Camera, Object, Unknown };
+			enum class Target { None, Scene, Settings, SolarGenerator, CameraRig, Ids, Geometry, Material, AssetManifest, Light, Camera, Object, Unknown };
 
 			SceneAsset asset;
 			asset.schema.clear();
@@ -932,6 +962,9 @@ namespace GLengine
 			std::set<int> seenLightIds;
 			std::set<int> seenCameraIds;
 			std::set<int> seenObjectIds;
+			bool seenNextObject = false;
+			bool seenNextLight = false;
+			bool seenNextCamera = false;
 			SceneAssetObject* currentObject = nullptr;
 			SceneAssetGeometry* currentGeometry = nullptr;
 			SceneAssetMaterial* currentMaterial = nullptr;
@@ -992,6 +1025,20 @@ namespace GLengine
 					{
 						target = Target::Settings;
 						currentObject = nullptr;
+					}
+					else if (header == "scene.ids")
+					{
+						target = Target::Ids;
+						currentObject = nullptr;
+						if (asset.hasIds)
+						{
+							if (error != nullptr)
+							{
+								*error = "line " + std::to_string(lineNumber) + ": duplicate scene.ids section";
+							}
+							return false;
+						}
+						asset.hasIds = true;
 					}
 					else if (header == "scene.generator.solar")
 					{
@@ -1245,6 +1292,50 @@ namespace GLengine
 					continue;
 				}
 
+				if (target == Target::Ids)
+				{
+					// Canonical spelling is "next.<namespace>"; the design draft
+					// wrote "nextAvailable.<namespace>", so both parse.
+					const std::string canonicalKey = key == "nextAvailable.object" ? "next.object"
+						: key == "nextAvailable.light" ? "next.light"
+						: key == "nextAvailable.camera" ? "next.camera"
+						: key;
+					int* field = nullptr;
+					bool* seen = nullptr;
+					if (canonicalKey == "next.object") { field = &asset.ids.nextObject; seen = &seenNextObject; }
+					else if (canonicalKey == "next.light") { field = &asset.ids.nextLight; seen = &seenNextLight; }
+					else if (canonicalKey == "next.camera") { field = &asset.ids.nextCamera; seen = &seenNextCamera; }
+					if (field != nullptr)
+					{
+						if (*seen)
+						{
+							if (error != nullptr)
+							{
+								*error = "line " + std::to_string(lineNumber) + ": duplicate scene.ids key " + canonicalKey;
+							}
+							return false;
+						}
+						int parsedValue = 0;
+						if (!parseInteger(value, &parsedValue) || parsedValue <= 0)
+						{
+							if (error != nullptr)
+							{
+								*error = "line " + std::to_string(lineNumber) + ": invalid " + canonicalKey + " '" + value + "'";
+							}
+							return false;
+						}
+						*field = parsedValue;
+						*seen = true;
+					}
+					else
+					{
+						// Unknown keys survive the round trip so a newer writer's
+						// fields are never silently dropped by this build.
+						asset.ids.unknownEntries.emplace_back(key, value);
+					}
+					continue;
+				}
+
 				if (target == Target::SolarGenerator)
 				{
 					SceneAssetSolarGenerator& generatorParams = asset.solarGenerator;
@@ -1435,6 +1526,39 @@ namespace GLengine
 				}
 				return false;
 			}
+			if (asset.hasIds)
+			{
+				// F2-5: the high-water mark must stay ahead of every declared id;
+				// otherwise the next allocation would reuse a live id.
+				const auto checkNext = [&](const char* name, const char* label, int next, const auto& nodes)
+				{
+					if (next <= 0)
+					{
+						return true;
+					}
+					int maximum = 0;
+					for (const auto& node : nodes)
+					{
+						maximum = std::max(maximum, node.id);
+					}
+					if (next <= maximum)
+					{
+						if (error != nullptr)
+						{
+							*error = std::string(name) + "=" + std::to_string(next)
+								+ " must be greater than the maximum live " + label + " id " + std::to_string(maximum);
+						}
+						return false;
+					}
+					return true;
+				};
+				if (!checkNext("next.object", "object", asset.ids.nextObject, asset.objects)
+					|| !checkNext("next.light", "light", asset.ids.nextLight, asset.lights)
+					|| !checkNext("next.camera", "camera", asset.ids.nextCamera, asset.cameras))
+				{
+					return false;
+				}
+			}
 			out = std::move(asset);
 			return true;
 		}
@@ -1493,6 +1617,8 @@ namespace GLengine
 				&& solarGenerator == other.solarGenerator
 				&& hasCameraRig == other.hasCameraRig
 				&& cameraRig == other.cameraRig
+				&& hasIds == other.hasIds
+				&& ids == other.ids
 				&& geometries == other.geometries
 				&& materials == other.materials
 				&& lights == other.lights

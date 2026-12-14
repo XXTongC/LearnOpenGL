@@ -91,6 +91,16 @@ namespace GLengine
 			int assetMissingFiles{ 0 };
 			std::vector<std::string> assetDiagnostics;
 			std::vector<std::string> unsupportedClasses;
+			// F2-5 / ADR-E015: stable ids. idAssigned counts the engine objects
+			// (actor + root component per node) that received a persistentId derived
+			// from the document id; idRemapped counts the namespace high-water marks
+			// the document did not declare and this build derived as max live + 1
+			// (the lossless v1 -> [scene.ids] write-back). idsNextAvailable is the
+			// write-back value in a fixed order ("object=N,light=N,camera=N"), 0 for
+			// a namespace that is absent from the document.
+			int idAssigned{ 0 };
+			int idRemapped{ 0 };
+			std::string idsNextAvailable;
 
 			bool operator==(const SceneAssetBuildStats& other) const;
 		};

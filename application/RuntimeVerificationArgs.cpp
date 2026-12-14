@@ -68,12 +68,15 @@ namespace
 		bool sceneEditorFileMenu{ false };
 		bool sceneEditorAutosave{ false };
 		bool sceneDocumentReload{ false };
+		bool sceneReloadFailure{ false };
 		bool sceneAssetMigration{ false };
 		bool sceneAssetNegative{ false };
 		bool sceneAssetBinary{ false };
 		bool sceneGeneratorSolar{ false };
 		bool sceneOwnership{ false };
 		bool sceneEditorSelection{ false };
+		bool sceneWorldMatrix{ false };
+		bool sceneIds{ false };
 	};
 
 	constexpr unsigned int kDeferredPbrOptions =
@@ -115,23 +118,26 @@ namespace
 		{ "--verify-engine-world-editor-create", "out/engine_world_editor_create_verification.ppm", kDeferredPbrOptions | OptionEngineWorldMinimalScene | OptionEngineWorldEditorCreate },
 		{ "--verify-engine-world-scene-package", "out/engine_world_scene_package_verification.ppm", kDeferredPbrOptions | OptionEngineWorldMinimalScene | OptionEngineWorldScenePackageRoundTrip },
 		{ "--verify-renderer-backend-registry-noop", "out/renderer_backend_registry_noop_verification.ppm", OptionRendererBackendNoOp },
-		{ "--verify-scene-geometry-source", "out/scene_geometry_source_verification.ppm", OptionNone, 0, 0.0f, false, false, false, true },
-		{ "--verify-scene-path-layer", "out/scene_path_layer_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, true },
-		{ "--verify-scene-asset-roundtrip", "out/scene_asset_roundtrip.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, true },
-		{ "--verify-scene-asset-build", "out/scene_asset_build.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, true },
-		{ "--verify-world-scene-builder", "out/world_scene_builder.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, true },
-		{ "--verify-scene-project-root", "out/scene_project_root_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, true },
-		{ "--verify-scene-document", "out/scene_document_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, true },
-		{ "--verify-editor-document", "out/editor_document_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, false, true },
-{ "--verify-editor-file-menu", "out/editor_file_menu_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, false, false, true },
-		{ "--verify-editor-autosave", "out/editor_autosave_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, false, false, false, true },
-		{ "--verify-scene-document-reload", "out/scene_document_reload_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, false, false, false, false, true },
-		{ "--verify-scene-asset-migration", "out/scene_asset_migration_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true },
-		{ "--verify-scene-asset-negative", "out/scene_asset_negative_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true },
-		{ "--verify-scene-asset-binary", "out/scene_asset_binary_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true },
-		{ "--verify-scene-generator-solar", "out/scene_generator_solar_verification.ppm", OptionNone, 0, 0.0f, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true },
+		{ .argument = "--verify-scene-geometry-source", .capturePath = "out/scene_geometry_source_verification.ppm", .sceneGeometrySource = true },
+		{ .argument = "--verify-scene-path-layer", .capturePath = "out/scene_path_layer_verification.ppm", .scenePathLayer = true },
+		{ .argument = "--verify-scene-asset-roundtrip", .capturePath = "out/scene_asset_roundtrip.ppm", .sceneAssetRoundTrip = true },
+		{ .argument = "--verify-scene-asset-build", .capturePath = "out/scene_asset_build.ppm", .sceneAssetBuild = true },
+		{ .argument = "--verify-world-scene-builder", .capturePath = "out/world_scene_builder.ppm", .sceneWorldSceneBuilder = true },
+		{ .argument = "--verify-scene-project-root", .capturePath = "out/scene_project_root_verification.ppm", .sceneProjectRoot = true },
+		{ .argument = "--verify-scene-document", .capturePath = "out/scene_document_verification.ppm", .sceneDocument = true },
+		{ .argument = "--verify-editor-document", .capturePath = "out/editor_document_verification.ppm", .sceneEditorDocument = true },
+		{ .argument = "--verify-editor-file-menu", .capturePath = "out/editor_file_menu_verification.ppm", .sceneEditorFileMenu = true },
+		{ .argument = "--verify-editor-autosave", .capturePath = "out/editor_autosave_verification.ppm", .sceneEditorAutosave = true },
+		{ .argument = "--verify-scene-document-reload", .capturePath = "out/scene_document_reload_verification.ppm", .sceneDocumentReload = true },
+		{ .argument = "--verify-scene-asset-migration", .capturePath = "out/scene_asset_migration_verification.ppm", .sceneAssetMigration = true },
+		{ .argument = "--verify-scene-asset-negative", .capturePath = "out/scene_asset_negative_verification.ppm", .sceneAssetNegative = true },
+		{ .argument = "--verify-scene-asset-binary", .capturePath = "out/scene_asset_binary_verification.ppm", .sceneAssetBinary = true },
+		{ .argument = "--verify-scene-generator-solar", .capturePath = "out/scene_generator_solar_verification.ppm", .sceneGeneratorSolar = true },
 		{ .argument = "--verify-scene-ownership", .capturePath = "out/scene_ownership_verification.ppm", .sceneOwnership = true },
 		{ .argument = "--verify-editor-selection", .capturePath = "out/editor_selection_verification.ppm", .sceneEditorSelection = true },
+		{ .argument = "--verify-scene-world-matrix", .capturePath = "out/scene_world_matrix_verification.ppm", .sceneWorldMatrix = true },
+		{ .argument = "--verify-scene-ids", .capturePath = "out/scene_ids_verification.ppm", .sceneIds = true },
+		{ .argument = "--verify-scene-reload-failure", .capturePath = "out/scene_reload_failure_verification.ppm", .sceneReloadFailure = true },
 		{ "--verify-solar-system", "out/solar_system_verification.ppm", OptionSolarSystemScene },
 		{ "--verify-solar-system-earth", "out/solar_system_earth_verification.ppm", OptionSolarSystemScene | OptionSolarSystemEarthFocus },
 		{ "--verify-solar-system-jupiter", "out/solar_system_jupiter_verification.ppm", OptionSolarSystemScene | OptionSolarSystemJupiterFocus },
@@ -277,12 +283,15 @@ namespace
 scene.enableEditorFileMenu |= mode.sceneEditorFileMenu;
 scene.enableEditorAutosave |= mode.sceneEditorAutosave;
 		scene.enableSceneDocumentReload |= mode.sceneDocumentReload;
+		scene.enableSceneReloadFailure |= mode.sceneReloadFailure;
 		scene.enableAssetMigration |= mode.sceneAssetMigration;
 		scene.enableAssetNegative |= mode.sceneAssetNegative;
 		scene.enableAssetBinary |= mode.sceneAssetBinary;
 		scene.enableGeneratorSolar |= mode.sceneGeneratorSolar;
 		scene.enableSceneOwnership |= mode.sceneOwnership;
 		scene.enableEditorSelection |= mode.sceneEditorSelection;
+		scene.enableSceneWorldMatrix |= mode.sceneWorldMatrix;
+		scene.enableSceneIds |= mode.sceneIds;
 	}
 
 	bool applyRequestedRuntimeVerificationModes(

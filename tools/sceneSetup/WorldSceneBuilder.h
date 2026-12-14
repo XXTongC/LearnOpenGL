@@ -31,7 +31,9 @@ namespace GL_SCENE
 
 	// Maps an engine World to the render-side Scene graph: every actor's
 	// SceneComponent becomes the render object it owns (Mesh/Light/legacy
-	// Object), keeping the component hierarchy and relative transforms.
+	// Object), keeping the component hierarchy. F2-7 (ADR-E020): each render
+	// object receives the component's absolute world matrix, so the mirror never
+	// re-applies parent transforms and shear survives without TRS decomposition.
 	//
 	// Cameras are counted but not attached: Camera is not a GLframework::Object,
 	// so the render camera stays a renderer parameter (the runtime keeps the

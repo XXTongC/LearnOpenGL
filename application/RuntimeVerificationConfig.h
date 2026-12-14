@@ -51,6 +51,10 @@ namespace GL_RUNTIME
 		// P3-4: save -> reopen -> rebuild World/render Scene -> camera restore
 		// (AC-3); also covers the default overview pose for camera-less documents.
 		bool enableSceneDocumentReload{ false };
+		// F2-3: failure injection for the two-zone reload (AC-E5): six rejected
+		// document classes must leave the live World/Scene/registry untouched, and
+		// a strict preparation must not commit a degraded (resource-missing) doc.
+		bool enableSceneReloadFailure{ false };
 		// P2-4: build a SceneAsset into a World and map that World to a render
 		// Scene through WorldSceneBuilder; the mesh/light/camera counts must match
 		// the document declaration.
@@ -73,7 +77,14 @@ namespace GL_RUNTIME
 		// F2-4: document generation protocol and selection handle invalidation
 		// (AC-E2, old-generation handles must fail) for --verify-editor-selection.
 		bool enableEditorSelection{ false };
-	};
+		// F2-7 (ADR-E020): component world matrix cache and the render mirror
+		// receiving absolute matrices (empty parent, chain, rotation, scale,
+		// shear, mirror equality) for --verify-scene-world-matrix.
+  bool enableSceneWorldMatrix{ false };
+  // F2-5: [scene.ids] high-water marks, builder persistentId write-back and the
+  // nextAvailable monotonicity rules (FR-E9, ADR-E015) for --verify-scene-ids.
+  bool enableSceneIds{ false };
+};
 
 	struct RuntimeSolarSystemVerificationConfig
 	{

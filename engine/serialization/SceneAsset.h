@@ -2,6 +2,7 @@
 
 #include <string>
 #include <vector>
+#include <utility>
 
 #include "engine/serialization/GeometrySource.h"
 #include "engine/serialization/PropertyBag.h"
@@ -193,6 +194,22 @@ namespace GLengine
 			bool operator!=(const SceneAssetCameraRig& other) const { return !(*this == other); }
 		};
 
+		// [scene.ids] (F2-5 / ADR-E015): the persistent-id high-water marks. Each
+		// namespace keeps the value the *next* allocation will use, so deleting
+		// the highest id never recycles it. Values are 0 when the document never
+		// declared them (a fresh build derives max+1); keys this build does not
+		// know are preserved in unknownEntries so a save never drops them.
+		struct SceneAssetIds
+		{
+			int nextObject{ 0 };
+			int nextLight{ 0 };
+			int nextCamera{ 0 };
+			std::vector<std::pair<std::string, std::string>> unknownEntries;
+
+			bool operator==(const SceneAssetIds& other) const;
+			bool operator!=(const SceneAssetIds& other) const { return !(*this == other); }
+		};
+
 		// SceneAsset v2 (save-system design 6.4): one text format for authored and
 		// saved scenes. Sections this build does not model yet are preserved
 		// verbatim so a build never drops data it does not understand.
@@ -214,6 +231,10 @@ namespace GLengine
 			SceneAssetSolarGenerator solarGenerator;
 			bool hasCameraRig{ false };
 			SceneAssetCameraRig cameraRig;
+			// F2-5: [scene.ids] high-water marks; the flag keeps the section out of
+			// documents that never declared it.
+			bool hasIds{ false };
+			SceneAssetIds ids;
 			std::vector<SceneAssetGeometry> geometries;
 			std::vector<SceneAssetMaterial> materials;
 			std::vector<SceneAssetLight> lights;

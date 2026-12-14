@@ -14,6 +14,8 @@
 #include "../camera/perspectivecamera.h"
 #include "../engine/ActorAdapters.h"
 #include "../engine/AssetRegistry.h"
+#include "../engine/AssetSubsystem.h"
+#include "../engine/Engine.h"
 #include "../engine/Level.h"
 #include "../engine/World.h"
 #include "../engine/serialization/GeometrySource.h"
@@ -37,6 +39,7 @@
 #include "../scene/solar/SolarSystemScene.h"
 #include "../tools/editor/EditCommand.h"
 #include "../tools/editor/EditGesture.h"
+#include "../tools/editor/DocumentGeneration.h"
 #include "../tools/editor/EditorDocument.h"
 #include "../tools/editor/EditorAutosave.h"
 #include "../tools/editor/EditorFileMenu.h"
@@ -44,6 +47,7 @@
 #include "../tools/Logger/LogManager.h"
 #include "../tools/sceneSetup/WorldSceneBuilder.h"
 #include "AppRuntimeContext.h"
+#include "RuntimeReloadTransaction.h"
 #include "RuntimeSceneDocumentReload.h"
 #include "RuntimeSolarSystemVerification.h"
 #include "RuntimeVerificationOutcome.h"
@@ -748,6 +752,12 @@ namespace
 		expected.skippedMeshes = 1;
 		expected.lightsCreated = 1;
 		expected.camerasCreated = 1;
+		// F2-5: every object, light and camera actor gets both a component and an
+		// actor persistentId; the document has no [scene.ids], so the next free
+		// ids are derived from the live maximum and reported as remapped.
+		expected.idAssigned = 18;
+		expected.idRemapped = 3;
+		expected.idsNextAvailable = "object=8,light=2,camera=2";
 		const bool statsOk = buildOk && stats == expected;
 
 		const GLengine::Level* level = buildOk ? world->getPersistentLevel() : nullptr;
@@ -2734,8 +2744,13 @@ namespace
 		bool transformsOk = false;
 		bool reloadBOk = false;
 		bool defaultCameraOk = false;
+		bool lifecycleBOk = false;
+		bool tickAdvancesOk = false;
+		bool beginPlayIdempotentOk = false;
 		if (cameraFieldsOk)
 		{
+			GLengine::World* previousWorldForLifecycle =
+				context.engineAttachments.engineWorld;
 			// Simulate editor edits (camera + child transform), sync the camera
 			// into the document and save, then reopen like the File menu would.
 			camera->mPosition = glm::vec3(9.0f, 4.0f, 12.0f);
@@ -2764,6 +2779,8 @@ namespace
 				&& nearlyEqual(reopened.cameras[0].nearClip, 0.05f)
 				&& nearlyEqual(reopened.cameras[0].farClip, 1500.0f);
 
+			const GL_EDITOR::DocumentGeneration generationBeforeReloadB =
+				GL_EDITOR::sharedDocumentGeneration();
 			const SceneDocumentReloadStats reloadB = openBOk
 				? GL_RUNTIME::reloadSceneFromDocument(context, reopened, true)
 				: SceneDocumentReloadStats{};
@@ -2777,6 +2794,43 @@ namespace
 				&& reloadB.cameraApplied
 				&& nearlyEqual(camera->mPosition.x, 9.0f)
 				&& nearlyEqual(perspective->getFovy(), 65.0f);
+
+			// F2-8: post-commit lifecycle (design 02 §9.1 C). The previous world
+			// must be ended and released before the adopted world starts playing;
+			// the generation advances exactly once per successful commit, the
+			// adopted world ticks, and a redundant beginPlay is idempotent.
+			const GL_RUNTIME::SceneDocumentReloadStats* reloadBForLifecycle = &reloadB;
+			lifecycleBOk = reloadBForLifecycle->ok
+				&& reloadBForLifecycle->previousWorldEnded
+				&& reloadBForLifecycle->newWorldPlaying
+				&& reloadBForLifecycle->oldWorldReleased
+				&& reloadBForLifecycle->generation == generationBeforeReloadB + 1
+				&& reloadBForLifecycle->generation == GL_EDITOR::sharedDocumentGeneration();
+			if (lifecycleBOk)
+			{
+				GLengine::World* adoptedWorld = context.engineAttachments.engineWorld;
+				if (adoptedWorld == nullptr || context.engineAttachments.engine == nullptr
+					|| context.engineAttachments.engine->activeWorld() != adoptedWorld)
+				{
+					lifecycleBOk = false;
+				}
+				else
+				{
+					GLengine::World* previousWorld = previousWorldForLifecycle;
+					lifecycleBOk = previousWorld != nullptr && previousWorld != adoptedWorld;
+					const int tickBefore = adoptedWorld->getTickCount();
+					adoptedWorld->tick(0.016f);
+					adoptedWorld->tick(0.016f);
+					const bool tickAdvanced = adoptedWorld->getTickCount() == tickBefore + 2;
+					const int tickAfter = adoptedWorld->getTickCount();
+					adoptedWorld->beginPlay();
+					const bool beginPlayIdempotent =
+						adoptedWorld->isPlaying() && adoptedWorld->getTickCount() == tickAfter;
+					lifecycleBOk = lifecycleBOk && tickAdvanced && beginPlayIdempotent;
+					tickAdvancesOk = tickAdvanced;
+					beginPlayIdempotentOk = beginPlayIdempotent;
+				}
+			}
 
 			// Hierarchy/transform read-back from the rebuilt engine world.
 			GLengine::World* world = context.engineAttachments.engineWorld;
@@ -2829,7 +2883,8 @@ namespace
 
 		const bool passed = saveAOk && openAOk && documentEqualOk && buildAOk && sceneAOk
 			&& cameraFieldsOk && saveBOk && openBOk && contentEqualOk && cameraRecordOk
-			&& reloadBOk && transformsOk && defaultCameraOk;
+			&& reloadBOk && transformsOk && defaultCameraOk
+			&& lifecycleBOk && tickAdvancesOk && beginPlayIdempotentOk;
 
 		std::string report = "Scene document reload stats: save=" + std::string(saveAOk ? "yes" : "no")
 			+ ", open=" + (openAOk ? "yes" : "no")
@@ -2845,11 +2900,249 @@ namespace
 			+ ", transforms=" + (transformsOk ? "yes" : "no")
 			+ ", rebuilt=" + (reloadBOk ? "yes" : "no")
 			+ ", defaultCamera=" + (defaultCameraOk ? "yes" : "no")
+			+ ", previousWorldEnded=" + (lifecycleBOk ? "yes" : "no")
+			+ ", newWorldPlaying=" + (lifecycleBOk ? "yes" : "no")
+			+ ", oldWorldReleased=" + (lifecycleBOk ? "yes" : "no")
+			+ ", generationAdvanced=" + (lifecycleBOk ? "yes" : "no")
+			+ ", tickAdvances=" + (tickAdvancesOk ? "yes" : "no")
+			+ ", beginPlayIdempotent=" + (beginPlayIdempotentOk ? "yes" : "no")
 			+ ", path=" + path
 			+ ", passed=" + (passed ? "yes" : "no");
 		if (!passed)
 		{
 			report += error.empty() ? std::string(", error=assertion-failed") : ", error=" + error;
+			report += ", reloadError=" + (lifecycleBOk ? std::string("none") : std::string("lifecycle"));
+		}
+		reportLine(report);
+		if (!passed)
+		{
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+		}
+	}
+
+	// F2-3 (AC-E5): six failure classes must be rejected in zone A, and a
+	// rejected preparation must leave the running document — World, render
+	// Scene, AssetRegistry and document generation — byte-for-byte untouched.
+	// One positive control proves the lenient runtime policy still degrades
+	// (missing resources do not fail a normal load before F2-9 LoadPolicy).
+	void reportSceneReloadFailure(GLframework::AppRuntimeContext& context)
+	{
+		using GLengine::AssetDescriptor;
+		using GLengine::AssetHandle;
+		using GLengine::AssetKind;
+		using GLengine::Serialization::GeometrySource;
+		using GLengine::Serialization::SceneAsset;
+		using GLengine::Serialization::SceneAssetAssetManifest;
+		using GLengine::Serialization::SceneAssetGeometry;
+		using GLengine::Serialization::SceneAssetLight;
+		using GLengine::Serialization::SceneAssetMaterial;
+		using GLengine::Serialization::SceneAssetObject;
+		using GL_RUNTIME::ReloadTransaction;
+
+		GLengine::Engine* engine = context.engineAttachments.engine;
+		GLengine::AssetRegistry* liveRegistry =
+			context.engineAttachments.assetSubsystem != nullptr
+			? &context.engineAttachments.assetSubsystem->getRegistry()
+			: nullptr;
+		if (engine == nullptr)
+		{
+			reportLine("Scene reload failure stats: passed=no, error=engine-missing");
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+			return;
+		}
+
+		auto makeDocument = []()
+		{
+			SceneAsset document{};
+			document.id = "scene-reload-failure";
+			document.name = "Scene Reload Failure";
+
+			SceneAssetGeometry geometry{};
+			geometry.id = 1;
+			geometry.source = GeometrySource::sphere(0.5f, 8, 12);
+			document.geometries.push_back(geometry);
+
+			SceneAssetMaterial material{};
+			material.id = 1;
+			material.className = "PBR";
+			material.name = "Failure Probe Material";
+			material.parameters.setFloat("roughness", 0.4f);
+			document.materials.push_back(material);
+
+			SceneAssetObject object{};
+			object.id = 1;
+			object.className = "Mesh";
+			object.name = "Failure Probe Mesh";
+			object.geometry = 1;
+			object.material = 1;
+			document.objects.push_back(object);
+
+			SceneAssetLight light{};
+			light.id = 1;
+			light.className = "PointLight";
+			light.name = "Failure Probe Light";
+			light.position = { 0.0f, 1.0f, 0.0f };
+			light.color = { 1.0f, 1.0f, 1.0f };
+			light.intensity = 1.0f;
+			document.lights.push_back(light);
+			return document;
+		};
+
+		const GLengine::World* liveWorld = engine->activeWorld();
+		const std::shared_ptr<GLframework::Scene> liveScene =
+			context.renderResources.sceneOffScreen();
+		const int liveAssets = liveRegistry != nullptr ? liveRegistry->count() : 0;
+
+		// Pre-register a live descriptor that the failing staged document tries to
+		// replace with the same handle but a new path (design 02 §9.2).
+		const AssetHandle overrideHandle =
+			GLengine::makeAssetHandle(AssetKind::Mesh, "verify", { "reload-failure-override" });
+		bool overrideRegistered = false;
+		if (liveRegistry != nullptr && overrideHandle.isValid())
+		{
+			AssetDescriptor descriptor{};
+			descriptor.handle = overrideHandle;
+			descriptor.kind = AssetKind::Mesh;
+			descriptor.source = "verify";
+			descriptor.name = "Override Old";
+			descriptor.path = "old/path.fbx";
+			overrideRegistered = liveRegistry->registerAsset(descriptor);
+		}
+		const int liveAssetsWithOverride = liveRegistry != nullptr ? liveRegistry->count() : 0;
+		const GL_EDITOR::DocumentGeneration generationBefore =
+			GL_EDITOR::sharedDocumentGeneration();
+
+		struct Attempt
+		{
+			bool rejected{ false };
+			bool preserved{ false };
+			std::string error{};
+		};
+
+		auto attempt = [&](const SceneAsset& document, bool strict) -> Attempt
+		{
+			Attempt result{};
+			const auto sceneBefore = context.renderResources.sceneOffScreen();
+			const int assetsBefore = liveRegistry != nullptr ? liveRegistry->count() : 0;
+			ReloadTransaction transaction(context);
+			transaction.setStrict(strict);
+			const bool prepared = transaction.prepare(document, true);
+			if (prepared)
+			{
+				// A successful preparation must never be committed here: drop the
+				// staging containers and keep the live document.
+				result.rejected = false;
+				result.error = "prepare unexpectedly succeeded";
+			}
+			else
+			{
+				result.rejected = true;
+				result.error = transaction.stats().error;
+			}
+			result.preserved =
+				engine->activeWorld() == liveWorld
+				&& context.renderResources.sceneOffScreen() == sceneBefore
+				&& (liveRegistry == nullptr || liveRegistry->count() == assetsBefore)
+				&& GL_EDITOR::sharedDocumentGeneration() == generationBefore;
+			return result;
+		};
+
+		std::string corruptError{};
+		SceneAsset corruptProbe{};
+		const bool corruptRejected = !SceneAsset::fromText(
+			"this is not a scene document\n=broken",
+			corruptProbe,
+			&corruptError);
+
+		SceneAsset duplicateDocument = makeDocument();
+		SceneAssetObject duplicateObject{};
+		duplicateObject.id = 1;
+		duplicateObject.className = "Mesh";
+		duplicateObject.name = "Duplicate Id";
+		duplicateDocument.objects.push_back(duplicateObject);
+		const Attempt duplicate = attempt(duplicateDocument, false);
+
+		SceneAsset missingParentDocument = makeDocument();
+		missingParentDocument.objects[0].parent = 999;
+		const Attempt missingParent = attempt(missingParentDocument, false);
+
+		SceneAsset cycleDocument = makeDocument();
+		cycleDocument.objects[0].parent = 2;
+		SceneAssetObject cycleChild{};
+		cycleChild.id = 2;
+		cycleChild.className = "Mesh";
+		cycleChild.name = "Cycle Child";
+		cycleChild.parent = 1;
+		cycleDocument.objects.push_back(cycleChild);
+		const Attempt cycle = attempt(cycleDocument, false);
+
+		SceneAsset missingResourceDocument = makeDocument();
+		missingResourceDocument.geometries[0].source =
+			GeometrySource::loaded("out/missing_reload_failure_geometry.obj");
+		const Attempt missingResource = attempt(missingResourceDocument, true);
+		const Attempt lenientDegrade = attempt(missingResourceDocument, false);
+
+		SceneAsset unsupportedMaterialDocument = makeDocument();
+		unsupportedMaterialDocument.materials[0].className = "NotAMaterial";
+		const Attempt unsupportedMaterial = attempt(unsupportedMaterialDocument, true);
+
+		// Same handle, new path, and a later forced failure: the staged registry
+		// must never overwrite the descriptor the running scene references.
+		SceneAsset registryOverrideDocument = makeDocument();
+		registryOverrideDocument.materials[0].className = "NotAMaterial";
+		SceneAssetAssetManifest manifest{};
+		manifest.id = 1;
+		manifest.kind = "mesh";
+		manifest.path = "new/path.fbx";
+		manifest.handle = overrideHandle.value;
+		registryOverrideDocument.assets.push_back(manifest);
+		const Attempt registryOverride = attempt(registryOverrideDocument, true);
+		bool registryPreserved = overrideRegistered;
+		if (overrideRegistered && liveRegistry != nullptr)
+		{
+			const AssetDescriptor* descriptor = liveRegistry->find(overrideHandle);
+			registryPreserved = descriptor != nullptr
+				&& descriptor->path == "old/path.fbx"
+				&& liveRegistry->count() == liveAssetsWithOverride;
+		}
+
+		const bool passed = corruptRejected
+			&& duplicate.rejected && duplicate.preserved
+			&& missingParent.rejected && missingParent.preserved
+			&& cycle.rejected && cycle.preserved
+			&& missingResource.rejected && missingResource.preserved
+			&& lenientDegrade.rejected == false
+			&& unsupportedMaterial.rejected && unsupportedMaterial.preserved
+			&& registryOverride.rejected && registryOverride.preserved
+			&& registryPreserved;
+
+		std::string report = "Scene reload failure stats: corrupt="
+			+ std::string(corruptRejected ? "yes" : "no")
+			+ ", duplicateId=" + (duplicate.rejected && duplicate.preserved ? "yes" : "no")
+			+ ", missingParent=" + (missingParent.rejected && missingParent.preserved ? "yes" : "no")
+			+ ", cycle=" + (cycle.rejected && cycle.preserved ? "yes" : "no")
+			+ ", missingResource=" + (missingResource.rejected && missingResource.preserved ? "yes" : "no")
+			+ ", unsupportedMaterial=" + (unsupportedMaterial.rejected && unsupportedMaterial.preserved ? "yes" : "no")
+			+ ", lenientDegradeAccepted=" + (lenientDegrade.rejected ? "no" : "yes")
+			+ ", registryPreserved=" + (registryPreserved ? "yes" : "no")
+			+ ", preserved=" + (liveWorld == engine->activeWorld()
+				&& context.renderResources.sceneOffScreen() == liveScene
+				&& (liveRegistry == nullptr || liveRegistry->count() == liveAssetsWithOverride)
+				&& GL_EDITOR::sharedDocumentGeneration() == generationBefore ? "yes" : "no")
+			+ ", generation=" + std::to_string(generationBefore)
+			+ ", liveAssets=" + std::to_string(liveAssets)
+			+ ", passed=" + (passed ? "yes" : "no");
+		if (!passed)
+		{
+			report += ", error=assertion-failed";
+			for (const Attempt* item : { &duplicate, &missingParent, &cycle,
+				&missingResource, &unsupportedMaterial, &registryOverride })
+			{
+				if (!item->error.empty())
+				{
+					report += "; " + item->error;
+				}
+			}
 		}
 		reportLine(report);
 		if (!passed)
@@ -3608,6 +3901,258 @@ namespace
 			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
 		}
 	}
+
+	void reportSceneWorldMatrix()
+	{
+		using GLframework::Object;
+		using GLframework::ObjectType;
+		using GLframework::Scene;
+
+		const auto makeTransform = [](
+			float lx, float ly, float lz,
+			float rx, float ry, float rz,
+			float sx, float sy, float sz)
+		{
+			GLengine::Transform transform{};
+			transform.location = { lx, ly, lz };
+			transform.rotation = { rx, ry, rz };
+			transform.scale = { sx, sy, sz };
+			return transform;
+		};
+
+		const auto positionsMatch = [](const glm::vec3& left, const glm::vec3& right)
+		{
+			return nearlyEqual(left.x, right.x, 1.0e-5f)
+				&& nearlyEqual(left.y, right.y, 1.0e-5f)
+				&& nearlyEqual(left.z, right.z, 1.0e-5f);
+		};
+
+		// F2-7 (ADR-E020): the render mirror must receive the component's
+		// absolute world matrix; the comparison tolerance is the documented 1e-5.
+		const auto matricesMatch = [](const glm::mat4& left, const glm::mat4& right)
+		{
+			for (int column = 0; column < 4; ++column)
+			{
+				for (int row = 0; row < 4; ++row)
+				{
+					if (!nearlyEqual(left[column][row], right[column][row], 1.0e-5f))
+					{
+						return false;
+					}
+				}
+			}
+			return true;
+		};
+
+		bool emptyParentOk = false;
+		bool nestedChainOk = false;
+		bool rotatedParentOk = false;
+		bool nonUniformScaleOk = false;
+		bool shearPreservedOk = false;
+		bool mirrorMatchesWorld = false;
+
+		GLengine::World world("Scene World Matrix Probe");
+		GLengine::Level* level = world.getPersistentLevel();
+		if (level != nullptr)
+		{
+			const auto spawnLegacyObject = [level](
+				const char* name,
+				const GLengine::Transform& transform) -> GLengine::SceneComponent*
+			{
+				std::shared_ptr<Object> object = std::make_shared<Object>();
+				object->setType(ObjectType::Object);
+				object->setName(name);
+				GLengine::Actor& actor = level->spawnActor<GLengine::Actor>(name);
+				GLengine::LegacyObjectComponent& component =
+					actor.createComponent<GLengine::LegacyObjectComponent>(object, name);
+				component.setRelativeTransform(transform);
+				return &component;
+			};
+
+			const auto spawnEmptyComponent = [level](
+				const char* name,
+				const GLengine::Transform& transform) -> GLengine::SceneComponent*
+			{
+				GLengine::Actor& actor = level->spawnActor<GLengine::Actor>(name);
+				GLengine::SceneComponent& component =
+					actor.createComponent<GLengine::SceneComponent>(name);
+				component.setRelativeTransform(transform);
+				return &component;
+			};
+
+			// An empty parent (no render object) must not swallow its subtree's
+			// transform: the child's absolute matrix contains it already.
+			GLengine::SceneComponent* emptyRoot = spawnEmptyComponent(
+				"Matrix Empty Root",
+				makeTransform(10.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f));
+			GLengine::SceneComponent* emptyChild = spawnLegacyObject(
+				"Matrix Empty Child",
+				makeTransform(1.0f, 2.0f, 3.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f));
+			emptyChild->attachTo(emptyRoot);
+			emptyParentOk =
+				positionsMatch(emptyChild->getWorldPosition(), glm::vec3(11.0f, 2.0f, 3.0f))
+				&& matricesMatch(
+					emptyChild->getWorldMatrix(),
+					glm::translate(glm::mat4(1.0f), glm::vec3(11.0f, 2.0f, 3.0f)));
+
+			// Nested chain: translations accumulate parent -> child -> grandchild.
+			GLengine::SceneComponent* chainRoot = spawnLegacyObject(
+				"Matrix Chain Root",
+				makeTransform(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f));
+			GLengine::SceneComponent* chainChild = spawnLegacyObject(
+				"Matrix Chain Child",
+				makeTransform(0.0f, 5.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f));
+			GLengine::SceneComponent* chainGrand = spawnLegacyObject(
+				"Matrix Chain Grandchild",
+				makeTransform(0.0f, 0.0f, 7.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f));
+			chainChild->attachTo(chainRoot);
+			chainGrand->attachTo(chainChild);
+			nestedChainOk =
+				positionsMatch(chainRoot->getWorldPosition(), glm::vec3(0.0f, 0.0f, 0.0f))
+				&& positionsMatch(chainChild->getWorldPosition(), glm::vec3(0.0f, 5.0f, 0.0f))
+				&& positionsMatch(chainGrand->getWorldPosition(), glm::vec3(0.0f, 5.0f, 7.0f))
+				&& matricesMatch(
+					chainGrand->getWorldMatrix(),
+					glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 5.0f, 7.0f)));
+
+			// Rotated parent: the child's offset rotates with the parent.
+			GLengine::SceneComponent* rotatedRoot = spawnLegacyObject(
+				"Matrix Rotated Root",
+				makeTransform(0.0f, 0.0f, 0.0f, 0.0f, 90.0f, 0.0f, 1.0f, 1.0f, 1.0f));
+			GLengine::SceneComponent* rotatedChild = spawnLegacyObject(
+				"Matrix Rotated Child",
+				makeTransform(1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f));
+			rotatedChild->attachTo(rotatedRoot);
+			rotatedParentOk =
+				positionsMatch(rotatedChild->getWorldPosition(), glm::vec3(0.0f, 0.0f, -1.0f))
+				&& matricesMatch(
+					rotatedChild->getWorldMatrix(),
+					glm::rotate(
+						glm::mat4(1.0f),
+						glm::radians(90.0f),
+						glm::vec3(0.0f, 1.0f, 0.0f))
+						* glm::translate(glm::mat4(1.0f), glm::vec3(1.0f, 0.0f, 0.0f)));
+
+			// Non-uniform parent scale: the child offset is scaled per axis.
+			GLengine::SceneComponent* scaledRoot = spawnLegacyObject(
+				"Matrix Scaled Root",
+				makeTransform(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 2.0f, 1.0f, 0.5f));
+			GLengine::SceneComponent* scaledChild = spawnLegacyObject(
+				"Matrix Scaled Child",
+				makeTransform(1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f));
+			scaledChild->attachTo(scaledRoot);
+			nonUniformScaleOk =
+				positionsMatch(scaledChild->getWorldPosition(), glm::vec3(2.0f, 1.0f, 0.5f))
+				&& matricesMatch(
+					scaledChild->getWorldMatrix(),
+					glm::scale(glm::mat4(1.0f), glm::vec3(2.0f, 1.0f, 0.5f))
+						* glm::translate(glm::mat4(1.0f), glm::vec3(1.0f, 1.0f, 1.0f)));
+
+			// Shear: a non-uniformly scaled parent with a rotated child yields a
+			// matrix whose basis is not orthogonal. The matrix must survive
+			// verbatim (no TRS re-decomposition), which the element check and the
+			// negative column dot product prove.
+			GLengine::SceneComponent* shearRoot = spawnLegacyObject(
+				"Matrix Shear Root",
+				makeTransform(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 2.0f, 1.0f, 1.0f));
+			GLengine::SceneComponent* shearChild = spawnLegacyObject(
+				"Matrix Shear Child",
+				makeTransform(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 45.0f, 1.0f, 1.0f, 1.0f));
+			shearChild->attachTo(shearRoot);
+			const glm::mat4 shearWorld = shearChild->getWorldMatrix();
+			const glm::mat3 shearBasis(shearWorld);
+			const glm::mat3 shearExpected =
+				glm::mat3(glm::scale(glm::mat4(1.0f), glm::vec3(2.0f, 1.0f, 1.0f))
+					* glm::rotate(
+						glm::mat4(1.0f),
+						glm::radians(45.0f),
+						glm::vec3(0.0f, 0.0f, 1.0f)));
+			const float shearDot = glm::dot(
+				glm::vec3(shearBasis[0]),
+				glm::vec3(shearBasis[1]));
+			shearPreservedOk =
+				nearlyEqual(shearBasis[0][0], 1.4142135f, 1.0e-5f)
+				&& nearlyEqual(shearBasis[0][1], 0.70710678f, 1.0e-5f)
+				&& nearlyEqual(shearBasis[1][0], -1.4142135f, 1.0e-5f)
+				&& nearlyEqual(shearBasis[1][1], 0.70710678f, 1.0e-5f)
+				&& nearlyEqual(shearDot, -1.5f, 1.0e-5f)
+				&& matricesMatch(shearWorld, glm::mat4(shearExpected))
+				&& matricesMatch(
+					shearChild->getWorldMatrix(),
+					glm::scale(glm::mat4(1.0f), glm::vec3(2.0f, 1.0f, 1.0f))
+						* glm::rotate(
+							glm::mat4(1.0f),
+							glm::radians(45.0f),
+							glm::vec3(0.0f, 0.0f, 1.0f)));
+
+			// Mirror check: every render object built from the engine hierarchy
+			// must equal the component's matrix element by element.
+			std::shared_ptr<Scene> scene = std::make_shared<Scene>();
+			const GL_SCENE::WorldSceneBuildStats stats =
+				GL_SCENE::WorldSceneBuilder::build(world, scene);
+			bool statsOk = stats.visitedActors == 11
+				&& stats.sceneObjects == 10
+				&& stats.rootObjects == 5
+				&& stats.attachedObjects == 5
+				&& stats.cameraObjects == 0;
+			if (statsOk)
+			{
+				int comparedObjects = 0;
+				bool matricesEqual = true;
+				const auto walk = [&](auto&& self, const GLengine::SceneComponent& component)
+					-> void
+				{
+					if (const auto* legacyObject =
+						dynamic_cast<const GLengine::LegacyObjectComponent*>(&component))
+					{
+						const std::shared_ptr<Object> object = legacyObject->getObject();
+						if (object)
+						{
+							++comparedObjects;
+							if (!matricesMatch(object->getModelMatrix(), component.getWorldMatrix()))
+							{
+								matricesEqual = false;
+							}
+						}
+					}
+					for (const GLengine::SceneComponent* child : component.getChildren())
+					{
+						if (child != nullptr)
+						{
+							self(self, *child);
+						}
+					}
+				};
+				for (const std::unique_ptr<GLengine::Actor>& actor : level->getActors())
+				{
+					if (actor && actor->getRootComponent() != nullptr
+						&& actor->getRootComponent()->getParent() == nullptr)
+					{
+						walk(walk, *actor->getRootComponent());
+					}
+				}
+				mirrorMatchesWorld = matricesEqual && comparedObjects == 10;
+			}
+		}
+
+		const bool passed = emptyParentOk
+			&& nestedChainOk
+			&& rotatedParentOk
+			&& nonUniformScaleOk
+			&& shearPreservedOk
+			&& mirrorMatchesWorld;
+		reportLine("Scene world matrix stats: emptyParent=" + yesNo(emptyParentOk)
+			+ ", nestedChain=" + yesNo(nestedChainOk)
+			+ ", rotatedParent=" + yesNo(rotatedParentOk)
+			+ ", nonUniformScale=" + yesNo(nonUniformScaleOk)
+			+ ", shearPreserved=" + yesNo(shearPreservedOk)
+			+ ", mirrorMatchesWorld=" + yesNo(mirrorMatchesWorld)
+			+ ", passed=" + yesNo(passed));
+		if (!passed)
+		{
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+		}
+	}
 }
 
 namespace
@@ -3753,6 +4298,287 @@ namespace
 	}
 }
 
+namespace
+{
+	// F2-5 (ADR-E015 / 02-design 8.2): [scene.ids] keeps a per-namespace
+	// high-water mark in the document, the builder writes persistentIds back
+	// onto the engine objects so a save can recover every document id, and a
+	// legacy v1 document that already carries [scene.ids] must migrate without
+	// duplicating the section.
+	void reportSceneIds()
+	{
+		using GLengine::Actor;
+		using GLengine::Level;
+		using GLengine::SceneComponent;
+		using GLengine::Serialization::SceneAsset;
+		using GLengine::Serialization::SceneAssetCamera;
+		using GLengine::Serialization::SceneAssetLight;
+		using GLengine::Serialization::SceneAssetMigration;
+		using GLengine::Serialization::SceneAssetMigrationResult;
+		using GLengine::Serialization::SceneAssetObject;
+		using GLengine::Serialization::SceneAssetBuildStats;
+		using GLengine::Serialization::SceneAssetWorldBuilder;
+
+		const auto makeObject = [](int id, int parent, float x)
+		{
+			SceneAssetObject object;
+			object.id = id;
+			object.className = "Actor";
+			object.name = "Ids Object " + std::to_string(id);
+			object.parent = parent;
+			object.position = GLengine::Vector3(x, 0.0f, 0.0f);
+			return object;
+		};
+
+		const auto countOccurrences = [](const std::string& text, const std::string& needle)
+		{
+			std::size_t count = 0;
+			std::size_t position = text.find(needle);
+			while (position != std::string::npos)
+			{
+				++count;
+				position = text.find(needle, position + needle.size());
+			}
+			return count;
+		};
+
+		const auto endswith = [](const std::string& text, const std::string& suffix)
+		{
+			return text.size() >= suffix.size()
+				&& text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
+		};
+
+		SceneAsset asset;
+		asset.id = "scene-ids-probe";
+		asset.name = "Scene IDs Probe";
+		asset.objects.push_back(makeObject(3, 0, 0.0f));
+		asset.objects.push_back(makeObject(7, 3, 2.0f));
+
+		SceneAssetLight light;
+		light.id = 2;
+		light.className = "PointLight";
+		light.name = "Ids Light";
+		light.parent = 7;
+		light.position = GLengine::Vector3(0.0f, 1.0f, 0.0f);
+		asset.lights.push_back(light);
+
+		SceneAssetCamera camera;
+		camera.id = 9;
+		camera.className = "Camera";
+		camera.name = "Ids Camera";
+		camera.parent = 3;
+		camera.position = GLengine::Vector3(0.0f, 1.0f, 5.0f);
+		asset.cameras.push_back(camera);
+
+		asset.hasIds = true;
+		asset.ids.nextObject = 8;
+		asset.ids.nextLight = 3;
+		asset.ids.nextCamera = 10;
+		asset.ids.unknownEntries = { { "next.material", "2" }, { "futureFlag", "1" } };
+
+		const std::string path = (std::filesystem::temp_directory_path()
+			/ "text2_scene_ids_verification.scene").string();
+		std::string error;
+		const bool writeOk = asset.write(path, &error);
+		SceneAsset parsed;
+		const bool readOk = writeOk && SceneAsset::read(path, parsed, &error);
+		const std::string text = readOk ? parsed.toText() : std::string{};
+		const bool idsRoundTrip = readOk && parsed == asset;
+		const bool idsSectionWritten = countOccurrences(text, "[scene.ids]") == 1;
+		const bool unknownIdsKeysPreserved = parsed.ids.unknownEntries.size() == 2
+			&& parsed.ids.unknownEntries[0].first == "next.material"
+			&& parsed.ids.unknownEntries[0].second == "2"
+			&& parsed.ids.unknownEntries[1].first == "futureFlag"
+			&& parsed.ids.unknownEntries[1].second == "1";
+
+		GLengine::World world("Scene IDs Probe");
+		SceneAssetBuildStats stats;
+		const bool buildOk = idsRoundTrip
+			&& SceneAssetWorldBuilder::build(parsed, world, &stats, &error);
+		const Level* level = buildOk ? world.getPersistentLevel() : nullptr;
+		const auto rootWithSuffix = [level, &endswith](const std::string& suffix) -> const SceneComponent*
+		{
+			if (level == nullptr)
+			{
+				return nullptr;
+			}
+			for (const auto& actor : level->getActors())
+			{
+				if (!actor)
+				{
+					continue;
+				}
+				SceneComponent* root = actor->getRootComponent();
+				if (root != nullptr && endswith(root->getPersistentId(), suffix))
+				{
+					return root;
+				}
+			}
+			return nullptr;
+		};
+		const SceneComponent* objectRoot3 = rootWithSuffix(":object:3");
+		const SceneComponent* objectRoot7 = rootWithSuffix(":object:7");
+		const SceneComponent* lightRoot = rootWithSuffix(":light:2");
+		const SceneComponent* cameraRoot = rootWithSuffix(":camera:9");
+
+		const bool parentChainOk = objectRoot3 != nullptr
+			&& objectRoot7 != nullptr
+			&& lightRoot != nullptr
+			&& cameraRoot != nullptr
+			&& objectRoot7->getParent() == objectRoot3
+			&& lightRoot->getParent() == objectRoot7
+			&& cameraRoot->getParent() == objectRoot3
+			&& stats.actorsCreated == 4
+			&& stats.componentsCreated == 4
+			&& stats.roots == 1
+			&& stats.parentLinks == 3;
+		const bool transformOk = objectRoot7 != nullptr
+			&& nearlyEqual(objectRoot7->getRelativeTransform().location.x, 2.0f, 1.0e-5f);
+
+		const auto actorWithRootSuffix = [level, &endswith](const std::string& suffix) -> const Actor*
+		{
+			if (level == nullptr)
+			{
+				return nullptr;
+			}
+			for (const auto& actor : level->getActors())
+			{
+				if (!actor || actor->getRootComponent() == nullptr)
+				{
+					continue;
+				}
+				if (endswith(actor->getRootComponent()->getPersistentId(), suffix))
+				{
+					return actor.get();
+				}
+			}
+			return nullptr;
+		};
+		const Actor* object3Actor = actorWithRootSuffix(":object:3");
+		const bool persistentIdWriteBack = buildOk
+			&& object3Actor != nullptr
+			&& object3Actor->getPersistentId() == "actor:preset:scene-asset:object:3"
+			&& objectRoot7 != nullptr
+			&& objectRoot7->getPersistentId() == "component:preset:scene-asset:object:7"
+			&& stats.idAssigned == 8
+			&& stats.idRemapped == 0
+			&& stats.idsNextAvailable == "object=8,light=3,camera=10";
+
+		SceneAsset trimmed;
+		trimmed.id = "scene-ids-trimmed";
+		trimmed.name = "Scene IDs Trimmed";
+		trimmed.objects.push_back(makeObject(3, 0, 0.0f));
+		trimmed.hasIds = true;
+		trimmed.ids.nextObject = 8;
+		trimmed.ids.nextLight = 3;
+		trimmed.ids.nextCamera = 10;
+		GLengine::World trimmedWorld("Scene IDs Trimmed");
+		SceneAssetBuildStats trimmedStats;
+		const bool trimmedOk = SceneAssetWorldBuilder::build(trimmed, trimmedWorld, &trimmedStats, &error);
+		const bool nextAvailableMonotonic = trimmedOk
+			&& trimmedStats.idsNextAvailable == "object=8,light=3,camera=10"
+			&& trimmedStats.actorsCreated == 1
+			&& trimmedStats.idRemapped == 0
+			&& trimmedStats.idAssigned == 2;
+
+		SceneAsset derived;
+		derived.id = "scene-ids-derived";
+		derived.name = "Scene IDs Derived";
+		derived.objects.push_back(makeObject(5, 0, 0.0f));
+		GLengine::World derivedWorld("Scene IDs Derived");
+		SceneAssetBuildStats derivedStats;
+		const bool derivedOk = SceneAssetWorldBuilder::build(derived, derivedWorld, &derivedStats, &error);
+		const bool derivedNextAvailable = derivedOk
+			&& derivedStats.idsNextAvailable == "object=6,light=0,camera=0"
+			&& derivedStats.idRemapped == 1;
+
+		SceneAsset duplicate = asset;
+		duplicate.objects.push_back(makeObject(7, 3, 1.0f));
+		GLengine::World duplicateWorld("Scene IDs Duplicate");
+		SceneAssetBuildStats duplicateStats;
+		std::string duplicateError;
+		const bool duplicateRejected = !SceneAssetWorldBuilder::build(
+			duplicate, duplicateWorld, &duplicateStats, &duplicateError)
+			&& duplicateError.find("duplicate object id 7") != std::string::npos;
+
+		SceneAsset outOfRange = asset;
+		outOfRange.ids.nextObject = 7;
+		GLengine::World rangeWorld("Scene IDs Range");
+		SceneAssetBuildStats rangeStats;
+		std::string rangeError;
+		const bool outOfRangeRejected = !SceneAssetWorldBuilder::build(
+			outOfRange, rangeWorld, &rangeStats, &rangeError)
+			&& rangeError.find("must be greater than the maximum live object id 7") != std::string::npos;
+
+		std::string zeroText = asset.toText();
+		const std::size_t nextObjectPosition = zeroText.find("next.object=8");
+		if (nextObjectPosition != std::string::npos)
+		{
+			zeroText.replace(nextObjectPosition, std::string("next.object=8").size(), "next.object=0");
+		}
+		SceneAsset zeroAsset;
+		std::string zeroError;
+		const bool invalidZeroRejected = nextObjectPosition != std::string::npos
+			&& !SceneAsset::fromText(zeroText, zeroAsset, &zeroError)
+			&& zeroError.find("invalid next.object") != std::string::npos;
+
+		// The v1 worker passthrough preserves any [scene.ids] section it sees, so
+		// the input must carry exactly one copy. Build the v1 text from a hasIds
+		// source (no ids section written) and inject the legacy section once.
+		SceneAsset v1Document = asset;
+		v1Document.hasIds = false;
+		std::string v1Text = v1Document.toText();
+		const std::size_t versionPosition = v1Text.find("version=2");
+		if (versionPosition != std::string::npos)
+		{
+			v1Text.replace(versionPosition, std::string("version=2").size(), "version=1");
+		}
+		v1Text += "\n[scene.ids]\nnext.material=2\nnext.object=8\nnext.light=3\nnext.camera=10\n";
+		const SceneAssetMigrationResult migration = SceneAssetMigration::migrateText(v1Text);
+		SceneAsset migrated;
+		std::string migrationError;
+		const bool migratedParseOk = migration.ok
+			&& migration.migrated
+			&& SceneAsset::fromText(migration.migratedText, migrated, &migrationError);
+		const std::string migratedText = migratedParseOk ? migrated.toText() : std::string{};
+		const bool migrationNoDoubleWrite = migratedParseOk
+			&& migrated.hasIds
+			&& migrated.unknownSections.empty()
+			&& countOccurrences(migratedText, "[scene.ids]") == 1
+			&& migrated.ids.nextObject == 8;
+
+		const bool passed = idsRoundTrip
+			&& idsSectionWritten
+			&& unknownIdsKeysPreserved
+			&& parentChainOk
+			&& transformOk
+			&& persistentIdWriteBack
+			&& nextAvailableMonotonic
+			&& derivedNextAvailable
+			&& duplicateRejected
+			&& outOfRangeRejected
+			&& invalidZeroRejected
+			&& migrationNoDoubleWrite;
+		reportLine("Scene ids stats: idsRoundTrip=" + yesNo(idsRoundTrip)
+			+ ", idsSectionWritten=" + yesNo(idsSectionWritten)
+			+ ", unknownIdsKeysPreserved=" + yesNo(unknownIdsKeysPreserved)
+			+ ", parentChain=" + yesNo(parentChainOk)
+			+ ", transform=" + yesNo(transformOk)
+			+ ", persistentIdWriteBack=" + yesNo(persistentIdWriteBack)
+			+ ", nextAvailableMonotonic=" + yesNo(nextAvailableMonotonic)
+			+ ", derivedNextAvailable=" + yesNo(derivedNextAvailable)
+			+ ", duplicateIdRejected=" + yesNo(duplicateRejected)
+			+ ", outOfRangeRejected=" + yesNo(outOfRangeRejected)
+			+ ", invalidZeroRejected=" + yesNo(invalidZeroRejected)
+			+ ", migrationNoDoubleWrite=" + yesNo(migrationNoDoubleWrite)
+			+ ", passed=" + yesNo(passed));
+		if (!passed)
+		{
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+		}
+	}
+}
+
 namespace GL_RUNTIME
 {
 	void RuntimeSceneGeometrySourceVerification::reportPreparedScene(
@@ -3802,7 +4628,12 @@ namespace GL_RUNTIME
 
 		if (config.scene.enableSceneDocumentReload)
 		{
-			reportSceneDocumentReload(context);
+	reportSceneDocumentReload(context);
+		}
+
+		if (config.scene.enableSceneReloadFailure)
+		{
+			reportSceneReloadFailure(context);
 		}
 
 		if (config.scene.enableAssetMigration)
@@ -3823,6 +4654,16 @@ namespace GL_RUNTIME
 		if (config.scene.enableSceneOwnership)
 		{
 			reportSceneOwnership();
+		}
+
+		if (config.scene.enableSceneWorldMatrix)
+		{
+			reportSceneWorldMatrix();
+		}
+
+		if (config.scene.enableSceneIds)
+		{
+			reportSceneIds();
 		}
 
 		if (config.scene.enableGeneratorSolar)

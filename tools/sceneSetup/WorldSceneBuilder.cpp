@@ -87,7 +87,12 @@ namespace
 		const std::shared_ptr<GLframework::Object> currentObject = getSceneObject(component);
 		if (currentObject && attachedObjects.insert(currentObject.get()).second)
 		{
-			WorldLegacySceneExporter::applyTransform(*currentObject, component.getRelativeTransform());
+			// F2-7 (ADR-E020): the render mirror takes the component's absolute
+			// world matrix instead of re-composing parent * local transforms on
+			// its own side. The engine hierarchy is already authoritative, so
+			// applying it again would double the parent transform; the mirror
+			// also keeps shear intact because no TRS decomposition happens here.
+			currentObject->setWorldMatrix(component.getWorldMatrix());
 			if (parentObject)
 			{
 				parentObject->addChild(currentObject);
@@ -112,6 +117,11 @@ namespace
 
 			buildComponentRecursive(
 				*child,
+				// A component without a render object (an empty parent) must not
+				// swallow the accumulated transform of its subtree: children are
+				// attached to the nearest ancestor that does have an object, and
+				// their own absolute world matrix already contains the empty
+				// parent's transform.
 				currentObject ? currentObject : parentObject,
 				scene,
 				visitedComponents,

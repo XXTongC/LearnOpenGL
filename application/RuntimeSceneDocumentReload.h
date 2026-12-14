@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 #include "../engine/serialization/SceneAsset.h"
@@ -17,6 +18,15 @@ namespace GL_RUNTIME
 		bool ok{ false };
 		bool renderSceneRebuilt{ false };
 		bool cameraApplied{ false };
+		// F2-8 post-commit lifecycle evidence (design 02 §9.1 C): the previous
+		// world was ended and released before the adopted world was beginPlay'ed,
+		// and the concrete generation advanced exactly once for this commit.
+		bool previousWorldEnded{ false };
+		bool newWorldPlaying{ false };
+		bool oldWorldReleased{ false };
+		bool engineInitialized{ false };
+		bool previousWorldPresent{ false };
+		std::uint64_t generation{ 0 };
 		std::string error{};
 		int documentObjects{ 0 };
 		int documentLights{ 0 };

@@ -95,6 +95,39 @@ namespace GL_RUNTIME
 		mStats.meshes = buildStats.meshesCreated;
 		mStats.lights = buildStats.lightsCreated;
 		mStats.cameras = buildStats.camerasCreated;
+		mStats.skippedMeshes = buildStats.skippedMeshes;
+		mStats.unsupportedObjects = buildStats.unsupportedObjects;
+		mStats.unsupportedMaterials = buildStats.unsupportedMaterials;
+		mStats.materialErrors = buildStats.materialErrors;
+		mStats.missingTextures = buildStats.missingTextures;
+		mStats.unresolvedRefs = buildStats.unresolvedRefs;
+		mStats.assetMissingFiles = buildStats.assetMissingFiles;
+		mStats.strict = mStrict;
+
+		// Strict policy (AC-E5): reject a document that would only degrade. The
+		// staging world/scene/registry are dropped by abort(), so the live
+		// document keeps every object, descriptor and rendered pixel.
+		if (mStrict
+			&& (buildStats.skippedMeshes > 0
+				|| buildStats.unsupportedObjects > 0
+				|| buildStats.unsupportedMaterials > 0
+				|| buildStats.materialErrors > 0
+				|| buildStats.missingTextures > 0
+				|| buildStats.unresolvedRefs > 0
+				|| buildStats.assetMissingFiles > 0))
+		{
+			mStats.strictRejected = true;
+			mStats.error = "strict reload rejected the document: skippedMeshes="
+				+ std::to_string(buildStats.skippedMeshes)
+				+ " unsupportedObjects=" + std::to_string(buildStats.unsupportedObjects)
+				+ " unsupportedMaterials=" + std::to_string(buildStats.unsupportedMaterials)
+				+ " materialErrors=" + std::to_string(buildStats.materialErrors)
+				+ " missingTextures=" + std::to_string(buildStats.missingTextures)
+				+ " unresolvedRefs=" + std::to_string(buildStats.unresolvedRefs)
+				+ " assetMissingFiles=" + std::to_string(buildStats.assetMissingFiles);
+			abort();
+			return false;
+		}
 
 		if (replaceRenderScene)
 		{
@@ -130,9 +163,10 @@ namespace GL_RUNTIME
 			mStats.error = "engine is not available at commit";
 			return false;
 		}
-
 		// --- Commit zone: swaps only, no allocation, no throwing work. ---
 		engine->adoptPreparedWorld(std::move(*mPrepared));
+		mStats.engineInitialized = engine->isInitialized();
+		mStats.previousWorldPresent = (mPrepared->previousWorld != nullptr);
 		GLengine::World* adopted = engine->activeWorld();
 		mContext.engineAttachments.engineWorld = adopted;
 
@@ -152,19 +186,10 @@ namespace GL_RUNTIME
 		mStats.generation = nextDocumentGeneration();
 		mStats.committed = true;
 
-		// --- Post-commit zone (C): beginPlay the adopted world, endPlay the
-		// previous one. Failures are diagnostics; the commit stands. ---
-		if (adopted != nullptr && engine->isInitialized())
-		{
-			try
-			{
-				adopted->beginPlay();
-			}
-			catch (...)
-			{
-				mStats.error = "beginPlay failed on the adopted world";
-			}
-		}
+		// --- Post-commit zone (C), design 02 §9.1 order: 12 = endPlay/detach/
+		// release the previous world, 13 = beginPlay/tick/input/render
+		// registration of the adopted one. Failures are diagnostics only; the
+		// swap already happened and must not be rolled back. ---
 		if (mPrepared->previousWorld)
 		{
 			try
@@ -177,8 +202,31 @@ namespace GL_RUNTIME
 				mStats.error = "endPlay failed on the previous world";
 			}
 			mPrepared->previousWorld.reset();
+			mStats.oldWorldReleased = (mPrepared->previousWorld == nullptr);
+		}
+		if (adopted != nullptr && engine->isInitialized())
+		{
+			try
+			{
+				adopted->beginPlay();
+				mStats.newWorldPlaying = adopted->isPlaying();
+			}
+			catch (...)
+			{
+				mStats.error = "beginPlay failed on the adopted world";
+			}
 		}
 		return true;
+	}
+
+	void ReloadTransaction::setStrict(bool strict)
+	{
+		mStrict = strict;
+	}
+
+	bool ReloadTransaction::strict() const
+	{
+		return mStrict;
 	}
 
 	void ReloadTransaction::abort()
