@@ -4,21 +4,27 @@ using namespace GLframework;
 
 void InstancedMesh::sortMatrix(glm::mat4 viewMatrix)
 {
-	std::sort(mInstanceMatrices.begin( ), mInstanceMatrices.end( ), [ viewMatrix ] (const glm::mat4& A, const glm::mat4& B)
+	// Reordering only changes the upload order; stable instance indices keep
+	// their identity (picking maps a visible slot back through
+	// getStableIndexForVisibleSlot).
+	std::sort(mVisibleInstanceIndices.begin(), mVisibleInstanceIndices.end(),
+		[this, viewMatrix](const std::uint32_t leftIndex, const std::uint32_t rightIndex)
 	{
-	//	1. 计算a的相机系的Z
-
-	auto modelMatrixA = A;
-	auto worldPositionA = modelMatrixA * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
-	auto cameraPositionA = viewMatrix * worldPositionA;
-
-	//2 计算b的相机系的Z
-	auto modelMatrixB = B;
-	auto worldPositionB = modelMatrixB * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
-	auto cameraPositionB = viewMatrix * worldPositionB;
-
-	return cameraPositionA.z < cameraPositionB.z;
+		const glm::mat4& leftMatrix = mInstanceMatrices[leftIndex];
+		const glm::mat4& rightMatrix = mInstanceMatrices[rightIndex];
+		const glm::vec4 leftWorld = leftMatrix * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
+		const glm::vec4 rightWorld = rightMatrix * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
+		const glm::vec4 leftCamera = viewMatrix * leftWorld;
+		const glm::vec4 rightCamera = viewMatrix * rightWorld;
+		return leftCamera.z < rightCamera.z;
 	});
+
+	mVisibleMatrices.clear();
+	mVisibleMatrices.reserve(mVisibleInstanceIndices.size());
+	for (const std::uint32_t stableIndex : mVisibleInstanceIndices)
+	{
+		mVisibleMatrices.push_back(mInstanceMatrices[stableIndex]);
+	}
 }
 
 
@@ -35,11 +41,19 @@ void InstancedMesh::setMatricesUpdateState(int value)
 void InstancedMesh::updateMatrices()
 {
 	mMatricesUpdateState = 0;
-	glBindBuffer(GL_ARRAY_BUFFER, mMatrixVbo);
-	//如果使用glBufferData更新数据会重新开辟并分配空间，性能消耗大
-	//glBufferData(GL_ARRAY_BUFFER, sizeof(glm::mat4) * mInstanceCount, mInstanceMatrices, GL_DYNAMIC_DRAW);
-	glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(glm::mat4) * mInstanceCount, mInstanceMatrices.data());
-	glBindBuffer(GL_ARRAY_BUFFER, 0);
+	// Rebuild the compact upload list from the stable subset, then upload it.
+	// Legacy loaders write mInstanceMatrices directly and rely on this call; the
+	// caller must call markInstanceMatricesChanged() when the content changed.
+	mVisibleMatrices.clear();
+	mVisibleMatrices.reserve(mVisibleInstanceIndices.size());
+	for (const std::uint32_t stableIndex : mVisibleInstanceIndices)
+	{
+		if (stableIndex < mInstanceMatrices.size())
+		{
+			mVisibleMatrices.push_back(mInstanceMatrices[stableIndex]);
+		}
+	}
+	uploadVisibleMatrices();
 }
 
 
@@ -62,8 +76,12 @@ unsigned int InstancedMesh::getInstanceCount() const
 
 void InstancedMesh::setInstanceCount(unsigned int value)
 {
-	mInstanceCount = value;
+	const unsigned int bounded = std::min<unsigned int>(value, static_cast<unsigned int>(mInstanceMatrices.size()));
+	mVisibleInstanceIndices.resize(bounded);
+	for (unsigned int index = 0; index < bounded; ++index)
+	{
+		mVisibleInstanceIndices[index] = index;
+	}
+	mInstanceCount = bounded;
+	updateMatrices();
 }
-
-
-

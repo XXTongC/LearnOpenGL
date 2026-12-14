@@ -80,6 +80,7 @@ namespace GL_RUNTIME
 		// F5-3: input arbitration (pending click / camera drag threshold) and
 		// the displayed-frame pick snapshot for --verify-editor-input.
 		bool enableEditorInput{ false };
+	bool enableEditorPicking{ false };
 		// F2-7 (ADR-E020): component world matrix cache and the render mirror
 		// receiving absolute matrices (empty parent, chain, rotation, scale,
 		// shear, mirror equality) for --verify-scene-world-matrix.

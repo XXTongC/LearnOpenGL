@@ -76,6 +76,7 @@ namespace
 		bool sceneOwnership{ false };
 		bool sceneEditorSelection{ false };
 		bool sceneEditorInput{ false };
+	bool sceneEditorPicking{ false };
 		bool sceneWorldMatrix{ false };
 		bool sceneIds{ false };
 	};
@@ -137,6 +138,7 @@ namespace
 		{ .argument = "--verify-scene-ownership", .capturePath = "out/scene_ownership_verification.ppm", .sceneOwnership = true },
 		{ .argument = "--verify-editor-selection", .capturePath = "out/editor_selection_verification.ppm", .sceneEditorSelection = true },
 		{ .argument = "--verify-editor-input", .capturePath = "out/editor_input_verification.ppm", .sceneEditorInput = true },
+		{ .argument = "--verify-editor-picking", .capturePath = "out/editor_picking_verification.ppm", .sceneEditorPicking = true },
 		{ .argument = "--verify-scene-world-matrix", .capturePath = "out/scene_world_matrix_verification.ppm", .sceneWorldMatrix = true },
 		{ .argument = "--verify-scene-ids", .capturePath = "out/scene_ids_verification.ppm", .sceneIds = true },
 		{ .argument = "--verify-scene-reload-failure", .capturePath = "out/scene_reload_failure_verification.ppm", .sceneReloadFailure = true },
@@ -293,6 +295,7 @@ scene.enableEditorAutosave |= mode.sceneEditorAutosave;
 		scene.enableSceneOwnership |= mode.sceneOwnership;
 		scene.enableEditorSelection |= mode.sceneEditorSelection;
 		scene.enableEditorInput |= mode.sceneEditorInput;
+		scene.enableEditorPicking |= mode.sceneEditorPicking;
 		scene.enableSceneWorldMatrix |= mode.sceneWorldMatrix;
 		scene.enableSceneIds |= mode.sceneIds;
 	}

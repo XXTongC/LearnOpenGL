@@ -5,6 +5,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <set>
@@ -34,6 +35,7 @@
 #include "../materials/pbrMaterial/PBRMaterial.h"
 #include "../materials/phongMaterial.h"
 #include "../mesh/mesh.h"
+#include "../mesh/instancedMesh.h"
 #include "../renderer/Renderer.h"
 #include "../scene/solar/SolarSceneAdapter.h"
 #include "../scene/solar/SolarSystemScene.h"
@@ -47,6 +49,7 @@
 #include "../tools/editor/SelectionIdentity.h"
 #include "../tools/editor/ObjectSelectionModel.h"
 #include "../tools/editor/EditorInputRouter.h"
+#include "../tools/editor/EditorPicking.h"
 #include "../tools/Logger/LogManager.h"
 #include "../tools/sceneSetup/WorldSceneBuilder.h"
 #include "AppRuntimeContext.h"
@@ -2685,6 +2688,307 @@ namespace
 	// F5-1 (S1 of edit/selection-design.md): ordered identity selection model.
 	// This exercises S01–S04 plus the batch/net-zero/stale/label rules without
 	// any window, panel or document dependency.
+	void reportEditorPicking(GLframework::AppRuntimeContext& context)
+	{
+		using GL_EDITOR::EditorPickCandidate;
+		using GL_EDITOR::EditorPickQuery;
+		using GL_EDITOR::EditorPickRay;
+		using GL_EDITOR::EditorRect;
+		using GL_EDITOR::PickFrame;
+		using GL_EDITOR::ResolveStatus;
+		using GL_EDITOR::SelectionDomain;
+		using GL_EDITOR::SelectionKey;
+		using GL_EDITOR::SelectionTargetKind;
+
+		PickFrame frame;
+		frame.valid = true;
+		frame.frameId = 42;
+		frame.documentGeneration = 3;
+		frame.contentWidth = 800;
+		frame.contentHeight = 600;
+		frame.dpiScale = 1.0f;
+		frame.contentRect = EditorRect{ 0.0, 0.0, 800.0, 600.0 };
+		frame.contentKey = "editor-scene";
+		const glm::mat4 viewMatrix = glm::lookAt(
+			glm::vec3(0.0f, 0.0f, 5.0f),
+			glm::vec3(0.0f, 0.0f, 0.0f),
+			glm::vec3(0.0f, 1.0f, 0.0f));
+		const glm::mat4 projectionMatrix = glm::perspective(
+			glm::radians(60.0f),
+			800.0f / 600.0f,
+			0.1f,
+			100.0f);
+		for (int row = 0; row < 4; ++row)
+		{
+			for (int column = 0; column < 4; ++column)
+			{
+				frame.viewMatrix[row * 4 + column] = viewMatrix[column][row];
+				frame.projectionMatrix[row * 4 + column] = projectionMatrix[column][row];
+			}
+		}
+
+		const auto makeKey = [](std::uint64_t serialId)
+		{
+			SelectionKey key{};
+			key.domain = SelectionDomain::Scene;
+			key.kind = SelectionTargetKind::Object;
+			key.documentGeneration = 3;
+			key.nameSpace = "primary";
+			key.serialId = serialId;
+			return key;
+		};
+		const auto makeCandidate = [&makeKey](std::uint64_t serialId, const glm::vec3& position, const glm::vec3& scale)
+		{
+			EditorPickCandidate candidate{};
+			candidate.key = makeKey(serialId);
+			candidate.worldMatrix = glm::translate(glm::mat4(1.0f), position)
+				* glm::scale(glm::mat4(1.0f), scale);
+			candidate.localBoundsMin = glm::vec3(-1.0f);
+			candidate.localBoundsMax = glm::vec3(1.0f);
+			return candidate;
+		};
+
+		bool centerHit = false;
+		bool hitTStable = false;
+		bool nearestWins = false;
+		bool tieBreakCanonical = false;
+		bool missEmpty = false;
+		bool missOutside = false;
+		bool invalidFrame = false;
+		bool staleGeneration = false;
+		bool singularInvalid = false;
+		bool frustumCulled = false;
+		bool instanceMapping = false;
+		bool instanceOverflowRejected = false;
+		bool instanceEpoch = false;
+		bool instanceRevision = false;
+		std::uint32_t candidateCount = 0;
+		std::uint32_t frustumCulledCount = 0;
+		double pickMicroseconds = 0.0;
+
+		EditorPickRay centerRay;
+		const bool centerRayOk = GL_EDITOR::buildPickRay(frame, 400.0f, 300.0f, centerRay);
+
+		{
+			const std::vector<EditorPickCandidate> candidates{
+				makeCandidate(1, glm::vec3(0.0f), glm::vec3(1.0f)),
+				makeCandidate(2, glm::vec3(0.0f, 0.0f, -2.0f), glm::vec3(1.0f)),
+			};
+			const auto result = GL_EDITOR::pickNearest(frame, centerRay, candidates, EditorPickQuery{ 3 });
+			centerHit = centerRayOk && result.status == ResolveStatus::Hit
+				&& result.hit.has_value() && result.hit->key.serialId == 1;
+			// eye z=5, near 4.9, far -95, cube near face z=1 -> t=(4.9-1)/(4.9+95)
+			hitTStable = result.hit.has_value() && std::fabs(result.hit->t - 0.03904f) < 2e-3f;
+			candidateCount = result.candidateCount;
+			pickMicroseconds = result.pickMicroseconds;
+
+			const std::vector<EditorPickCandidate> farOnly{
+				makeCandidate(2, glm::vec3(0.0f, 0.0f, -2.0f), glm::vec3(1.0f)),
+			};
+			const auto farResult = GL_EDITOR::pickNearest(frame, centerRay, farOnly, EditorPickQuery{ 3 });
+			nearestWins = farResult.status == ResolveStatus::Hit
+				&& farResult.hit.has_value() && farResult.hit->key.serialId == 2;
+		}
+
+		{
+			// Same depth, serialId 7 minted before 3: canonical order must win.
+			const std::vector<EditorPickCandidate> tied{
+				makeCandidate(7, glm::vec3(0.0f), glm::vec3(1.0f)),
+				makeCandidate(3, glm::vec3(0.0f), glm::vec3(1.0f)),
+			};
+			const auto result = GL_EDITOR::pickNearest(frame, centerRay, tied, EditorPickQuery{ 3 });
+			tieBreakCanonical = result.status == ResolveStatus::Hit
+				&& result.hit.has_value() && result.hit->key.serialId == 3;
+		}
+
+		{
+			const std::vector<EditorPickCandidate> candidates{
+				makeCandidate(1, glm::vec3(0.0f), glm::vec3(1.0f)),
+			};
+			const auto result = GL_EDITOR::pickNearest(frame, centerRay, {}, EditorPickQuery{ 3 });
+			missEmpty = result.status == ResolveStatus::Miss;
+			EditorPickRay outsideRay;
+			const bool outsideOk = GL_EDITOR::buildPickRay(frame, 2.0f, 2.0f, outsideRay);
+			const auto outsideResult = GL_EDITOR::pickNearest(frame, outsideRay, candidates, EditorPickQuery{ 3 });
+			missOutside = outsideOk && outsideResult.status == ResolveStatus::Miss;
+		}
+
+		{
+			PickFrame invalid = frame;
+			invalid.valid = false;
+			EditorPickRay invalidRay;
+			const bool invalidRayOk = GL_EDITOR::buildPickRay(invalid, 400.0f, 300.0f, invalidRay);
+			const auto invalidResult = GL_EDITOR::pickNearest(
+				invalid,
+				invalidRay,
+				{ makeCandidate(1, glm::vec3(0.0f), glm::vec3(1.0f)) },
+				EditorPickQuery{ 3 });
+			invalidFrame = !invalidRayOk && invalidResult.status == ResolveStatus::Invalid;
+
+			const auto staleResult = GL_EDITOR::pickNearest(
+				frame,
+				centerRay,
+				{ makeCandidate(1, glm::vec3(0.0f), glm::vec3(1.0f)) },
+				EditorPickQuery{ 4 });
+			staleGeneration = staleResult.status == ResolveStatus::Stale;
+
+			const auto singularResult = GL_EDITOR::pickNearest(
+				frame,
+				centerRay,
+				{ makeCandidate(1, glm::vec3(0.0f), glm::vec3(0.0f)) },
+				EditorPickQuery{ 3 });
+			singularInvalid = singularResult.status == ResolveStatus::Invalid;
+
+			// Behind the camera: conservative frustum cull, not a hit.
+			const auto culledResult = GL_EDITOR::pickNearest(
+				frame,
+				centerRay,
+				{ makeCandidate(9, glm::vec3(0.0f, 0.0f, 20.0f), glm::vec3(1.0f)) },
+				EditorPickQuery{ 3 });
+			frustumCulled = culledResult.status == ResolveStatus::Miss
+				&& culledResult.frustumCulledCount > 0;
+			frustumCulledCount = culledResult.frustumCulledCount;
+		}
+
+		{
+			// FIX-1 instance mapping: build a temporary instanced host from a scene
+			// geometry, compact the visible subset to {2,0} and aim at stable 2.
+			std::shared_ptr<GLframework::Geometry> sharedGeometry;
+			std::shared_ptr<GLframework::Material> sharedMaterial;
+			std::function<void(const std::shared_ptr<GLframework::Object>&)> findMesh =
+				[&findMesh, &sharedGeometry, &sharedMaterial](const std::shared_ptr<GLframework::Object>& object)
+			{
+				if (!object || sharedGeometry)
+				{
+					return;
+				}
+				if (object->getType() == GLframework::ObjectType::Mesh)
+				{
+					auto mesh = std::static_pointer_cast<GLframework::Mesh>(object);
+					if (mesh->getGeometry() && mesh->getGeometry()->getShader())
+					{
+						sharedGeometry = mesh->getGeometry();
+						sharedMaterial = mesh->getMaterial();
+					}
+				}
+				for (const auto& child : object->getChildren())
+				{
+					findMesh(child);
+				}
+			};
+			if (context.renderResources.sceneOffScreen())
+			{
+				findMesh(context.renderResources.sceneOffScreen());
+			}
+
+			if (sharedGeometry)
+			{
+				GLframework::InstancedMesh instanced(sharedGeometry, sharedMaterial, 3);
+				const std::uint64_t baseEpoch = instanced.getInstanceSetEpoch();
+				const std::uint64_t baseRevision = instanced.getInstanceRevision();
+				const std::vector<glm::mat4> stable{
+					glm::translate(glm::mat4(1.0f), glm::vec3(-3.0f, 0.0f, 0.0f)),
+					glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, 0.0f)),
+					glm::translate(glm::mat4(1.0f), glm::vec3(3.0f, 0.0f, 0.0f)),
+				};
+				const bool setOk = instanced.setInstanceSet(stable);
+				const std::uint64_t afterSetEpoch = instanced.getInstanceSetEpoch();
+				const std::uint64_t afterSetRevision = instanced.getInstanceRevision();
+				const bool visibleOk = instanced.setVisibleInstances({ 2u, 0u });
+				const std::uint64_t afterVisibleEpoch = instanced.getInstanceSetEpoch();
+				const std::uint64_t afterVisibleRevision = instanced.getInstanceRevision();
+
+				const float halfWidth = std::tan(glm::radians(30.0f)) * 5.0f * (800.0f / 600.0f);
+				const float contentX = (3.0f / halfWidth + 1.0f) * 0.5f * 800.0f;
+				EditorPickRay instancedRay;
+				const bool instancedRayOk = GL_EDITOR::buildPickRay(frame, contentX, 300.0f, instancedRay);
+
+				std::vector<EditorPickCandidate> instancedCandidates;
+				for (std::uint32_t slot = 0; slot < instanced.getVisibleInstanceIndices().size(); ++slot)
+				{
+					std::uint32_t stableIndex = 0;
+					if (!instanced.getStableIndexForVisibleSlot(slot, &stableIndex))
+					{
+						continue;
+					}
+					EditorPickCandidate candidate{};
+					candidate.key = makeKey(50);
+					candidate.key.hasInstance = true;
+					candidate.key.stableInstanceIndex = stableIndex;
+					candidate.key.instanceSetEpoch = instanced.getInstanceSetEpoch();
+					candidate.worldMatrix = instanced.getCpuInstanceMatrices()[stableIndex];
+					candidate.localBoundsMin = glm::vec3(-0.5f);
+					candidate.localBoundsMax = glm::vec3(0.5f);
+					instancedCandidates.push_back(candidate);
+				}
+				const auto instancedResult = GL_EDITOR::pickNearest(
+					frame,
+					instancedRay,
+					instancedCandidates,
+					EditorPickQuery{ 3 });
+				instanceMapping = instancedRayOk
+					&& instancedResult.status == ResolveStatus::Hit
+					&& instancedResult.hit.has_value()
+					&& instancedResult.hit->key.hasInstance
+					&& instancedResult.hit->key.stableInstanceIndex == 2u
+					&& instancedResult.hit->key.instanceSetEpoch == instanced.getInstanceSetEpoch();
+
+				const std::vector<glm::mat4> overflow(4, glm::mat4(1.0f));
+				instanceOverflowRejected = !instanced.setInstanceSet(overflow)
+					&& instanced.getLastError().find("instance-overflow") != std::string::npos
+					&& instanced.getStableInstanceCount() == 3u;
+				instanceEpoch = setOk && visibleOk
+					&& afterSetEpoch == baseEpoch + 1
+					&& afterVisibleEpoch == afterSetEpoch;
+				instanceRevision = afterSetRevision > baseRevision
+					&& afterVisibleRevision >= afterSetRevision;
+
+				// The constructor enabled the instance attributes on the shared
+				// geometry VAO; restore the previous attribute state.
+				if (auto shader = sharedGeometry->getShader())
+				{
+					for (const char* name : { "col0", "col1", "col2", "col3" })
+					{
+						const GLuint location = glGetAttribLocation(shader->getProgram(), name);
+						if (location != static_cast<GLuint>(-1))
+						{
+							glDisableVertexAttribArray(location);
+						}
+					}
+				}
+			}
+		}
+
+		const bool passed = centerHit && hitTStable && nearestWins && tieBreakCanonical
+			&& missEmpty && missOutside && invalidFrame && staleGeneration
+			&& singularInvalid && frustumCulled && instanceMapping
+			&& instanceOverflowRejected && instanceEpoch && instanceRevision;
+
+		std::cout << "Editor pick stats: centerHit=" << (centerHit ? "yes" : "no")
+			<< ", hitTStable=" << (hitTStable ? "yes" : "no")
+			<< ", nearestWins=" << (nearestWins ? "yes" : "no")
+			<< ", tieBreakCanonical=" << (tieBreakCanonical ? "yes" : "no")
+			<< ", missEmpty=" << (missEmpty ? "yes" : "no")
+			<< ", missOutside=" << (missOutside ? "yes" : "no")
+			<< ", invalidFrame=" << (invalidFrame ? "yes" : "no")
+			<< ", staleGeneration=" << (staleGeneration ? "yes" : "no")
+			<< ", singularInvalid=" << (singularInvalid ? "yes" : "no")
+			<< ", frustumCulled=" << (frustumCulled ? "yes" : "no")
+			<< ", instancedStableIndex=" << (instanceMapping ? "yes" : "no")
+			<< ", instanceOverflowRejected=" << (instanceOverflowRejected ? "yes" : "no")
+			<< ", instanceEpoch=" << (instanceEpoch ? "yes" : "no")
+			<< ", instanceRevision=" << (instanceRevision ? "yes" : "no")
+			<< ", candidateCount=" << candidateCount
+			<< ", frustumCulledCount=" << frustumCulledCount
+			<< ", pickUs=" << static_cast<long long>(pickMicroseconds)
+			<< ", passed=" << (passed ? "yes" : "no")
+			<< std::endl;
+		reportLine("Editor pick stats");
+		if (!passed)
+		{
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+		}
+	}
 	void reportEditorSelectionModel()
 	{
 		using namespace GL_EDITOR;
@@ -5188,6 +5492,10 @@ namespace GL_RUNTIME
 			reportEditorPanelSelection();
 		}
 
+		if (config.scene.enableEditorPicking)
+		{
+			reportEditorPicking(context);
+		}
 		if (config.scene.enableEditorInput)
 		{
 			reportEditorInputRouter();

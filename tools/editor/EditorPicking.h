@@ -1,0 +1,123 @@
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "SelectionIdentity.h"
+#include "EditorInputRouter.h"
+#include "../../core.h"
+
+namespace GLframework
+{
+	class Object;
+	class Scene;
+}
+
+namespace GL_EDITOR
+{
+	struct PickFrame;
+
+	// F5-4 (S3b of edit/selection-design.md v1.0): CPU approximate picking.
+	//
+	// Engineering contract (02-design §6.2/§6.3):
+	//  - the ray is built from the *displayed* frame snapshot (PickFrame), never
+	//    from a live camera, so a click resolves against what the user saw;
+	//  - the near/far clip points are unprojected with inverse(projection*view);
+	//  - AABBs are tested in model space and the local direction is NOT
+	//    normalized, so the returned t keeps the world-distance parameterization
+	//    of the segment (t in [0,1]);
+	//  - the nearest hit wins; ties (|t - best| <= 1e-5*max(1,best)) are broken
+	//    by canonical key order so the result is deterministic;
+	//  - a missing bounds/singular matrix/stale generation is Invalid or Stale,
+	//    never Miss: only a complete query without an intersection is a Miss.
+
+	// Segment from the near plane (origin) to the far plane (origin + delta).
+	struct EditorPickRay
+	{
+		bool valid{ false };
+		std::string reason{};
+		glm::vec3 origin{ 0.0f };
+		glm::vec3 delta{ 0.0f };
+	};
+
+	struct EditorPickCandidate
+	{
+		SelectionKey key{};
+		glm::mat4 worldMatrix{ 1.0f };
+		glm::vec3 localBoundsMin{ 0.0f };
+		glm::vec3 localBoundsMax{ 0.0f };
+	};
+
+	struct EditorPickQuery
+	{
+		std::uint64_t documentGeneration{ 0 };
+	};
+
+	struct EditorPickHit
+	{
+		SelectionKey key{};
+		float t{ 0.0f };
+	};
+
+	struct EditorPickResult
+	{
+		ResolveStatus status{ ResolveStatus::Miss };
+		std::string reason{};
+		std::optional<EditorPickHit> hit{};
+		std::uint32_t candidateCount{ 0 };
+		std::uint32_t testedCount{ 0 };
+		std::uint32_t frustumCulledCount{ 0 };
+		double pickMicroseconds{ 0.0 };
+	};
+
+	// Builds the world-space segment for a content-rect point (top-left origin,
+	// y down). Returns false with a reason when the frame is not usable.
+	bool buildPickRay(
+		const PickFrame& frame,
+		float contentX,
+		float contentY,
+		EditorPickRay& ray,
+		std::string* error = nullptr
+	);
+
+	// Model-space slab test. The segment is expressed by (origin, delta) and the
+	// result t is in [0,1]. Returns false for a degenerate matrix or no hit;
+	// `error` is only set for invalid input (singular world matrix).
+	bool intersectPickSegmentModelAabb(
+		const glm::mat4& worldMatrix,
+		const glm::vec3& localBoundsMin,
+		const glm::vec3& localBoundsMax,
+		const EditorPickRay& ray,
+		float* tOut,
+		std::string* error = nullptr
+	);
+
+	// Conservative six-plane frustum cull for a world-space AABB (8 corners).
+	bool worldAabbInsideFrustum(
+		const glm::mat4& viewProjection,
+		const glm::vec3& worldMin,
+		const glm::vec3& worldMax
+	);
+
+	EditorPickResult pickNearest(
+		const PickFrame& frame,
+		const EditorPickRay& ray,
+		const std::vector<EditorPickCandidate>& candidates,
+		const EditorPickQuery& query
+	);
+
+	// Walks the render scene and expands meshes and instance sets into
+	// candidates. Instanced meshes contribute one candidate per *visible* slot,
+	// keyed by the stable instance index and the instance set epoch.
+	bool collectScenePickCandidates(
+		const std::shared_ptr<GLframework::Scene>& scene,
+		std::uint64_t documentGeneration,
+		std::vector<EditorPickCandidate>& candidates,
+		std::string* error = nullptr
+	);
+
+	// Canonical text of a key (only for diagnostics/tie tests).
+	std::string canonicalKeyText(const SelectionKey& key);
+}

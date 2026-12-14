@@ -11850,3 +11850,12 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - `RuntimeEditorLifecycleState` 持 router 并经 `RuntimeWindowLifecycle::setEditorInputRouter` 给窗口回调；`renderUi` 每帧采集 ImGui 捕获态与 PickFrame（frameId=ImGui::GetFrameCount()、显示帧 view/projection、内容矩形、DPI、文档代际）。
 - 左键路径改为 router 仲裁（越阈值才向相机补发按下），右键/中键与滚轮行为不变；新增 `--verify-editor-input`，verify_scene 21 行。
 - 验证：`Editor input router stats … passed=yes`；scene 21 模式 passed、PBR 34 模式 passed、8 条 solar 基线未重采；GUI 两次左键逐像素相同、左拖不转相机、右拖照常且记录 camera move。
+
+### 2026-12-14 FIX-1 + F5-4 稳定实例索引与射线/近似拾取（编辑系统）
+
+- FIX-1：`mesh/instancedMesh.{h,cpp}` 双视图（稳定全量 `mInstanceMatrices` + 可见映射 `mVisibleInstanceIndices/mVisibleMatrices`），新增 setInstanceSet/setVisibleInstances/getCpuInstanceMatrices/getVisibleInstanceIndices/getVisibleMatrices/getStableInstanceCount/getInstanceRevision/getInstanceSetEpoch/getLastError/getStableIndexForVisibleSlot/markInstanceMatricesChanged，`kMaxInstances=65536` 超容量拒绝并写 lastError，析构 glDeleteBuffers，拷贝删除；`uploadMatrices` 保持旧语义；`renderer/MaterialBinder.cpp` 改用 `getVisibleMatrices()`；`application/assimpInstanceLoader.cpp` 更新后 `markInstanceMatricesChanged()`。
+- F5-4：新增 `tools/editor/EditorPicking.{h,cpp}`：`buildPickRay`（inverse(P*V) 近/远 clip 点反变换）、`intersectPickSegmentModelAabb`（局部方向不归一化、退化轴 ±1e-6、奇异矩阵 Invalid）、`worldAabbInsideFrustum`（Gribb-Hartmann 六平面 + 8 角）、`pickNearest`（Invalid/Stale/Miss、同距 1e-5·max(1,tMin) 按 canonicalLess 决胜、pickMicroseconds）、`collectScenePickCandidates`（Mesh 世界矩阵 + 几何 AABB；InstancedMesh 按可见槽位产出候选带 stableInstanceIndex/instanceSetEpoch）、`canonicalKeyText`。
+- 接线：`RuntimeVerificationConfig.scene.enableEditorPicking`、`--verify-editor-picking`（模式表/apply/dispatch）、`reportEditorPicking`（14 项断言）、`toolserify_scene.ps1` 22 模式、`text2.vcxproj`/`.filters` 登记新文件。
+- 验证：`Editor pick stats: centerHit=yes, hitTStable=yes, nearestWins=yes, tieBreakCanonical=yes, missEmpty=yes, missOutside=yes, invalidFrame=yes, staleGeneration=yes, singularInvalid=yes, frustumCulled=yes, instancedStableIndex=yes, instanceOverflowRejected=yes, instanceEpoch=yes, instanceRevision=yes, candidateCount=2, frustumCulledCount=1, pickUs=1569, passed=yes`；scene 22 模式 `Scene verification: passed`；PBR `Result: passed`（34 模式，8 条 solar 基线未重采）。
+- 文档：edit-system 03/06 §8.4/README、Render README、work.md/worked.md 更新。
+- 状态：FIX-1 与 F5-4 核心完成；下一步 F5-4b（点击→拾取→选择接线）与 F5-5（实例快照/高亮）。

@@ -1,4 +1,4 @@
-﻿#include "assimpInstanceLoader.h"
+#include "assimpInstanceLoader.h"
 #include <cstdint>
 #include <iostream>
 #include <memory>
@@ -84,6 +84,7 @@ void AssimpInstanceLoader::updateInstanceMatrix(std::shared_ptr<GLframework::Obj
 	{
 		std::shared_ptr<InstancedMesh> im = std::static_pointer_cast<InstancedMesh>(obj);
 		im->updateMatrices();
+		im->markInstanceMatricesChanged();
 	}
 
 	for (auto& child : obj->getChildren())

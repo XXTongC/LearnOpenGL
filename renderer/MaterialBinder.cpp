@@ -92,7 +92,8 @@ namespace
 	{
 		if (mesh->getMatricesUpdateState())
 		{
-			shader->setMat4Array("matrices", mesh->mInstanceMatrices.data(), mesh->getInstanceCount());
+			const std::vector<glm::mat4>& matrices = mesh->getVisibleMatrices();
+			shader->setMat4Array("matrices", matrices.data(), mesh->getInstanceCount());
 			shader->setInt("matricesUpdateState", 1);
 			return;
 		}
