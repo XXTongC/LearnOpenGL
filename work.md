@@ -11929,3 +11929,14 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - 文档：README（状态行、ISS-E01…E42、30 模式/30-30）；05 ISS-E41 改已修并补实现细节 + 新登记 ISS-E42（F5-6 未覆盖路径/混合选择表示限制，非缺陷）；06 §1 `--verify-editor-structure` 行补 E41、新增 `--verify-editor-batch-edit` 行、新增 §8.15（F5-6）/§8.16（E41）；03 F5-6/F6-4/F6-6 行 + 本节；work.md/worked.md 第 641 轮。
 - 未覆盖/边界：F5-6 仅文本保存重开（二进制重开未单独验证）、无 GUI 手工冒烟、Object+Component 联合选择不支持、批量 undo/redo after save 与 release-during-undo 未单独注入（→ ISS-E42）；E41 追加仅限 editor-created 前缀；相机显式 id 保留未单独断言；headless 重开 Mesh/MeshActor 按 builder 既有行为降级为 Actor+SceneComponent（显式 root id 保留）；F4-6 写盘 I/O 失败注入、F6-5（M2）未做。
 - 状态：F5-6 ☑、ISS-E41/F6-6 ☑（2026-12-15）；scene 30 模式 30/30 + PBR 34 模式绿；ISS-E42 登记；下一步 F6-5（M2）、F4-6 写盘 I/O 失败注入、ISS-E42 边界、release-during-undo 等。
+
+### 2026-12-15 编辑系统文档收尾复核（Lead，无代码改动）
+
+- 用户要求“审查文档有没有需要修订的地方，有就修订，没有就中断对话”。逐项对照 01–06、README 与当前源码/`tools\verify_scene.ps1`/`audit\run\verify_scene_641.log`（exe 2026-12-15 14:55:20，scene 30/30 passed、PBR 34 模式 passed）。
+- 修订 `edit-system\docs\`（文档目录不在 git 仓库内，原地修订）：
+  - `06-verification.md`：§1 三个未实现模式（`--verify-editor-commands`、`--verify-scene-asset-export`、`--verify-scene-asset-load-policy`）行内标注“未实现/并入”并写出实际断言来源；新增“2026-12-15 补录”行（`--verify-editor-input/overlay/pick-perf`、`--verify-scene-ownership/ids/world-matrix/generator-solar` 及 `--verify-scene-asset-*` 明细）；§2/§5 回归口径 15/15 → 30/30；§3 失败注入表 5 行追加实际断言名/边界注；§6“当前状态”改为 2026-12-15 口径；新增 §8.17 复核小节。
+  - `03-plan-and-progress.md`：F2-9 标 ✗（`LoadPolicy` 未实现；strict 仅 `ReloadTransaction::setStrict()` 供 `--verify-scene-reload-failure` 使用，运行时仍宽容 → ISS-E33）；F3-1/F3-3 标 △（无 export 模式、无“已知 section 未知 key 丢弃”显式断言）、F3-2 写明实现口径（`captureWorldTransformsIntoDocument` 整行回写 + `save`，非字节级只重写脏段）并标 ☑、F3-4 标 ☑；F1/F2/F3 表后补“收尾状态”注（含 F1 计划断言名 `branchSameDepthDirty`/`mergeAfterSave`/`trimSavepoint`/`compositePartialFailure`/`executeFailureNoRevisionBump`/`autosaveSkipsPreview` 无同名实现的对照）；F4-3 标 △ 部分；修 F5-6/F5-V/F6-6 行多列、FR-E7 → F5-G、FR-E2a → F5-4、FR-E3 → F5-5、AC-E8 30/30、F2-3 旧注、§1 计划注；把误插在进度日志中间的 §5 里程碑验收矩阵/§6 风险与缓解移到 §4 之后；补齐标题前空行；新增 §7 复核记录（D1–D8）。
+  - `05-issues.md`：顶部新增“F0 条目收口总表（2026-12-15 文档复核）”（E01–E14、E15/E16/E17、E18、E19–E27 汇总共 17 行，逐条收口状态 + 验证证据）；四个小节标题注明“F0 时点状态”并声明旧状态行是 F0 时点快照；E02 不修（M4）、E09 部分落地、E18 部分关闭、E19–E27 中 E27 LoadPolicy 未做等诚实口径。
+  - `README.md`：状态行后追加“文档收尾对账（2026-12-15）”blockquote；06 索引补 F5-6（§8.15）/ISS-E41（§8.16）/ISS-E42。
+- 校验：edit-system\docs 全部 .md 保持 UTF-8 无 BOM + CRLF；表格列数校验通过（03 §2 各表、05 总表、06 §1/§3）；所有引用的断言名与 `verify_scene_641.log` 对过（补正 E13 的 instanced-mesh 断言名）。
+- 无 C++ 改动、无构建、无验证重跑；git 仅本轮 work.md/worked.md 记录追加并提交推送。
