@@ -1119,6 +1119,9 @@
     <ClCompile Include="tools\inspector\SelectionInspectorPanel.cpp">
       <Filter>cppfile\GLframework\tools</Filter>
     </ClCompile>
+    <ClCompile Include="tools\inspector\BatchEditInspector.cpp">
+      <Filter>cppfile\GLframework\tools</Filter>
+    </ClCompile>
     <ClCompile Include="tools\inspector\SelectionInspectorProviders.cpp">
       <Filter>cppfile\GLframework\tools</Filter>
     </ClCompile>
@@ -1219,6 +1222,9 @@
       <Filter>cppfile\GLframework\tools</Filter>
     </ClCompile>
     <ClCompile Include="tools\editor\EditorPropertyCommands.cpp">
+      <Filter>cppfile\GLframework\tools</Filter>
+    </ClCompile>
+    <ClCompile Include="tools\editor\EditorBatchPropertyCommands.cpp">
       <Filter>cppfile\GLframework\tools</Filter>
     </ClCompile>
     <ClCompile Include="tools\editor\EditorStructureCommands.cpp">
@@ -3284,6 +3290,9 @@
     <ClInclude Include="tools\editor\EditorPropertyCommands.h">
       <Filter>include\GLframework\tools</Filter>
     </ClInclude>
+    <ClInclude Include="tools\editor\EditorBatchPropertyCommands.h">
+      <Filter>include\GLframework\tools</Filter>
+    </ClInclude>
     <ClInclude Include="tools\editor\EditorStructureCommands.h">
       <Filter>include\GLframework\tools</Filter>
     </ClInclude>
@@ -3354,6 +3363,9 @@
       <Filter>include\GLframework\tools\inspector</Filter>
     </ClInclude>
     <ClInclude Include="tools\inspector\EngineWorldInspector.h">
+      <Filter>include\GLframework\tools\inspector</Filter>
+    </ClInclude>
+    <ClInclude Include="tools\inspector\BatchEditInspector.h">
       <Filter>include\GLframework\tools\inspector</Filter>
     </ClInclude>
     <ClInclude Include="tools\inspector\MaterialInspector.h">

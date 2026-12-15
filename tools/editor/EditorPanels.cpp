@@ -1,5 +1,8 @@
 #include "EditorSelectionState.h"
 
+#include "../../engine/ActorAdapters.h"
+
+#include <algorithm>
 #include <string>
 #include <utility>
 
@@ -15,6 +18,23 @@ void GL_EDITOR::ensureSelectionIsInitialized(SelectionContext& selection, const 
 
 namespace
 {
+	// F5-6: the component multi-selection only ever holds one component family;
+	// toggling a component of another family starts a new selection.
+	int componentFamily(const GLengine::ActorComponent* component)
+	{
+		if (dynamic_cast<const GLengine::MeshComponent*>(component) != nullptr) return 1;
+		if (dynamic_cast<const GLengine::LightComponent*>(component) != nullptr) return 2;
+		if (dynamic_cast<const GLengine::CameraComponent*>(component) != nullptr) return 3;
+		if (dynamic_cast<const GLengine::LegacyObjectComponent*>(component) != nullptr) return 4;
+		return 0;
+	}
+
+	void clearComponentSelection(GL_EDITOR::SelectionContext& selection)
+	{
+		selection.selectedComponents.clear();
+		selection.selectionVersion += 1;
+	}
+
 	// F5-2: the ordered model is the source of truth for object selection; the
 	// legacy fields mirror its primary so existing readers keep working.
 	void syncLegacyObjectSelection(GL_EDITOR::SelectionContext& selection)
@@ -87,6 +107,7 @@ void GL_EDITOR::selectObject(SelectionContext& selection, const std::shared_ptr<
 	selection.selectedActor = nullptr;
 	selection.selectedComponent = nullptr;
 	selection.selectedAssetHandle.clear();
+	clearComponentSelection(selection);
 }
 
 void GL_EDITOR::toggleObjectSelection(SelectionContext& selection, const std::shared_ptr<GLframework::Object>& object)
@@ -97,6 +118,7 @@ void GL_EDITOR::toggleObjectSelection(SelectionContext& selection, const std::sh
 	}
 	selection.objectSelection.toggleObject(object, SelectionSource::Hierarchy);
 	syncLegacyObjectSelection(selection);
+	clearComponentSelection(selection);
 }
 
 bool GL_EDITOR::isObjectSelected(const SelectionContext& selection, const std::shared_ptr<GLframework::Object>& object)
@@ -120,6 +142,7 @@ void GL_EDITOR::selectShadow(SelectionContext& selection, const std::shared_ptr<
 	selection.selectedComponent = nullptr;
 	selection.selectedAssetHandle.clear();
 	selection.label = label;
+	clearComponentSelection(selection);
 }
 
 void GL_EDITOR::selectCamera(SelectionContext& selection, Camera* selectedCamera, const std::string& label)
@@ -133,6 +156,7 @@ void GL_EDITOR::selectCamera(SelectionContext& selection, Camera* selectedCamera
 	selection.selectedComponent = nullptr;
 	selection.selectedAssetHandle.clear();
 	selection.label = label;
+	clearComponentSelection(selection);
 }
 
 void GL_EDITOR::selectActor(SelectionContext& selection, GLengine::Actor* actor, const std::string& label)
@@ -146,6 +170,7 @@ void GL_EDITOR::selectActor(SelectionContext& selection, GLengine::Actor* actor,
 	selection.selectedComponent = nullptr;
 	selection.selectedAssetHandle.clear();
 	selection.label = label;
+	clearComponentSelection(selection);
 }
 
 void GL_EDITOR::selectComponent(SelectionContext& selection, GLengine::ActorComponent* component, const std::string& label)
@@ -159,6 +184,12 @@ void GL_EDITOR::selectComponent(SelectionContext& selection, GLengine::ActorComp
 	selection.selectedComponent = component;
 	selection.selectedAssetHandle.clear();
 	selection.label = label;
+	selection.selectedComponents.clear();
+	if (component != nullptr)
+	{
+		selection.selectedComponents.push_back(component);
+	}
+	selection.selectionVersion += 1;
 }
 
 void GL_EDITOR::selectAsset(SelectionContext& selection, std::string assetHandle, const std::string& label)
@@ -172,4 +203,85 @@ void GL_EDITOR::selectAsset(SelectionContext& selection, std::string assetHandle
 	selection.selectedComponent = nullptr;
 	selection.selectedAssetHandle = std::move(assetHandle);
 	selection.label = label;
+	clearComponentSelection(selection);
+}
+
+void GL_EDITOR::toggleComponentSelection(SelectionContext& selection, GLengine::ActorComponent* component, const std::string& label)
+{
+	if (component == nullptr)
+	{
+		return;
+	}
+	// Only a component selection may be toggled: clicking a component after an
+	// object/actor/shadow/camera/asset selection starts from that component.
+	if (selection.kind != SelectionKind::Component || selection.selectedComponents.empty()
+		|| componentFamily(selection.selectedComponents.front()) != componentFamily(component))
+	{
+		selectComponent(selection, component, label);
+		return;
+	}
+
+	const auto found = std::find(selection.selectedComponents.begin(), selection.selectedComponents.end(), component);
+	if (found != selection.selectedComponents.end())
+	{
+		selection.selectedComponents.erase(found);
+	}
+	else
+	{
+		selection.selectedComponents.push_back(component);
+	}
+
+	// The last clicked member is the primary; removing it promotes the new last
+	// member. An empty set leaves no component selected.
+	if (selection.selectedComponents.empty())
+	{
+		selection.kind = SelectionKind::None;
+		selection.selectedComponent = nullptr;
+		selection.label.clear();
+	}
+	else
+	{
+		selection.selectedComponent = selection.selectedComponents.back();
+		if (selection.selectedComponent == component)
+		{
+			selection.label = label;
+		}
+		else if (selection.label.empty() || selection.label == label)
+		{
+			selection.label = selection.selectedComponent->getName();
+		}
+	}
+	selection.objectSelection.clear(SelectionSource::Script);
+	selection.selectedObject.reset();
+	selection.selectedShadow.reset();
+	selection.selectedCamera = nullptr;
+	selection.selectedActor = nullptr;
+	selection.selectedAssetHandle.clear();
+	selection.selectionVersion += 1;
+}
+
+bool GL_EDITOR::isComponentMultiSelected(const SelectionContext& selection, GLengine::ActorComponent* component)
+{
+	if (component == nullptr || selection.kind != SelectionKind::Component)
+	{
+		return false;
+	}
+	return std::find(selection.selectedComponents.begin(), selection.selectedComponents.end(), component) != selection.selectedComponents.end();
+}
+
+std::vector<GLengine::ActorComponent*> GL_EDITOR::getSelectedComponents(const SelectionContext& selection)
+{
+	if (selection.kind != SelectionKind::Component)
+	{
+		return {};
+	}
+	if (!selection.selectedComponents.empty())
+	{
+		return selection.selectedComponents;
+	}
+	if (selection.selectedComponent != nullptr)
+	{
+		return { selection.selectedComponent };
+	}
+	return {};
 }

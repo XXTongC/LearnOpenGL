@@ -4,7 +4,7 @@
     Runs the scene-serialization verification modes and fails on any non-passing line.
 
 .DESCRIPTION
-verify_pbr.ps1 keeps owning the 34 rendering modes. This script covers all 29 save-system
+verify_pbr.ps1 keeps owning the 34 rendering modes. This script covers all 30 save-system
     modes that live in the executable but not in that table:
         --verify-scene-geometry-source   geometry recipe / bounds / archive roundtrip / negative cases
         --verify-scene-path-layer        project root, game:/ paths, atomic write, backups, assets hash
@@ -35,6 +35,7 @@ verify_pbr.ps1 keeps owning the 34 rendering modes. This script covers all 29 sa
         --verify-editor-transform-edit   relative transform commands: apply/undo/redo, gesture merge, hierarchy/shear, save writeback, read-only gate, stale generation (F4-1/F4-2/F4-7)
         --verify-editor-structure        structure commands: create/duplicate/rename/delete/reparent on World, mirror hierarchy, selection prune, undo/redo (F6-2/F6-3)
         --verify-editor-properties       Light/Camera full-field Inspector closure: schema, pending staging, field commands, save writeback, reopen, undo/redo after save, read-only gate, write-failure rollback (F4-4/F4-5/F4-6/F4-7)
+        --verify-editor-batch-edit       multi-selection batch editing: one batch command + one Batch record + one undo step, mixed-type groups, read-only gate, invalid input, stale callbacks, selection gate, Esc, failure rollback, save/reopen (F5-6/S14/S15)
 
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify_scene.ps1
@@ -123,7 +124,8 @@ $checks = @(
     @{ Mode = "--verify-scene-world-matrix"; Expect = @("Scene world matrix stats:.*passed=yes") },
     @{ Mode = "--verify-editor-transform-edit"; Expect = @("Editor transform edit stats:.*passed=yes") },
     @{ Mode = "--verify-editor-structure"; Expect = @("Editor structure stats:.*passed=yes") },
-    @{ Mode = "--verify-editor-properties"; Expect = @("Editor properties stats:.*passed=yes") }
+    @{ Mode = "--verify-editor-properties"; Expect = @("Editor properties stats:.*passed=yes") },
+    @{ Mode = "--verify-editor-batch-edit"; Expect = @("Editor batch edit stats:.*passed=yes") }
 )
 
 foreach ($check in $checks) {

@@ -8,6 +8,11 @@ namespace
 {
 	constexpr uint8_t kMagic[8] = { 'T', 'X', '2', 'S', 'B', 'I', 'N', 0 };
 	constexpr std::size_t kHeaderSize = 8u + 4u + 4u + 4u + 8u + 8u; // 36 bytes
+	// ISS-E41 / F6-6: set when the trailing trailer carries the E41 extensions
+	// (always-present component block, explicit identity table, [scene.ids]
+	// high-water marks). Archives without the flag keep the legacy layout byte
+	// for byte.
+	constexpr uint32_t kFlagExtendedTrailer = 1u;
 
 	bool fail(std::string* error, const std::string& message)
 	{
@@ -501,7 +506,58 @@ namespace GLengine
 			// ISS-E39: optional non-root component block. Only written when the
 			// document actually carries components, so component-less archives keep
 			// their exact byte layout and older archives remain readable.
-			if (!asset.components.empty())
+			// ISS-E41 / F6-6: rows whose persistent ids deviate from the legacy
+			// derivation travel in a trailing identity table; when that table is
+			// present the component block is always written (possibly empty) so the
+			// reader can tell the two layouts apart.
+			struct ExplicitIdentity
+			{
+				uint8_t kind{ 0u }; // 0 object, 1 light, 2 camera
+				int id{ 0 };
+				std::string actorPersistentId;
+				std::string rootPersistentId;
+			};
+			const auto explicitText = [](const std::string& value, const std::string& derived)
+			{
+				return value.empty() || value == derived ? std::string{} : value;
+			};
+			std::vector<ExplicitIdentity> identities;
+			for (const SceneAssetObject& object : asset.objects)
+			{
+				ExplicitIdentity entry{ 0u, object.id,
+					explicitText(object.actorPersistentId, defaultSceneAssetActorPersistentId("object", object.id)),
+					explicitText(object.rootPersistentId, defaultSceneAssetRootPersistentId("object", object.id)) };
+				if (!entry.actorPersistentId.empty() || !entry.rootPersistentId.empty())
+				{
+					identities.push_back(std::move(entry));
+				}
+			}
+			for (const SceneAssetLight& light : asset.lights)
+			{
+				ExplicitIdentity entry{ 1u, light.id,
+					explicitText(light.actorPersistentId, defaultSceneAssetActorPersistentId("light", light.id)),
+					explicitText(light.rootPersistentId, defaultSceneAssetRootPersistentId("light", light.id)) };
+				if (!entry.actorPersistentId.empty() || !entry.rootPersistentId.empty())
+				{
+					identities.push_back(std::move(entry));
+				}
+			}
+			for (const SceneAssetCamera& camera : asset.cameras)
+			{
+				ExplicitIdentity entry{ 2u, camera.id,
+					explicitText(camera.actorPersistentId, defaultSceneAssetActorPersistentId("camera", camera.id)),
+					explicitText(camera.rootPersistentId, defaultSceneAssetRootPersistentId("camera", camera.id)) };
+				if (!entry.actorPersistentId.empty() || !entry.rootPersistentId.empty())
+				{
+					identities.push_back(std::move(entry));
+				}
+			}
+			// ISS-E41 / F6-6: the trailer is written whenever the document carries
+			// explicit identities or [scene.ids] marks; it then always starts with
+			// the component block (possibly empty), followed by the identity table
+			// and the three id high-water marks.
+			const bool extendedTrailer = !identities.empty() || asset.hasIds;
+			if (extendedTrailer || !asset.components.empty())
 			{
 				writer.writeU32(static_cast<uint32_t>(asset.components.size()));
 				for (const SceneAssetComponent& component : asset.components)
@@ -516,6 +572,20 @@ namespace GLengine
 					writer.writeVec3(component.scale);
 				}
 			}
+			if (extendedTrailer)
+			{
+				writer.writeU32(static_cast<uint32_t>(identities.size()));
+				for (const ExplicitIdentity& entry : identities)
+				{
+					writer.writeU8(entry.kind);
+					writer.writeI32(entry.id);
+					writer.writeString(entry.actorPersistentId);
+					writer.writeString(entry.rootPersistentId);
+				}
+				writer.writeI32(asset.ids.nextObject);
+				writer.writeI32(asset.ids.nextLight);
+				writer.writeI32(asset.ids.nextCamera);
+			}
 
 			const uint64_t payloadChecksum = fnv1a64(payload.data(), payload.size());
 
@@ -525,7 +595,7 @@ namespace GLengine
 			BinaryWriter headerWriter(out);
 			headerWriter.writeU32(kFormatVersion);
 			headerWriter.writeU32(static_cast<uint32_t>(asset.version));
-			headerWriter.writeU32(0u); // flags
+			headerWriter.writeU32(extendedTrailer ? kFlagExtendedTrailer : 0u); // flags
 			headerWriter.writeU64(static_cast<uint64_t>(payload.size()));
 			headerWriter.writeU64(payloadChecksum);
 			out.insert(out.end(), payload.begin(), payload.end());
@@ -575,10 +645,11 @@ namespace GLengine
 			{
 				return fail(error, "unsupported binary scene asset version " + std::to_string(sceneVersion));
 			}
-			if (flags != 0u)
+			if ((flags & ~kFlagExtendedTrailer) != 0u)
 			{
 				return fail(error, "unsupported binary scene archive flags " + std::to_string(flags));
 			}
+			const bool extendedTrailer = (flags & kFlagExtendedTrailer) != 0u;
 			if (payloadSize != static_cast<uint64_t>(bytes.size() - kHeaderSize))
 			{
 				return fail(error, "binary scene archive payload size mismatch");
@@ -804,8 +875,10 @@ namespace GLengine
 			}
 
 			// ISS-E39: optional trailing component block (only present when the
-			// document carries non-root components).
-			if (reader.remaining() > 0u)
+			// document carries non-root components). ISS-E41 / F6-6: archives with
+			// the extended trailer flag always write this block (possibly empty),
+			// followed by the identity table and the [scene.ids] high-water marks.
+			if (extendedTrailer || reader.remaining() > 0u)
 			{
 				uint32_t componentCount = 0u;
 				if (!reader.readU32(componentCount) || componentCount > reader.remaining())
@@ -831,12 +904,87 @@ namespace GLengine
 					asset.components.push_back(std::move(component));
 				}
 			}
+			if (extendedTrailer)
+			{
+				uint32_t identityCount = 0u;
+				if (!reader.readU32(identityCount) || identityCount > reader.remaining())
+				{
+					return fail(error, "invalid explicit identity count in binary archive");
+				}
+				for (uint32_t i = 0; i < identityCount; ++i)
+				{
+					uint8_t kind = 0u;
+					int id = 0;
+					std::string actorPersistentId;
+					std::string rootPersistentId;
+					if (!reader.readU8(kind)
+						|| kind > 2u
+						|| !reader.readI32(id)
+						|| !reader.readString(actorPersistentId)
+						|| !reader.readString(rootPersistentId))
+					{
+						return fail(error, "failed to decode explicit identity entry in binary archive");
+					}
+					bool found = false;
+					if (kind == 0u)
+					{
+						for (SceneAssetObject& object : asset.objects)
+						{
+							if (object.id == id)
+							{
+								object.actorPersistentId = actorPersistentId;
+								object.rootPersistentId = rootPersistentId;
+								found = true;
+								break;
+							}
+						}
+					}
+					else if (kind == 1u)
+					{
+						for (SceneAssetLight& light : asset.lights)
+						{
+							if (light.id == id)
+							{
+								light.actorPersistentId = actorPersistentId;
+								light.rootPersistentId = rootPersistentId;
+								found = true;
+								break;
+							}
+						}
+					}
+					else
+					{
+						for (SceneAssetCamera& camera : asset.cameras)
+						{
+							if (camera.id == id)
+							{
+								camera.actorPersistentId = actorPersistentId;
+								camera.rootPersistentId = rootPersistentId;
+								found = true;
+								break;
+							}
+						}
+					}
+					if (!found)
+					{
+						return fail(error, "binary scene archive identity entry references a missing row");
+					}
+				}
+				if (!reader.readI32(asset.ids.nextObject)
+					|| !reader.readI32(asset.ids.nextLight)
+					|| !reader.readI32(asset.ids.nextCamera))
+				{
+					return fail(error, "failed to decode id high-water marks in binary archive");
+				}
+				asset.hasIds = true;
+			}
 
 			if (reader.remaining() != 0u)
 			{
 				return fail(error, "trailing unread bytes in binary scene archive");
 			}
 
+			normalizeSceneAssetPersistentIds(asset);
 			out = std::move(asset);
 			if (error != nullptr)
 			{

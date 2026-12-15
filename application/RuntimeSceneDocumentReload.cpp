@@ -78,11 +78,17 @@ bool GL_RUNTIME::captureCameraIntoDocument(
 	const std::string preservedName = (hadCamera && !asset.cameras.front().name.empty())
 		? asset.cameras.front().name
 		: "Main Camera";
+	// ISS-E41: explicit persistent ids on the camera row survive a runtime
+	// camera capture; describeCamera only knows the live camera fields.
+	const std::string preservedActorPersistentId = hadCamera ? asset.cameras.front().actorPersistentId : std::string{};
+	const std::string preservedRootPersistentId = hadCamera ? asset.cameras.front().rootPersistentId : std::string{};
 
 	GLengine::Serialization::SceneAssetCamera target = describeCamera(*camera);
 	target.id = preservedId;
 	target.parent = preservedParent;
 	target.name = preservedName;
+	target.actorPersistentId = preservedActorPersistentId;
+	target.rootPersistentId = preservedRootPersistentId;
 	if (target.fov <= 0.0f)
 	{
 		target.fov = kDefaultCameraFov;

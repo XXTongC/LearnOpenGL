@@ -387,6 +387,7 @@
     <ClCompile Include="tools\inspector\ActorComponentPropertyProviderRegistry.cpp" />
     <ClCompile Include="tools\inspector\ActorComponentPropertyProviders.cpp" />
     <ClCompile Include="tools\inspector\AssetInspector.cpp" />
+    <ClCompile Include="tools\inspector\BatchEditInspector.cpp" />
     <ClCompile Include="tools\inspector\EngineWorldInspector.cpp" />
     <ClCompile Include="tools\inspector\MaterialInspector.cpp" />
     <ClCompile Include="tools\inspector\MaterialPropertyProviderRegistry.cpp" />
@@ -425,6 +426,7 @@
     <ClCompile Include="tools\editor\EditorPicking.cpp" />
     <ClCompile Include="tools\editor\EditorSelectionOverlay.cpp" />
     <ClCompile Include="tools\editor\EditorGizmo.cpp" />
+    <ClCompile Include="tools\editor\EditorBatchPropertyCommands.cpp" />
     <ClCompile Include="tools\editor\EditorPropertyCommands.cpp" />
     <ClCompile Include="tools\editor\EditorStructureCommands.cpp" />
     <ClCompile Include="tools\editor\EditorDocument.cpp" />
@@ -1114,6 +1116,7 @@
     <ClInclude Include="tools\editor\EditorPicking.h" />
     <ClInclude Include="tools\editor\EditorSelectionOverlay.h" />
     <ClInclude Include="tools\editor\EditorGizmo.h" />
+    <ClInclude Include="tools\editor\EditorBatchPropertyCommands.h" />
     <ClInclude Include="tools\editor\EditorPropertyCommands.h" />
     <ClInclude Include="tools\editor\EditorStructureCommands.h" />
     <ClInclude Include="tools\editor\EditorSelectionState.h" />
@@ -1140,6 +1143,7 @@
     <ClInclude Include="tools\inspector\ActorComponentPropertyProviderRegistry.h" />
     <ClInclude Include="tools\inspector\ActorComponentPropertyProviders.h" />
     <ClInclude Include="tools\inspector\AssetInspector.h" />
+    <ClInclude Include="tools\inspector\BatchEditInspector.h" />
     <ClInclude Include="tools\inspector\EngineWorldInspector.h" />
     <ClInclude Include="tools\inspector\MaterialInspector.h" />
     <ClInclude Include="tools\inspector\MaterialPropertyProviderRegistry.h" />

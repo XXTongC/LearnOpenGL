@@ -844,21 +844,32 @@ namespace GLengine
 			// The persistentId is the stable bridge back to the document id:
 			// "<kind>:preset:scene-asset:<namespace>:<id>", so callers can recover
 			// the document id (and namespace) without a second side table.
-			const auto assignPersistentId = [&local](SceneComponent* component, const char* namespaceName, int id)
+			// ISS-E41 / F6-6: an explicit row id wins over the legacy derivation;
+			// empty fields keep the historical "scene-asset" identity.
+			const auto assignPersistentId = [&local](
+				SceneComponent* component,
+				const char* namespaceName,
+				int id,
+				const std::string& actorPersistentId,
+				const std::string& rootPersistentId)
 			{
 				const std::string namespaceSegment = namespaceName;
-				component->setPersistentId(makePersistentId(
-					"component",
-					PersistentIdSource::PresetAssigned,
-					"scene-asset",
-					{ namespaceSegment, std::to_string(id) }));
-				if (Actor* owner = component->getOwner())
-				{
-					owner->setPersistentId(makePersistentId(
-						"actor",
+				component->setPersistentId(rootPersistentId.empty()
+					? makePersistentId(
+						"component",
 						PersistentIdSource::PresetAssigned,
 						"scene-asset",
-						{ namespaceSegment, std::to_string(id) }));
+						{ namespaceSegment, std::to_string(id) })
+					: rootPersistentId);
+				if (Actor* owner = component->getOwner())
+				{
+					owner->setPersistentId(actorPersistentId.empty()
+						? makePersistentId(
+							"actor",
+							PersistentIdSource::PresetAssigned,
+							"scene-asset",
+							{ namespaceSegment, std::to_string(id) })
+						: actorPersistentId);
 				}
 				local.idAssigned += 2;
 			};
@@ -909,7 +920,7 @@ namespace GLengine
 					return fail(error, "object " + std::to_string(source.id) + " has no root component");
 				}
 				component->setRelativeTransform(makeTransform(source.position, source.rotation, source.scale));
-				assignPersistentId(component, "object", source.id);
+				assignPersistentId(component, "object", source.id, source.actorPersistentId, source.rootPersistentId);
 				objectComponents[source.id] = component;
 				declaredParents[source.id] = source.parent;
 				++local.actorsCreated;
@@ -933,7 +944,7 @@ namespace GLengine
 					return fail(error, "light " + std::to_string(source.id) + " has no root component");
 				}
 				component->setRelativeTransform(makeTransform(source.position, source.rotation));
-				assignPersistentId(component, "light", source.id);
+				assignPersistentId(component, "light", source.id, source.actorPersistentId, source.rootPersistentId);
 				lightComponents[source.id] = component;
 				++local.actorsCreated;
 				++local.componentsCreated;
@@ -957,7 +968,7 @@ namespace GLengine
 					return fail(error, "camera " + std::to_string(source.id) + " has no root component");
 				}
 				component->setRelativeTransform(makeTransform(source.position));
-				assignPersistentId(component, "camera", source.id);
+				assignPersistentId(component, "camera", source.id, source.actorPersistentId, source.rootPersistentId);
 				cameraComponents[source.id] = component;
 				++local.actorsCreated;
 				++local.componentsCreated;

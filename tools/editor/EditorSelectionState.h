@@ -34,7 +34,26 @@ namespace GL_EDITOR
 	enum class EditTransactionRecordKind
 	{
 		TransformVec3,
-		Lifecycle
+		Lifecycle,
+		// F5-6: one history entry that groups the underlying writes staged while
+		// a batch was open, so a batch edit is a single undo step and a single
+		// state revision.
+		Batch
+	};
+
+	// F5-6: one underlying write staged inside a batch. It keeps the same
+	// target/field/before/after/writeback payload a standalone record has.
+	struct EditTransactionBatchEntry
+	{
+		std::string targetLabel{};
+		std::string targetType{};
+		std::uint64_t targetObjectId{ 0 };
+		std::uintptr_t targetAddress{ 0 };
+		GLengine::SceneComponent* sceneComponent{ nullptr };
+		std::string field{};
+		glm::vec3 beforeValue{};
+		glm::vec3 afterValue{};
+		std::function<void(const glm::vec3&)> writeback{};
 	};
 
 	struct EditTransactionRecord
@@ -60,6 +79,10 @@ namespace GL_EDITOR
 		// instead of only moving stacks. Empty for records that never bound a
 		// live target (probe/verification records).
 		std::function<void(const glm::vec3&)> writeback{};
+		// F5-6: only populated for kind == Batch. Undo replays the entries in
+		// reverse order with beforeValue, redo replays them forward with
+		// afterValue.
+		std::vector<EditTransactionBatchEntry> batchEntries{};
 	};
 
 	class EditTransactionLog
@@ -77,6 +100,21 @@ namespace GL_EDITOR
 			std::function<void(const glm::vec3&)> writeback = {}
 		)
 		{
+			if (mBatchDepth > 0)
+			{
+				EditTransactionBatchEntry entry{};
+				entry.targetLabel = std::move(targetLabel);
+				entry.targetType = std::move(targetType);
+				entry.targetObjectId = targetObjectId;
+				entry.targetAddress = targetAddress;
+				entry.sceneComponent = sceneComponent;
+				entry.field = std::move(field);
+				entry.beforeValue = beforeValue;
+				entry.afterValue = afterValue;
+				entry.writeback = std::move(writeback);
+				mBatchEntries.push_back(std::move(entry));
+				return;
+			}
 			EditTransactionRecord record{};
 			record.kind = EditTransactionRecordKind::TransformVec3;
 			record.sequence = mNextSequence++;
@@ -106,6 +144,17 @@ namespace GL_EDITOR
 			std::string field
 		)
 		{
+			if (mBatchDepth > 0)
+			{
+				EditTransactionBatchEntry entry{};
+				entry.targetLabel = std::move(targetLabel);
+				entry.targetType = std::move(targetType);
+				entry.targetObjectId = targetObjectId;
+				entry.targetAddress = targetAddress;
+				entry.field = std::move(field);
+				mBatchEntries.push_back(std::move(entry));
+				return;
+			}
 			EditTransactionRecord record{};
 			record.kind = EditTransactionRecordKind::Lifecycle;
 			record.sequence = mNextSequence++;
@@ -129,6 +178,20 @@ namespace GL_EDITOR
 		// record is not the same target/field, so the caller records a new one.
 		bool amendLatestVec3(std::uintptr_t targetAddress, const std::string& field, glm::vec3 afterValue)
 		{
+			if (mBatchDepth > 0)
+			{
+				if (mBatchEntries.empty())
+				{
+					return false;
+				}
+				EditTransactionBatchEntry& entry = mBatchEntries.back();
+				if (entry.targetAddress != targetAddress || entry.field != field)
+				{
+					return false;
+				}
+				entry.afterValue = afterValue;
+				return true;
+			}
 			if (mRecords.empty())
 			{
 				return false;
@@ -146,6 +209,72 @@ namespace GL_EDITOR
 			record.operationSerial = mOperationSerial++;
 			mDirty = true;
 			return true;
+		}
+
+		// F5-6 batch switch. beginBatch/endBatch are nested: only the outermost
+		// endBatch commits. While a batch is open recordVec3/recordLifecycle/
+		// amendLatestVec3 stage into mBatchEntries without touching the history,
+		// the state revision or the dirty flag; endBatch merges every staged
+		// entry into one Batch record (one history entry, one revision, one
+		// dirty transition). abortBatch drops the staged entries and restores
+		// the depth to zero, so a failed batch leaves no partial history.
+		// UI thread only; no waits or locks are taken.
+		void beginBatch()
+		{
+			if (mBatchDepth == 0)
+			{
+				mBatchEntries.clear();
+			}
+			++mBatchDepth;
+		}
+
+		bool endBatch()
+		{
+			if (mBatchDepth == 0)
+			{
+				return false;
+			}
+			--mBatchDepth;
+			if (mBatchDepth > 0)
+			{
+				return false;
+			}
+			if (mBatchEntries.empty())
+			{
+				return false;
+			}
+			EditTransactionRecord record{};
+			record.kind = EditTransactionRecordKind::Batch;
+			record.sequence = mNextSequence++;
+			record.targetLabel = "Batch (" + std::to_string(mBatchEntries.size()) + " edits)";
+			record.targetType = "Batch";
+			record.targetObjectId = mBatchEntries.front().targetObjectId;
+			record.targetAddress = mBatchEntries.front().targetAddress;
+			record.sceneComponent = mBatchEntries.front().sceneComponent;
+			record.field = mBatchEntries.front().field;
+			record.beforeValue = mBatchEntries.front().beforeValue;
+			record.afterValue = mBatchEntries.back().afterValue;
+			record.stateRevisionBefore = mStateRevision;
+			record.stateRevisionAfter = mStateRevision + 1;
+			mStateRevision = record.stateRevisionAfter;
+			record.operationSerial = mOperationSerial++;
+			record.batchEntries = std::move(mBatchEntries);
+			mBatchEntries.clear();
+			mRedoRecords.clear();
+			mRecords.push_back(std::move(record));
+			mDirty = true;
+			return true;
+		}
+
+		void abortBatch()
+		{
+			mBatchDepth = 0;
+			mBatchEntries.clear();
+		}
+
+		std::size_t getBatchDepth() const
+		{
+			return mBatchDepth;
 		}
 
 		const std::vector<EditTransactionRecord>& getRecords() const
@@ -196,7 +325,23 @@ namespace GL_EDITOR
 			// mint a new revision (that would make "undo back to the save point"
 			// dirty again).
 			mStateRevision = record.stateRevisionBefore;
-			if (record.writeback)
+			if (record.kind == EditTransactionRecordKind::Batch)
+			{
+				for (auto it = record.batchEntries.rbegin(); it != record.batchEntries.rend(); ++it)
+				{
+					if (it->writeback)
+					{
+						try
+						{
+							it->writeback(it->beforeValue);
+						}
+						catch (...)
+						{
+						}
+					}
+				}
+			}
+			else if (record.writeback)
 			{
 				try
 				{
@@ -222,7 +367,23 @@ namespace GL_EDITOR
 			mRedoRecords.pop_back();
 			mRecords.push_back(record);
 			mStateRevision = record.stateRevisionAfter;
-			if (record.writeback)
+			if (record.kind == EditTransactionRecordKind::Batch)
+			{
+				for (EditTransactionBatchEntry& entry : record.batchEntries)
+				{
+					if (entry.writeback)
+					{
+						try
+						{
+							entry.writeback(entry.afterValue);
+						}
+						catch (...)
+						{
+						}
+					}
+				}
+			}
+			else if (record.writeback)
 			{
 				try
 				{
@@ -262,6 +423,8 @@ namespace GL_EDITOR
 		{
 			mRecords.clear();
 			mRedoRecords.clear();
+			mBatchEntries.clear();
+			mBatchDepth = 0;
 			mDirty = false;
 			mStateRevision = 1;
 			mSavedStateRevision = 1;
@@ -298,6 +461,8 @@ namespace GL_EDITOR
 		std::uint64_t mSavedStateRevision{ 1 };
 		std::uint64_t mOperationSerial{ 1 };
 		bool mDirty{ false };
+		std::size_t mBatchDepth{ 0 };
+		std::vector<EditTransactionBatchEntry> mBatchEntries{};
 	};
 
 	enum class SelectionKind
@@ -499,8 +664,16 @@ namespace GL_EDITOR
 		Camera* selectedCamera{ nullptr };
 		GLengine::Actor* selectedActor{ nullptr };
 		GLengine::ActorComponent* selectedComponent{ nullptr };
+		// F5-6: multi-selection of same-type components (Ctrl+click in the
+		// Hierarchy). When non-empty it is the authority for component batch
+		// editing; selectedComponent stays the primary (last clicked) entry.
+		std::vector<GLengine::ActorComponent*> selectedComponents{};
 		std::string selectedAssetHandle{};
 		std::string label{};
+		// F5-6: bumped on every selection mutation so stale Inspector callbacks
+		// (deactivated fields, closing popups) can prove which selection they
+		// were created for and refuse to write into a newer one.
+		std::uint64_t selectionVersion{ 0 };
 		// F5-2: ordered object selection (primary = last). The legacy fields
 		// above stay for camera/actor/component/asset targets and for panels
 		// that still read selectedObject directly; object clicks are written
@@ -533,8 +706,10 @@ namespace GL_EDITOR
 		selection.selectedCamera = nullptr;
 		selection.selectedActor = nullptr;
 		selection.selectedComponent = nullptr;
+		selection.selectedComponents.clear();
 		selection.selectedAssetHandle.clear();
 		selection.label.clear();
+		selection.selectionVersion += 1;
 		selection.objectSelection.setGeneration(documentGeneration, SelectionSource::Reload);
 	}
 
@@ -633,4 +808,10 @@ namespace GL_EDITOR
 	void selectActor(SelectionContext& selection, GLengine::Actor* actor, const std::string& label);
 	void selectComponent(SelectionContext& selection, GLengine::ActorComponent* component, const std::string& label);
 	void selectAsset(SelectionContext& selection, std::string assetHandle, const std::string& label);
+	// F5-6: Ctrl+click toggles a same-type component in the component
+	// multi-selection; the last clicked component stays the primary
+	// selectedComponent so single-selection panels keep working.
+	void toggleComponentSelection(SelectionContext& selection, GLengine::ActorComponent* component, const std::string& label);
+	bool isComponentMultiSelected(const SelectionContext& selection, GLengine::ActorComponent* component);
+	std::vector<GLengine::ActorComponent*> getSelectedComponents(const SelectionContext& selection);
 }

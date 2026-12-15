@@ -108,6 +108,11 @@ namespace GL_RUNTIME
 	// read-only gate, write-failure rollback, one-way runtime camera sync) for
 	// --verify-editor-properties.
 	bool enableEditorProperties{ false };
+	// F5-6 (S14/S15): multi-selection batch property editing (one batch command
+	// + one transaction Batch record + one undo step, mixed-type field groups,
+	// read-only gate, invalid input, stale callbacks, selection gate, Esc,
+	// failure rollback, save/reopen) for --verify-editor-batch-edit.
+	bool enableEditorBatchEdit{ false };
 	// F2-7 (ADR-E020): component world matrix cache and the render mirror
 		// receiving absolute matrices (empty parent, chain, rotation, scale,
 		// shear, mirror equality) for --verify-scene-world-matrix.

@@ -86,6 +86,7 @@ bool sceneWorldMatrix{ false };
 		bool sceneIds{ false };
 		bool sceneEditorStructure{ false };
 		bool sceneEditorProperties{ false };
+		bool sceneEditorBatchEdit{ false };
 	};
 
 	constexpr unsigned int kDeferredPbrOptions =
@@ -155,6 +156,7 @@ bool sceneWorldMatrix{ false };
 		{ .argument = "--verify-scene-ids", .capturePath = "out/scene_ids_verification.ppm", .sceneIds = true },
 		{ .argument = "--verify-editor-structure", .capturePath = "out/editor_structure_verification.ppm", .sceneEditorStructure = true },
 		{ .argument = "--verify-editor-properties", .capturePath = "out/editor_properties_verification.ppm", .sceneEditorProperties = true },
+		{ .argument = "--verify-editor-batch-edit", .capturePath = "out/editor_batch_edit_verification.ppm", .sceneEditorBatchEdit = true },
 		{ .argument = "--verify-scene-reload-failure", .capturePath = "out/scene_reload_failure_verification.ppm", .sceneReloadFailure = true },
 		{ "--verify-solar-system", "out/solar_system_verification.ppm", OptionSolarSystemScene },
 		{ "--verify-solar-system-earth", "out/solar_system_earth_verification.ppm", OptionSolarSystemScene | OptionSolarSystemEarthFocus },
@@ -319,6 +321,7 @@ scene.enableSceneWorldMatrix |= mode.sceneWorldMatrix;
 		scene.enableSceneIds |= mode.sceneIds;
 		scene.enableEditorStructure |= mode.sceneEditorStructure;
 		scene.enableEditorProperties |= mode.sceneEditorProperties;
+		scene.enableEditorBatchEdit |= mode.sceneEditorBatchEdit;
 	}
 
 	bool applyRequestedRuntimeVerificationModes(

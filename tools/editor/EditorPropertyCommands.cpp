@@ -1,11 +1,14 @@
 #include "EditorPropertyCommands.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <map>
+#include <set>
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "../../engine/Actor.h"
 #include "../../engine/ActorAdapters.h"
@@ -593,8 +596,15 @@ namespace GL_EDITOR
 	{
 		WorldTransformWriteBackStats stats{};
 
-		// Ordered container: the lookup order is deterministic independent of
+		struct LiveActor
+		{
+			GLengine::Actor* actor{ nullptr };
+			const GLengine::SceneComponent* root{ nullptr };
+		};
+
+		// Ordered containers: the lookup order is deterministic independent of
 		// pointer/hash values.
+		std::vector<LiveActor> liveActors{};
 		std::map<std::string, const GLengine::SceneComponent*> componentsByPersistentId{};
 		if (GLengine::Level* level = world.getPersistentLevel())
 		{
@@ -609,51 +619,386 @@ namespace GL_EDITOR
 				{
 					continue;
 				}
+				liveActors.push_back(LiveActor{ actor.get(), root });
 				componentsByPersistentId[root->getPersistentId()] = root;
 			}
 		}
 
+		// ISS-E41 / F6-6: a persisted row is matched to its live root component by
+		// explicit persistent id first (root, then actor); only legacy rows without
+		// explicit ids fall back to the deterministic scene-asset derivation
+		// "<kind>:preset:scene-asset:<kind>:<id>". That is what keeps actors
+		// created or duplicated by the F6 structure commands attached to their
+		// rows across save/reopen, where the row id and the generated ids differ.
+		const auto findRootForRow = [&](const std::string& actorPersistentId, const std::string& rootPersistentId, const char* ownerKind, int ownerId) -> const GLengine::SceneComponent*
+		{
+			const GLengine::SceneComponent* root = nullptr;
+			if (!rootPersistentId.empty())
+			{
+				const auto found = componentsByPersistentId.find(rootPersistentId);
+				if (found != componentsByPersistentId.end())
+				{
+					root = found->second;
+				}
+			}
+			if (root == nullptr && !actorPersistentId.empty())
+			{
+				for (const LiveActor& live : liveActors)
+				{
+					if (live.actor != nullptr && live.actor->getPersistentId() == actorPersistentId)
+					{
+						root = live.root;
+						break;
+					}
+				}
+			}
+			if (root == nullptr && rootPersistentId.empty() && actorPersistentId.empty())
+			{
+				const std::string legacyId = GLengine::Serialization::defaultSceneAssetRootPersistentId(ownerKind, ownerId);
+				const auto found = componentsByPersistentId.find(legacyId);
+				if (found != componentsByPersistentId.end())
+				{
+					root = found->second;
+				}
+			}
+			if (root != nullptr && root->getOwner() != nullptr && root->getOwner()->getRootComponent() == root)
+			{
+				return root;
+			}
+			return nullptr;
+		};
+
+		std::map<const GLengine::Actor*, int> objectRowIdByActor{};
+		std::map<int, const GLengine::SceneComponent*> rootByObjectRowId{};
+		std::set<int> verbatimObjectRowIds{};
+		std::set<int> newObjectRowIds{};
+		std::set<const GLengine::Actor*> matchedActors{};
+		std::map<std::string, const GLengine::SceneComponent*> liveRootByOwner{};
+
+		const auto ownerKey = [](const char* ownerKind, int ownerId)
+		{
+			return std::string(ownerKind) + "#" + std::to_string(ownerId);
+		};
+		const auto writeExplicitActorId = [](std::string& field, const GLengine::Actor* actor, const char* ownerKind, int rowId)
+		{
+			const std::string liveId = actor != nullptr ? actor->getPersistentId() : std::string{};
+			field = (!liveId.empty() && liveId != GLengine::Serialization::defaultSceneAssetActorPersistentId(ownerKind, rowId))
+				? liveId : std::string{};
+		};
+		const auto writeExplicitRootId = [](std::string& field, const GLengine::SceneComponent* root, const char* ownerKind, int rowId)
+		{
+			const std::string liveId = root != nullptr ? root->getPersistentId() : std::string{};
+			field = (!liveId.empty() && liveId != GLengine::Serialization::defaultSceneAssetRootPersistentId(ownerKind, rowId))
+				? liveId : std::string{};
+		};
+		const auto resolveParentRowId = [&](const GLengine::SceneComponent* root, const GLengine::Actor* actor, int legacyParent) -> int
+		{
+			const GLengine::SceneComponent* parentComponent = root->getParent();
+			const GLengine::Actor* parentActor = parentComponent != nullptr ? parentComponent->getOwner() : nullptr;
+			if (parentActor != nullptr && parentActor != actor)
+			{
+				const auto found = objectRowIdByActor.find(parentActor);
+				if (found != objectRowIdByActor.end())
+				{
+					return found->second;
+				}
+			}
+			// A legacy parent that points at a row kept verbatim (a class the
+			// builder never instantiated) is left alone: the live tree says nothing
+			// about it, and F6 reparenting only targets live actors.
+			if (parentActor == nullptr && legacyParent != 0 && verbatimObjectRowIds.find(legacyParent) != verbatimObjectRowIds.end())
+			{
+				return legacyParent;
+			}
+			return 0;
+		};
+
+		// ISS-E41 / F6-6: object rows are the persistence authority for actors.
+		// Matched rows are synchronised below, supported rows whose actor is gone
+		// from the World are dropped (F6 delete), and unmatched live actors are
+		// appended with the next free id. Rows of unsupported classes stay verbatim
+		// and count as missing (the builder never instantiated them).
+		const auto isSupportedObjectClass = [](const std::string& className)
+		{
+			return className == "Object" || className == "Actor" || className == "Mesh" || className == "MeshActor";
+		};
+		std::vector<GLengine::Serialization::SceneAssetObject> keptObjects{};
+		keptObjects.reserve(asset.objects.size() + liveActors.size());
 		for (GLengine::Serialization::SceneAssetObject& object : asset.objects)
 		{
-			const std::string idSegment = std::to_string(object.id);
-			const std::string persistentId = GLengine::makePersistentId(
-				"component",
-				GLengine::PersistentIdSource::PresetAssigned,
-				"scene-asset",
-				{ "object", idSegment });
-			const auto found = componentsByPersistentId.find(persistentId);
-			if (found == componentsByPersistentId.end() || found->second == nullptr)
+			const GLengine::SceneComponent* root = findRootForRow(object.actorPersistentId, object.rootPersistentId, "object", object.id);
+			const GLengine::Actor* actor = root != nullptr ? root->getOwner() : nullptr;
+			if (root != nullptr && actor != nullptr && matchedActors.find(actor) == matchedActors.end())
 			{
+				matchedActors.insert(actor);
+				objectRowIdByActor[actor] = object.id;
+				rootByObjectRowId[object.id] = root;
+				liveRootByOwner[ownerKey("object", object.id)] = root;
+				keptObjects.push_back(object);
+				++stats.objectsSynced;
+				continue;
+			}
+			if (!isSupportedObjectClass(object.className))
+			{
+				verbatimObjectRowIds.insert(object.id);
+				keptObjects.push_back(object);
 				++stats.objectsMissing;
 				continue;
 			}
-			const GLengine::Transform& transform = found->second->getRelativeTransform();
+			// F6 deletion: the actor is gone from the World (or the row duplicates
+			// an already matched actor), so the row and its component rows go too.
+			++stats.objectsRemoved;
+		}
+
+		struct MeshRowSource
+		{
+			std::string actorName{};
+			const void* geometry{ nullptr };
+			const void* material{ nullptr };
+			int geometryId{ 0 };
+			int materialId{ 0 };
+		};
+		std::vector<MeshRowSource> meshRowSources{};
+		const auto rememberMeshRow = [&](const GLengine::Serialization::SceneAssetObject& row, const GLengine::SceneComponent* root)
+		{
+			const auto* meshComponent = dynamic_cast<const GLengine::MeshComponent*>(root);
+			if (meshComponent == nullptr)
+			{
+				return;
+			}
+			const std::shared_ptr<GLframework::Mesh>& mesh = meshComponent->getMesh();
+			if (!mesh)
+			{
+				return;
+			}
+			MeshRowSource source{};
+			source.actorName = row.name;
+			source.geometry = mesh->getGeometry().get();
+			source.material = mesh->getMaterial().get();
+			source.geometryId = row.geometry;
+			source.materialId = row.material;
+			meshRowSources.push_back(std::move(source));
+		};
+		for (const GLengine::Serialization::SceneAssetObject& object : keptObjects)
+		{
+			const auto rootFound = rootByObjectRowId.find(object.id);
+			if (rootFound != rootByObjectRowId.end())
+			{
+				rememberMeshRow(object, rootFound->second);
+			}
+		}
+
+		int maxObjectId = 0;
+		for (const GLengine::Serialization::SceneAssetObject& object : keptObjects)
+		{
+			maxObjectId = std::max(maxObjectId, object.id);
+		}
+		int nextObjectId = maxObjectId + 1;
+		if (asset.hasIds && asset.ids.nextObject > nextObjectId)
+		{
+			nextObjectId = asset.ids.nextObject;
+		}
+		for (const LiveActor& live : liveActors)
+		{
+			const GLengine::Actor* actor = live.actor;
+			const GLengine::SceneComponent* root = live.root;
+			if (actor == nullptr || root == nullptr || matchedActors.find(actor) != matchedActors.end())
+			{
+				continue;
+			}
+			// Light and Camera actors belong to [scene.light.N] / [scene.camera.N]
+			// rows, which this path does not create; an object row would rebuild
+			// them as plain actors and drop their typed component.
+			if (dynamic_cast<const GLengine::LightComponent*>(root) != nullptr
+				|| dynamic_cast<const GLengine::CameraComponent*>(root) != nullptr)
+			{
+				continue;
+			}
+			// Only actors created through the F6 structure path (or carrying an
+			// explicit editor-created id) belong to the document being saved.
+			// Other live actors are runtime / probe scaffolding the document
+			// never owned and must not be appended as new rows.
+			const auto isEditorCreatedId = [](const std::string& persistentId)
+			{
+				return persistentId.rfind("actor:editor-created:", 0) == 0
+					|| persistentId.rfind("component:editor-created:", 0) == 0;
+			};
+			if (!isEditorCreatedId(actor->getPersistentId()) && !isEditorCreatedId(root->getPersistentId()))
+			{
+				continue;
+			}
+			GLengine::Serialization::SceneAssetObject row{};
+			row.id = nextObjectId++;
+			row.name = actor->getName();
+			row.castShadow = true;
+			if (const auto* meshComponent = dynamic_cast<const GLengine::MeshComponent*>(root))
+			{
+				row.className = "Mesh";
+				const std::shared_ptr<GLframework::Mesh>& mesh = meshComponent->getMesh();
+				if (mesh)
+				{
+					row.castShadow = mesh->getCastShadow();
+					const void* geometry = mesh->getGeometry().get();
+					const void* material = mesh->getMaterial().get();
+					const MeshRowSource* best = nullptr;
+					for (const MeshRowSource& source : meshRowSources)
+					{
+						if (geometry != nullptr && source.geometry == geometry && material != nullptr && source.material == material)
+						{
+							best = &source;
+							break;
+						}
+					}
+					if (best == nullptr)
+					{
+						for (const MeshRowSource& source : meshRowSources)
+						{
+							if (geometry != nullptr && source.geometry == geometry)
+							{
+								best = &source;
+								break;
+							}
+						}
+					}
+					if (best == nullptr)
+					{
+						for (const MeshRowSource& source : meshRowSources)
+						{
+							if (material != nullptr && source.material == material)
+							{
+								best = &source;
+								break;
+							}
+						}
+					}
+					if (best == nullptr)
+					{
+						// Duplicated Mesh actors keep the source name plus " Copy";
+						// fall back to the row of the actor they were copied from.
+						std::string sourceName = actor->getName();
+						while (sourceName.size() > 5 && sourceName.compare(sourceName.size() - 5, 5, " Copy") == 0)
+						{
+							sourceName.erase(sourceName.size() - 5);
+							for (const MeshRowSource& source : meshRowSources)
+							{
+								if (source.actorName == sourceName)
+								{
+									best = &source;
+									break;
+								}
+							}
+							if (best != nullptr)
+							{
+								break;
+							}
+						}
+					}
+					if (best != nullptr)
+					{
+						row.geometry = best->geometryId;
+						row.material = best->materialId;
+					}
+				}
+			}
+			else
+			{
+				row.className = "Object";
+				if (const auto* legacyObject = dynamic_cast<const GLengine::LegacyObjectComponent*>(root))
+				{
+					if (legacyObject->getObject())
+					{
+						row.castShadow = legacyObject->getObject()->getCastShadow();
+					}
+				}
+			}
+			writeExplicitActorId(row.actorPersistentId, actor, "object", row.id);
+			writeExplicitRootId(row.rootPersistentId, root, "object", row.id);
+			const GLengine::Transform& transform = root->getRelativeTransform();
+			row.position = transform.location;
+			row.rotation = transform.rotation;
+			row.scale = transform.scale;
+			objectRowIdByActor[actor] = row.id;
+			rootByObjectRowId[row.id] = root;
+			newObjectRowIds.insert(row.id);
+			liveRootByOwner[ownerKey("object", row.id)] = root;
+			rememberMeshRow(row, root);
+			keptObjects.push_back(std::move(row));
+			++stats.objectsAdded;
+		}
+
+		// Synchronise every row that belongs to a live actor: matched legacy/F6
+		// rows and the rows appended above go through the same path.
+		for (GLengine::Serialization::SceneAssetObject& object : keptObjects)
+		{
+			const auto rootFound = rootByObjectRowId.find(object.id);
+			if (rootFound == rootByObjectRowId.end() || rootFound->second == nullptr)
+			{
+				continue;
+			}
+			const GLengine::SceneComponent* root = rootFound->second;
+			const GLengine::Actor* actor = root->getOwner();
+			if (actor == nullptr)
+			{
+				continue;
+			}
+			if (newObjectRowIds.find(object.id) == newObjectRowIds.end() && object.name != actor->getName())
+			{
+				++stats.objectsRenamed;
+			}
+			object.name = actor->getName();
+			const GLengine::Transform& transform = root->getRelativeTransform();
 			object.position = transform.location;
 			object.rotation = transform.rotation;
 			object.scale = transform.scale;
-			++stats.objectsSynced;
+			object.parent = resolveParentRowId(root, actor, object.parent);
+			if (const auto* meshComponent = dynamic_cast<const GLengine::MeshComponent*>(root))
+			{
+				if (meshComponent->getMesh())
+				{
+					object.castShadow = meshComponent->getMesh()->getCastShadow();
+				}
+			}
+			else if (const auto* legacyObject = dynamic_cast<const GLengine::LegacyObjectComponent*>(root))
+			{
+				if (legacyObject->getObject())
+				{
+					object.castShadow = legacyObject->getObject()->getCastShadow();
+				}
+			}
+			writeExplicitActorId(object.actorPersistentId, actor, "object", object.id);
+			writeExplicitRootId(object.rootPersistentId, root, "object", object.id);
 		}
+		asset.objects = std::move(keptObjects);
 
 		for (GLengine::Serialization::SceneAssetLight& light : asset.lights)
 		{
-			const std::string idSegment = std::to_string(light.id);
-			const std::string persistentId = GLengine::makePersistentId(
-				"component",
-				GLengine::PersistentIdSource::PresetAssigned,
-				"scene-asset",
-				{ "light", idSegment });
-			const auto found = componentsByPersistentId.find(persistentId);
-			if (found == componentsByPersistentId.end() || found->second == nullptr)
+			const GLengine::SceneComponent* root = findRootForRow(light.actorPersistentId, light.rootPersistentId, "light", light.id);
+			const GLengine::Actor* actor = root != nullptr ? root->getOwner() : nullptr;
+			if (root == nullptr || actor == nullptr || !matchedActors.insert(actor).second)
 			{
 				++stats.lightsMissing;
 				continue;
 			}
-			const GLengine::Transform& transform = found->second->getRelativeTransform();
+			liveRootByOwner[ownerKey("light", light.id)] = root;
+			const GLengine::Transform& transform = root->getRelativeTransform();
 			light.position = transform.location;
 			light.rotation = transform.rotation;
+			light.name = actor->getName();
+			light.parent = resolveParentRowId(root, actor, light.parent);
+			writeExplicitActorId(light.actorPersistentId, actor, "light", light.id);
+			writeExplicitRootId(light.rootPersistentId, root, "light", light.id);
 			++stats.lightsSynced;
 		}
 
+		for (GLengine::Serialization::SceneAssetCamera& camera : asset.cameras)
+		{
+			const GLengine::SceneComponent* root = findRootForRow(camera.actorPersistentId, camera.rootPersistentId, "camera", camera.id);
+			const GLengine::Actor* actor = root != nullptr ? root->getOwner() : nullptr;
+			if (root != nullptr && actor != nullptr && matchedActors.insert(actor).second)
+			{
+				liveRootByOwner[ownerKey("camera", camera.id)] = root;
+			}
+		}
 		stats.camerasSkipped = static_cast<int>(asset.cameras.size());
 
 		// ISS-E39: persist non-root plain SceneComponents of actors the document
@@ -668,9 +1013,7 @@ namespace GL_EDITOR
 			for (const GLengine::Serialization::SceneAssetComponent& existing : asset.components)
 			{
 				const char* namespaceName = existing.ownerKind == "object" ? "object" : (existing.ownerKind == "light" ? "light" : "camera");
-				const std::string persistentId = GLengine::makePersistentId(
-					"component", GLengine::PersistentIdSource::PresetAssigned, "scene-asset", { namespaceName, std::to_string(existing.ownerId) });
-				if (componentsByPersistentId.find(persistentId) == componentsByPersistentId.end())
+				if (liveRootByOwner.find(ownerKey(namespaceName, existing.ownerId)) == liveRootByOwner.end())
 				{
 					++stats.componentsMissing;
 				}
@@ -679,11 +1022,8 @@ namespace GL_EDITOR
 			std::vector<GLengine::Serialization::SceneAssetComponent> rebuiltComponents{};
 			const auto appendComponents = [&](const std::string& ownerKind, int ownerId, const char* namespaceName)
 			{
-				const std::string idSegment = std::to_string(ownerId);
-				const std::string persistentId = GLengine::makePersistentId(
-					"component", GLengine::PersistentIdSource::PresetAssigned, "scene-asset", { namespaceName, idSegment });
-				const auto found = componentsByPersistentId.find(persistentId);
-				if (found == componentsByPersistentId.end() || found->second == nullptr)
+				const auto found = liveRootByOwner.find(ownerKey(namespaceName, ownerId));
+				if (found == liveRootByOwner.end() || found->second == nullptr)
 				{
 					return;
 				}
@@ -731,6 +1071,34 @@ namespace GL_EDITOR
 			}
 			stats.componentsSynced = static_cast<int>(rebuiltComponents.size());
 			asset.components = std::move(rebuiltComponents);
+		}
+
+		// [scene.ids] high-water marks: keep a declared mark that is already ahead
+		// of every row, otherwise move it past the largest live id. Deleting the
+		// row with the largest id therefore never recycles that id.
+		{
+			int maxObjectId2 = 0;
+			for (const GLengine::Serialization::SceneAssetObject& object : asset.objects) { maxObjectId2 = std::max(maxObjectId2, object.id); }
+			int maxLightId = 0;
+			for (const GLengine::Serialization::SceneAssetLight& light : asset.lights) { maxLightId = std::max(maxLightId, light.id); }
+			int maxCameraId = 0;
+			for (const GLengine::Serialization::SceneAssetCamera& camera : asset.cameras) { maxCameraId = std::max(maxCameraId, camera.id); }
+			const int declaredObject = asset.hasIds ? asset.ids.nextObject : 0;
+			const int declaredLight = asset.hasIds ? asset.ids.nextLight : 0;
+			const int declaredCamera = asset.hasIds ? asset.ids.nextCamera : 0;
+			const auto highWater = [](int declared, int maximum)
+			{
+				const int fromLive = maximum + 1;
+				if (declared > fromLive)
+				{
+					return declared;
+				}
+				return fromLive > 0 ? fromLive : 1;
+			};
+			asset.hasIds = true;
+			asset.ids.nextObject = highWater(declaredObject, maxObjectId2);
+			asset.ids.nextLight = highWater(declaredLight, maxLightId);
+			asset.ids.nextCamera = highWater(declaredCamera, maxCameraId);
 		}
 		return stats;
 	}

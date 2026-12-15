@@ -252,6 +252,13 @@ namespace GL_EDITOR
 		// actor vanished from the world.
 		int componentsSynced{ 0 };
 		int componentsMissing{ 0 };
+		// ISS-E41 / F6-6: object rows appended for live actors that had no row,
+		// supported rows dropped because their actor (or a duplicate row for the
+		// same actor) is gone from the World, and matched rows whose persisted
+		// name was refreshed from the actor.
+		int objectsAdded{ 0 };
+		int objectsRemoved{ 0 };
+		int objectsRenamed{ 0 };
 	};
 
 	WorldTransformWriteBackStats captureWorldTransformsIntoDocument(

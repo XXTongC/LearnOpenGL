@@ -18,6 +18,7 @@
 #include "../tools/editor/EditorPanelFacades.h"
 #include "../tools/editor/EditorFileMenu.h"
 #include "../tools/editor/EditorDocument.h"
+#include "../tools/editor/EditorBatchPropertyCommands.h"
 #include "../tools/editor/EditorPropertyCommands.h"
 #include "../camera/gamecameracontrol.h"
 #include "../tools/Logger/LogManager.h"
@@ -197,6 +198,59 @@ namespace GL_RUNTIME
       return GL_EDITOR::CameraEditBridge{ &editorState.editCommands(), &pendingCameraEdit() };
     }
 
+    // F5-6: staged multi-selection batch edit. One pending field freezes the
+    // selection version, the ordered targets and every target's old value; on
+    // settle it becomes exactly one batch command (one undo step) and one
+    // transaction Batch record. The World is never written while typing.
+    GL_EDITOR::PendingBatchEdit& pendingBatchEdit()
+    {
+      static GL_EDITOR::PendingBatchEdit pending{};
+      return pending;
+    }
+
+    GL_EDITOR::BatchEditBridge batchEditBridge(RuntimeEditorLifecycleState& editorState)
+    {
+      return GL_EDITOR::BatchEditBridge{
+        &editorState.editCommands(),
+        &editorState.editTransactions(),
+        &pendingBatchEdit()
+      };
+    }
+
+    bool flushPendingBatchEdit(RuntimeEditorLifecycleState& editorState)
+    {
+      GL_EDITOR::PendingBatchEdit& pending = pendingBatchEdit();
+      if (!pending.active)
+      {
+        return true;
+      }
+      const std::size_t depthBefore = editorState.editCommands().getDepth();
+      const GL_EDITOR::BatchEditOutcome outcome = GL_EDITOR::commitPendingBatchEdit(batchEditBridge(editorState));
+      if (outcome == GL_EDITOR::BatchEditOutcome::Invalid)
+      {
+        editorState.setEditStatus("Batch edit rejected: " + pending.error);
+        return false;
+      }
+      if (outcome == GL_EDITOR::BatchEditOutcome::Failed)
+      {
+        editorState.setEditStatus("Batch edit rejected: " + pending.error);
+        LogError("Editor batch edit rejected: " + pending.error);
+        return false;
+      }
+      if (editorState.editCommands().getDepth() != depthBefore)
+      {
+        editorState.markCommandEditDirty();
+        editorState.setEditStatus(pending.lastMessage);
+        LogInfo("Editor batch command recorded: " + pending.lastMessage);
+      }
+      return true;
+    }
+
+    void discardPendingBatchEdit(RuntimeEditorLifecycleState& editorState)
+    {
+      GL_EDITOR::discardPendingBatchEdit(batchEditBridge(editorState));
+    }
+
     bool flushPendingLightEdit(RuntimeEditorLifecycleState& editorState)
     {
       GL_EDITOR::PendingLightEdit& pending = pendingLightEdit();
@@ -301,6 +355,7 @@ namespace GL_RUNTIME
       flushPendingRelativeTransformEdit(editorState);
       flushPendingLightEdit(editorState);
       flushPendingCameraEdit(editorState);
+      flushPendingBatchEdit(editorState);
     }
 
     // Drops staged Light/Camera values when the document is replaced.
@@ -707,6 +762,7 @@ namespace GL_RUNTIME
         pendingCameraGesture() = PendingCameraGesture{};
         discardPendingRelativeTransformEdit(editorState);
         discardPendingLightAndCameraEdits(editorState);
+        discardPendingBatchEdit(editorState);
         cameraCommandStack(editorState).clear();
 				editorState.setEditStatus("Document replaced: camera undo history cleared");
 				LogInfo("Editor document replaced: camera undo history cleared");
@@ -742,6 +798,7 @@ namespace GL_RUNTIME
     editorContext.pendingTransformEdit = &pendingRelativeTransformEdit();
     editorContext.pendingLightEdit = &pendingLightEdit();
     editorContext.pendingCameraEdit = &pendingCameraEdit();
+    editorContext.pendingBatchEdit = &pendingBatchEdit();
     // F6-3: structure actions report through the same status line and dirty
     // flag as the other editor commands.
     editorContext.setEditStatus = [&editorState](const std::string& status)
@@ -798,6 +855,53 @@ namespace GL_RUNTIME
       else if (!ImGui::IsAnyItemActive())
       {
         flushPendingCameraEdit(editorState);
+      }
+    }
+    // F5-6: a pending batch edit belongs to the selection it was started on.
+    // Selection changes are resolved after the panels ran: a valid changed
+    // pending edit commits its frozen targets first and the new selection
+    // stands; an unchanged one is dropped; an invalid or failed one restores
+    // the frozen selection and keeps the error so the user can correct it.
+    // Escape cancels the input without writing and keeps the frozen selection.
+    GL_EDITOR::PendingBatchEdit& pendingBatch = pendingBatchEdit();
+    if (pendingBatch.active && pendingBatch.selectionVersion != selection.selectionVersion)
+    {
+      const GL_EDITOR::BatchEditOutcome settleOutcome = GL_EDITOR::handleBatchSelectionChange(
+        batchEditBridge(editorState),
+        selection,
+        editorContext.engineWorld,
+        editorContext.engineWorldEditable
+      );
+      if (settleOutcome == GL_EDITOR::BatchEditOutcome::Committed)
+      {
+        editorState.markCommandEditDirty();
+        editorState.setEditStatus(pendingBatch.lastMessage);
+        LogInfo("Editor batch command recorded: " + pendingBatch.lastMessage);
+      }
+      else if (settleOutcome == GL_EDITOR::BatchEditOutcome::Failed || settleOutcome == GL_EDITOR::BatchEditOutcome::Invalid)
+      {
+        editorState.setEditStatus("Batch edit rejected: " + pendingBatch.error);
+        if (settleOutcome == GL_EDITOR::BatchEditOutcome::Failed)
+        {
+          LogError("Editor batch edit rejected: " + pendingBatch.error);
+        }
+      }
+    }
+    if (pendingBatch.active)
+    {
+      if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+      {
+        const GL_EDITOR::BatchFrozenSelection frozen = pendingBatch.frozenSelection;
+        if (GL_EDITOR::discardPendingBatchEdit(batchEditBridge(editorState)))
+        {
+          GL_EDITOR::restoreBatchFrozenSelection(selection, frozen);
+          editorState.setEditStatus("Batch edit discarded");
+          LogInfo("Editor batch edit discarded");
+        }
+      }
+      else if (!ImGui::IsAnyItemActive())
+      {
+        flushPendingBatchEdit(editorState);
       }
     }
   }

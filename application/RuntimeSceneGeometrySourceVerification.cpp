@@ -57,6 +57,7 @@
 #include "../tools/editor/EditorSelectionOverlay.h"
 #include "../tools/editor/EditorGizmo.h"
 #include "../tools/editor/EditorPropertyCommands.h"
+#include "../tools/editor/EditorBatchPropertyCommands.h"
 #include "../tools/editor/EditorStructureCommands.h"
 #include "../tools/Logger/LogManager.h"
 #include "../tools/sceneSetup/WorldSceneBuilder.h"
@@ -8542,13 +8543,825 @@ namespace
 			budgetUndoStillWorksOk = undoOk && redoOk && stack.trimmedCount() == trimmedBeforeBudget;
 		}
 
+		// 14) ISS-E41 / F6-6: F6 structure commands (create / duplicate / rename /
+		//     reparent / delete) survive a real text save + reopen and a full
+		//     SceneAssetWorldBuilder rebuild. F6 only touches the World, so
+		//     captureWorldTransformsIntoDocument has to write the new rows, the
+		//     explicit persistent ids and the [scene.ids] high-water marks; this
+		//     probe drives the same EditorDocument / EditCommandStack path the
+		//     editor uses and then reopens through a second EditorDocument.
+		bool createdSavedReopenedOk = false;
+		bool duplicatedSavedReopenedOk = false;
+		bool renamedSavedReopenedOk = false;
+		bool reparentSavedReopenedOk = false;
+		bool deletedStaysDeletedOk = false;
+		bool reopenIdsMonotonicOk = false;
+		bool reopenPropertyUndoOk = false;
+		bool legacyRowsStableOk = false;
+		{
+			using GLengine::Actor;
+			using GLengine::SceneComponent;
+			using GLengine::Serialization::SceneAsset;
+			using GLengine::Serialization::SceneAssetBinaryArchive;
+			using GLengine::Serialization::SceneAssetBuildStats;
+			using GLengine::Serialization::SceneAssetComponent;
+			using GLengine::Serialization::SceneAssetLight;
+			using GLengine::Serialization::SceneAssetObject;
+			using GLengine::Serialization::SceneAssetWorldBuilder;
+			using GLengine::World;
+
+			const std::string saveProbePath = "out/editor_structure_save_probe.scene";
+			const std::string growProbePath = "out/editor_structure_save_probe_grow.scene";
+
+			const std::string f66AnchorId = GLengine::makePersistentId("component", GLengine::PersistentIdSource::EditorCreatedGenerated, "editor-structure", { "probe", "legacy-anchor" });
+			const std::string f66TipId = GLengine::makePersistentId("component", GLengine::PersistentIdSource::EditorCreatedGenerated, "editor-structure", { "probe", "legacy-tip" });
+			const std::string f66DeleteAnchorId = GLengine::makePersistentId("component", GLengine::PersistentIdSource::EditorCreatedGenerated, "editor-structure", { "probe", "legacy-delete-anchor" });
+			const std::string f66CreatedAnchorId = GLengine::makePersistentId("component", GLengine::PersistentIdSource::EditorCreatedGenerated, "editor-structure", { "probe", "created-anchor" });
+
+			const auto rowById = [](const SceneAsset& asset, int id) -> const SceneAssetObject*
+			{
+				for (const SceneAssetObject& row : asset.objects)
+				{
+					if (row.id == id)
+					{
+						return &row;
+					}
+				}
+				return nullptr;
+			};
+			const auto rowByActorId = [](const SceneAsset& asset, const std::string& actorPersistentId) -> const SceneAssetObject*
+			{
+				if (actorPersistentId.empty())
+				{
+					return nullptr;
+				}
+				for (const SceneAssetObject& row : asset.objects)
+				{
+					if (row.actorPersistentId == actorPersistentId)
+					{
+						return &row;
+					}
+				}
+				return nullptr;
+			};
+			const auto componentRowById = [](const SceneAsset& asset, const std::string& persistentId) -> const SceneAssetComponent*
+			{
+				if (persistentId.empty())
+				{
+					return nullptr;
+				}
+				for (const SceneAssetComponent& row : asset.components)
+				{
+					if (row.persistentId == persistentId)
+					{
+						return &row;
+					}
+				}
+				return nullptr;
+			};
+			const auto countRowsOwnedBy = [](const SceneAsset& asset, int ownerId) -> int
+			{
+				int count = 0;
+				for (const SceneAssetComponent& row : asset.components)
+				{
+					if (row.ownerId == ownerId)
+					{
+						++count;
+					}
+				}
+				return count;
+			};
+
+			// --- Probe A: a legacy document (no explicit id fields) goes through
+			//     every F6 structure edit before being saved and reopened.
+			EditTransactionLog saveTx{};
+			EditorDocument saveDoc(&saveTx);
+			std::string saveError;
+			const bool saveDocReady = saveDoc.newDocument("Editor Structure Save Probe", &saveError);
+			SceneAsset& saveAsset = saveDoc.sceneAsset();
+			if (saveDocReady)
+			{
+				SceneAssetObject legacyRootRow{};
+				legacyRootRow.id = 1;
+				legacyRootRow.className = "Object";
+				legacyRootRow.name = "Legacy Root";
+				legacyRootRow.position = GLengine::Vector3{ 2.0f, 0.0f, -1.0f };
+				legacyRootRow.rotation = GLengine::Vector3{ 0.0f, 15.0f, 0.0f };
+				saveAsset.objects.push_back(legacyRootRow);
+
+				SceneAssetObject legacyChildRow{};
+				legacyChildRow.id = 2;
+				legacyChildRow.className = "Object";
+				legacyChildRow.name = "Legacy Child";
+				legacyChildRow.parent = 1;
+				legacyChildRow.position = GLengine::Vector3{ 0.0f, 1.0f, 0.0f };
+				saveAsset.objects.push_back(legacyChildRow);
+
+				SceneAssetObject legacyDeleteRow{};
+				legacyDeleteRow.id = 3;
+				legacyDeleteRow.className = "Object";
+				legacyDeleteRow.name = "Legacy Delete Me";
+				legacyDeleteRow.position = GLengine::Vector3{ 5.0f, 0.0f, 0.0f };
+				saveAsset.objects.push_back(legacyDeleteRow);
+
+				SceneAssetObject legacyReparentRow{};
+				legacyReparentRow.id = 4;
+				legacyReparentRow.className = "Object";
+				legacyReparentRow.name = "Legacy Reparent Me";
+				legacyReparentRow.position = GLengine::Vector3{ 0.0f, 0.0f, 3.0f };
+				saveAsset.objects.push_back(legacyReparentRow);
+
+				SceneAssetComponent legacyAnchorRow{};
+				legacyAnchorRow.index = 1;
+				legacyAnchorRow.ownerKind = "object";
+				legacyAnchorRow.ownerId = 1;
+				legacyAnchorRow.persistentId = f66AnchorId;
+				legacyAnchorRow.name = "Legacy Anchor";
+				legacyAnchorRow.position = GLengine::Vector3{ 0.5f, 0.0f, 0.0f };
+				saveAsset.components.push_back(legacyAnchorRow);
+
+				SceneAssetComponent legacyTipRow{};
+				legacyTipRow.index = 2;
+				legacyTipRow.ownerKind = "object";
+				legacyTipRow.ownerId = 1;
+				legacyTipRow.persistentId = f66TipId;
+				legacyTipRow.parentPersistentId = f66AnchorId;
+				legacyTipRow.name = "Legacy Tip";
+				legacyTipRow.position = GLengine::Vector3{ 0.0f, 0.25f, 0.0f };
+				saveAsset.components.push_back(legacyTipRow);
+
+				SceneAssetComponent legacyDeleteAnchorRow{};
+				legacyDeleteAnchorRow.index = 3;
+				legacyDeleteAnchorRow.ownerKind = "object";
+				legacyDeleteAnchorRow.ownerId = 3;
+				legacyDeleteAnchorRow.persistentId = f66DeleteAnchorId;
+				legacyDeleteAnchorRow.name = "Legacy Delete Anchor";
+				legacyDeleteAnchorRow.position = GLengine::Vector3{ 0.0f, 1.0f, 0.0f };
+				saveAsset.components.push_back(legacyDeleteAnchorRow);
+
+				saveAsset.hasIds = true;
+				saveAsset.ids.nextObject = 5;
+				saveAsset.ids.nextLight = 1;
+				saveAsset.ids.nextCamera = 1;
+			}
+
+			World saveWorld("Editor Structure Save Probe World");
+			SceneAssetBuildStats saveBuildStats{};
+			std::string saveBuildError;
+			const bool saveBuilt = saveDocReady && SceneAssetWorldBuilder::build(saveAsset, saveWorld, &saveBuildStats, &saveBuildError);
+			Actor* legacyRoot = saveBuilt ? findActorByName(saveWorld, "Legacy Root") : nullptr;
+			Actor* legacyDeleteMe = saveBuilt ? findActorByName(saveWorld, "Legacy Delete Me") : nullptr;
+			Actor* legacyReparentMe = saveBuilt ? findActorByName(saveWorld, "Legacy Reparent Me") : nullptr;
+			const std::string legacyRootActorId = legacyRoot != nullptr ? legacyRoot->getPersistentId() : std::string{};
+			const std::string legacyReparentActorId = legacyReparentMe != nullptr ? legacyReparentMe->getPersistentId() : std::string{};
+			const std::string legacyDeleteActorId = legacyDeleteMe != nullptr ? legacyDeleteMe->getPersistentId() : std::string{};
+
+			EditCommandStack saveStack{};
+			const DocumentGeneration f66Generation = sharedDocumentGeneration();
+			Actor* created = nullptr;
+			Actor* dup = nullptr;
+			Actor* persisted = nullptr;
+			std::string createdActorId{};
+			std::string createdRootId{};
+			std::string dupActorId{};
+			std::string dupRootId{};
+			std::string dupAnchorId{};
+			std::string persistedActorId{};
+			bool saveCommandsOk = false;
+			if (saveBuilt && legacyRoot != nullptr && legacyDeleteMe != nullptr && legacyReparentMe != nullptr)
+			{
+				std::string error;
+				saveCommandsOk = true;
+
+				// Create "Created Actor" with a non-root plain SceneComponent and a
+				// root transform that differs from its presets.
+				{
+					const CommandApplyResult pushed = saveStack.push(makeCreateEditorActorCommand(saveWorld, f66Generation, "Created Actor", &error));
+					saveCommandsOk = saveCommandsOk && pushed.ok;
+				}
+				created = findActorByName(saveWorld, "Created Actor");
+				if (created != nullptr && created->getRootComponent() != nullptr)
+				{
+					createdActorId = created->getPersistentId();
+					createdRootId = created->getRootComponent()->getPersistentId();
+					SceneComponent& createdAnchor = created->createComponent<SceneComponent>("Created Anchor");
+					createdAnchor.setPersistentId(f66CreatedAnchorId);
+					createdAnchor.attachTo(created->getRootComponent());
+					GLengine::Transform anchorTransform = createdAnchor.getRelativeTransform();
+					anchorTransform.location = GLengine::Vector3{ 0.0f, 0.5f, 0.0f };
+					createdAnchor.setRelativeTransform(anchorTransform);
+					GLengine::Transform createdRootTransform = created->getRootComponent()->getRelativeTransform();
+					createdRootTransform.location = GLengine::Vector3{ 1.5f, 0.25f, 2.5f };
+					createdRootTransform.rotation = GLengine::Vector3{ 0.0f, 45.0f, 0.0f };
+					createdRootTransform.scale = GLengine::Vector3{ 1.0f, 1.0f, 1.0f };
+					created->getRootComponent()->setRelativeTransform(createdRootTransform);
+				}
+
+				// Rename the freshly created actor, reparent a legacy actor under
+				// the legacy root, then duplicate the renamed actor.
+				if (created != nullptr)
+				{
+					{
+						const CommandApplyResult pushed = saveStack.push(makeRenameEditorActorCommand(saveWorld, f66Generation, *created, "Renamed Created Actor", &error));
+						saveCommandsOk = saveCommandsOk && pushed.ok;
+					}
+					if (legacyRoot->getRootComponent() != nullptr)
+					{
+						const CommandApplyResult pushed = saveStack.push(makeReparentEditorActorCommand(saveWorld, f66Generation, *legacyReparentMe, legacyRoot->getRootComponent(), scene.get(), &error));
+						saveCommandsOk = saveCommandsOk && pushed.ok;
+					}
+					{
+						const CommandApplyResult pushed = saveStack.push(makeDuplicateEditorActorCommand(saveWorld, f66Generation, *created, scene.get(), &error));
+						saveCommandsOk = saveCommandsOk && pushed.ok;
+					}
+				}
+				dup = findActorByName(saveWorld, "Renamed Created Actor Copy");
+				if (dup != nullptr && dup->getRootComponent() != nullptr)
+				{
+					dupActorId = dup->getPersistentId();
+					dupRootId = dup->getRootComponent()->getPersistentId();
+					for (const auto& component : dup->getComponents())
+					{
+						auto* sceneComponent = dynamic_cast<SceneComponent*>(component.get());
+						if (sceneComponent != nullptr && sceneComponent != dup->getRootComponent())
+						{
+							dupAnchorId = sceneComponent->getPersistentId();
+							break;
+						}
+					}
+					GLengine::Transform dupRootTransform = dup->getRootComponent()->getRelativeTransform();
+					dupRootTransform.location = GLengine::Vector3{ 1.5f, 1.25f, 2.5f };
+					dup->getRootComponent()->setRelativeTransform(dupRootTransform);
+				}
+
+				// An F6-created actor that stays persisted for the reopen, used
+				// below to prove deleting the highest persisted id never recycles it.
+				{
+					const CommandApplyResult pushed = saveStack.push(makeCreateEditorActorCommand(saveWorld, f66Generation, "Persisted To Delete", &error));
+					saveCommandsOk = saveCommandsOk && pushed.ok;
+				}
+				persisted = findActorByName(saveWorld, "Persisted To Delete");
+				if (persisted != nullptr)
+				{
+					persistedActorId = persisted->getPersistentId();
+				}
+
+				// Create + delete before capture: never written. Delete a legacy
+				// actor that is already persisted: its row and component row go.
+				{
+					const CommandApplyResult pushed = saveStack.push(makeCreateEditorActorCommand(saveWorld, f66Generation, "Deleted Created Actor", &error));
+					saveCommandsOk = saveCommandsOk && pushed.ok;
+				}
+				Actor* deletedCreated = findActorByName(saveWorld, "Deleted Created Actor");
+				if (deletedCreated != nullptr)
+				{
+					const CommandApplyResult pushed = saveStack.push(makeDeleteEditorActorCommand(saveWorld, f66Generation, *deletedCreated, scene.get(), &error));
+					saveCommandsOk = saveCommandsOk && pushed.ok;
+				}
+				{
+					const CommandApplyResult pushed = saveStack.push(makeDeleteEditorActorCommand(saveWorld, f66Generation, *legacyDeleteMe, scene.get(), &error));
+					saveCommandsOk = saveCommandsOk && pushed.ok;
+				}
+				saveCommandsOk = saveCommandsOk
+					&& findActorByName(saveWorld, "Deleted Created Actor") == nullptr
+					&& findEditorActorByPersistentId(saveWorld, legacyDeleteActorId) == nullptr;
+			}
+
+			WorldTransformWriteBackStats saveStats{};
+			bool saveCaptured = false;
+			if (saveBuilt && saveCommandsOk)
+			{
+				saveStats = captureWorldTransformsIntoDocument(saveWorld, saveAsset);
+				saveCaptured = true;
+			}
+			const std::string savedText = saveAsset.toText();
+
+			bool savedBinaryOk = false;
+			if (saveCaptured)
+			{
+				std::vector<uint8_t> bytes{};
+				std::string binaryError;
+				SceneAsset binaryAsset{};
+				savedBinaryOk = SceneAssetBinaryArchive::toBytes(saveAsset, bytes, &binaryError)
+					&& SceneAssetBinaryArchive::fromBytes(bytes, binaryAsset, &binaryError)
+					&& binaryAsset == saveAsset;
+			}
+
+			saveDoc.markDirty();
+			const bool saved = saveCaptured && saveDoc.save(saveProbePath, &saveError);
+
+			EditTransactionLog reopenTx{};
+			EditorDocument reopenDoc(&reopenTx);
+			std::string reopenError;
+			const bool reopened = saved && reopenDoc.open(saveProbePath, &reopenError);
+			const SceneAsset& loadedAsset = reopenDoc.sceneAsset();
+			const bool loadedEquals = reopened && loadedAsset == saveAsset;
+			World reopenWorld("Editor Structure Save Probe Reopened");
+			SceneAssetBuildStats reopenStats{};
+			std::string reopenBuildError;
+			const bool reopenedBuilt = loadedEquals && SceneAssetWorldBuilder::build(loadedAsset, reopenWorld, &reopenStats, &reopenBuildError);
+
+			const SceneAssetObject* row1 = rowById(saveAsset, 1);
+			const SceneAssetObject* row2 = rowById(saveAsset, 2);
+			const SceneAssetObject* row3 = rowById(saveAsset, 3);
+			const SceneAssetObject* row4 = rowById(saveAsset, 4);
+			const SceneAssetObject* row5 = rowById(saveAsset, 5);
+			const SceneAssetObject* row6 = rowById(saveAsset, 6);
+			const SceneAssetObject* row7 = rowById(saveAsset, 7);
+			const SceneAssetComponent* anchorRow = componentRowById(saveAsset, f66AnchorId);
+			const SceneAssetComponent* tipRow = componentRowById(saveAsset, f66TipId);
+			const SceneAssetComponent* createdAnchorRow = componentRowById(saveAsset, f66CreatedAnchorId);
+			const SceneAssetComponent* dupAnchorRow = componentRowById(saveAsset, dupAnchorId);
+
+			const bool saveRowsOk = saveCaptured
+				&& saveAsset.objects.size() == 6u
+				&& row1 != nullptr && row1->id == 1 && row1->name == "Legacy Root" && row1->parent == 0
+				&& row1->actorPersistentId.empty() && row1->rootPersistentId.empty()
+				&& row2 != nullptr && row2->id == 2 && row2->name == "Legacy Child" && row2->parent == 1
+				&& row2->actorPersistentId.empty() && row2->rootPersistentId.empty()
+				&& row3 == nullptr
+				&& row4 != nullptr && row4->id == 4 && row4->name == "Legacy Reparent Me" && row4->parent == 1
+				&& row4->actorPersistentId.empty() && row4->rootPersistentId.empty()
+				&& saveAsset.hasIds && saveAsset.ids.nextObject == 8
+				&& saveAsset.ids.nextLight == 1 && saveAsset.ids.nextCamera == 1
+				&& saveStats.objectsSynced == 3 && saveStats.objectsRemoved == 1 && saveStats.objectsAdded == 3
+				&& saveStats.componentsSynced == 4 && saveStats.componentsMissing == 1
+				&& saveStats.lightsSynced == 0 && saveStats.lightsMissing == 0 && saveStats.camerasSkipped == 0
+				&& saveAsset.components.size() == 4u
+				&& countRowsOwnedBy(saveAsset, 1) == 2 && countRowsOwnedBy(saveAsset, 3) == 0
+				&& countRowsOwnedBy(saveAsset, 5) == 1 && countRowsOwnedBy(saveAsset, 6) == 1
+				&& anchorRow != nullptr && anchorRow->index == 1 && anchorRow->ownerKind == "object" && anchorRow->ownerId == 1
+				&& anchorRow->parentPersistentId.empty() && anchorRow->name == "Legacy Anchor"
+				&& tipRow != nullptr && tipRow->index == 2 && tipRow->ownerKind == "object" && tipRow->ownerId == 1
+				&& tipRow->parentPersistentId == f66AnchorId && tipRow->name == "Legacy Tip"
+				&& componentRowById(saveAsset, f66DeleteAnchorId) == nullptr
+				&& createdAnchorRow != nullptr && createdAnchorRow->ownerKind == "object" && createdAnchorRow->ownerId == 5
+				&& createdAnchorRow->parentPersistentId.empty() && createdAnchorRow->name == "Created Anchor"
+				&& vecNear(createdAnchorRow->position, 0.0f, 0.5f, 0.0f)
+				&& dupAnchorRow != nullptr && dupAnchorRow->ownerKind == "object" && dupAnchorRow->ownerId == 6
+				&& dupAnchorRow->parentPersistentId.empty() && dupAnchorRow->name == "Created Anchor"
+				&& vecNear(dupAnchorRow->position, 0.0f, 0.5f, 0.0f);
+
+			const bool createdRowOk = row5 != nullptr && row5->id == 5 && row5->className == "Object"
+				&& row5->name == "Renamed Created Actor" && row5->parent == 0
+				&& vecNear(row5->position, 1.5f, 0.25f, 2.5f)
+				&& vecNear(row5->rotation, 0.0f, 45.0f, 0.0f)
+				&& !createdActorId.empty() && row5->actorPersistentId == createdActorId
+				&& !createdRootId.empty() && row5->rootPersistentId == createdRootId;
+			const bool dupRowOk = row6 != nullptr && row6->id == 6 && row6->className == "Object"
+				&& row6->name == "Renamed Created Actor Copy" && row6->parent == 0
+				&& vecNear(row6->position, 1.5f, 1.25f, 2.5f)
+				&& !dupActorId.empty() && row6->actorPersistentId == dupActorId
+				&& !dupRootId.empty() && row6->rootPersistentId == dupRootId
+				&& dupActorId != createdActorId && dupRootId != createdRootId
+				&& !dupAnchorId.empty() && dupAnchorId != f66CreatedAnchorId;
+			const bool persistedRowOk = row7 != nullptr && row7->id == 7 && row7->name == "Persisted To Delete"
+				&& row7->parent == 0 && !persistedActorId.empty() && row7->actorPersistentId == persistedActorId;
+			const bool savedTextOk = savedText.find(std::string("actorPersistentId=") + createdActorId) != std::string::npos
+				&& savedText.find(std::string("rootPersistentId=") + createdRootId) != std::string::npos
+				&& savedText.find(std::string("actorPersistentId=") + dupActorId) != std::string::npos
+				&& savedText.find("[scene.ids]") != std::string::npos
+				&& savedText.find("next.object=8") != std::string::npos
+				&& savedText.find("Legacy Delete Me") == std::string::npos
+				&& savedText.find("Legacy Delete Anchor") == std::string::npos
+				&& savedText.find("Deleted Created Actor") == std::string::npos;
+			const bool savedOk = saveBuilt && saveCommandsOk && saveRowsOk && createdRowOk && dupRowOk && persistedRowOk
+				&& savedTextOk && savedBinaryOk && saved && loadedEquals && reopenedBuilt
+				&& reopenStats.idsNextAvailable == "object=8,light=1,camera=1";
+
+			// Reopen: every actor, component, transform, parent link and explicit
+			// persistent id has to be rebuilt from the text document.
+			Actor* reopenedCreated = reopenedBuilt && !createdActorId.empty() ? findEditorActorByPersistentId(reopenWorld, createdActorId) : nullptr;
+			SceneComponent* reopenedCreatedRoot = reopenedCreated != nullptr ? reopenedCreated->getRootComponent() : nullptr;
+			SceneComponent* reopenedCreatedAnchor = reopenedBuilt ? findComponentByPersistentId(reopenWorld, f66CreatedAnchorId) : nullptr;
+			Actor* reopenedDup = reopenedBuilt && !dupActorId.empty() ? findEditorActorByPersistentId(reopenWorld, dupActorId) : nullptr;
+			SceneComponent* reopenedDupRoot = reopenedDup != nullptr ? reopenedDup->getRootComponent() : nullptr;
+			SceneComponent* reopenedDupAnchor = reopenedBuilt && !dupAnchorId.empty() ? findComponentByPersistentId(reopenWorld, dupAnchorId) : nullptr;
+			Actor* reopenedReparent = reopenedBuilt && !legacyReparentActorId.empty() ? findEditorActorByPersistentId(reopenWorld, legacyReparentActorId) : nullptr;
+			Actor* reopenedLegacyRoot = reopenedBuilt && !legacyRootActorId.empty() ? findEditorActorByPersistentId(reopenWorld, legacyRootActorId) : nullptr;
+
+			createdSavedReopenedOk = savedOk
+				&& reopenedCreated != nullptr && reopenedCreatedRoot != nullptr
+				&& reopenedCreated->getName() == "Renamed Created Actor"
+				&& reopenedCreatedRoot->getPersistentId() == createdRootId
+				&& reopenedCreatedRoot->getParent() == nullptr
+				&& vecNear(reopenedCreatedRoot->getRelativeTransform().location, 1.5f, 0.25f, 2.5f)
+				&& vecNear(reopenedCreatedRoot->getRelativeTransform().rotation, 0.0f, 45.0f, 0.0f)
+				&& vecNear(reopenedCreatedRoot->getRelativeTransform().scale, 1.0f, 1.0f, 1.0f)
+				&& reopenedCreatedAnchor != nullptr
+				&& reopenedCreatedAnchor->getOwner() == reopenedCreated
+				&& reopenedCreatedAnchor->getParent() == reopenedCreatedRoot
+				&& reopenedCreatedAnchor->getName() == "Created Anchor"
+				&& vecNear(reopenedCreatedAnchor->getRelativeTransform().location, 0.0f, 0.5f, 0.0f);
+
+			renamedSavedReopenedOk = savedOk
+				&& reopenedCreated != nullptr && reopenedCreated->getName() == "Renamed Created Actor"
+				&& row5 != nullptr && row5->name == "Renamed Created Actor"
+				&& reopenedCreated->getPersistentId() == createdActorId;
+
+			reparentSavedReopenedOk = savedOk
+				&& row4 != nullptr && row4->parent == 1
+				&& reopenedReparent != nullptr && reopenedLegacyRoot != nullptr
+				&& reopenedReparent->getRootComponent() != nullptr
+				&& reopenedLegacyRoot->getRootComponent() != nullptr
+				&& reopenedReparent->getRootComponent()->getParent() == reopenedLegacyRoot->getRootComponent()
+				&& vecNear(reopenedReparent->getRootComponent()->getRelativeTransform().location, 0.0f, 0.0f, 3.0f)
+				&& vecNear(reopenedLegacyRoot->getRootComponent()->getRelativeTransform().location, 2.0f, 0.0f, -1.0f);
+
+			deletedStaysDeletedOk = savedOk
+				&& row3 == nullptr
+				&& rowByActorId(saveAsset, legacyDeleteActorId) == nullptr
+				&& componentRowById(saveAsset, f66DeleteAnchorId) == nullptr
+				&& saveStats.objectsRemoved == 1
+				&& reopened
+				&& findEditorActorByPersistentId(reopenWorld, legacyDeleteActorId) == nullptr
+				&& findActorByName(reopenWorld, "Legacy Delete Me") == nullptr
+				&& findComponentByPersistentId(reopenWorld, f66DeleteAnchorId) == nullptr
+				&& findActorByName(reopenWorld, "Deleted Created Actor") == nullptr
+				&& savedText.find("Legacy Delete Me") == std::string::npos;
+
+			// Duplicate reopen: actor, root, cloned non-root component, source link.
+			duplicatedSavedReopenedOk = savedOk
+				&& reopenedDup != nullptr && reopenedDupRoot != nullptr
+				&& reopenedDup->getName() == "Renamed Created Actor Copy"
+				&& reopenedDupRoot->getPersistentId() == dupRootId
+				&& reopenedDupRoot->getParent() == nullptr
+				&& vecNear(reopenedDupRoot->getRelativeTransform().location, 1.5f, 1.25f, 2.5f)
+				&& vecNear(reopenedDupRoot->getRelativeTransform().rotation, 0.0f, 45.0f, 0.0f)
+				&& reopenedDupAnchor != nullptr
+				&& reopenedDupAnchor->getOwner() == reopenedDup
+				&& reopenedDupAnchor->getParent() == reopenedDupRoot
+				&& reopenedDupAnchor->getName() == "Created Anchor"
+				&& vecNear(reopenedDupAnchor->getRelativeTransform().location, 0.0f, 0.5f, 0.0f)
+				&& allPersistentIdsUnique(reopenWorld);
+
+			// Reopen property commands: SetRelativeTransform resolves the rebuilt
+			// created and duplicated roots by persistentId and undo/redo through
+			// an empty stack.
+			{
+				bool propertyUndoOk = false;
+				if (reopenedBuilt && reopenedCreatedRoot != nullptr && reopenedDupRoot != nullptr)
+				{
+					EditCommandStack propStack{};
+					const DocumentGeneration propGeneration = sharedDocumentGeneration();
+					bool ok = true;
+					{
+						const GLengine::Transform beforeTransform = reopenedCreatedRoot->getRelativeTransform();
+						GLengine::Transform afterTransform = beforeTransform;
+						afterTransform.location = GLengine::Vector3{ 2.0f, 0.75f, 3.5f };
+						const CommandApplyResult pushed = propStack.push(makeSetRelativeTransformCommand(
+							*reopenedCreatedRoot, propGeneration, RelativeTransformField::Location, beforeTransform, afterTransform));
+						ok = ok && pushed.ok && propStack.getDepth() == 1u && propStack.isDirty()
+							&& vecNear(reopenedCreatedRoot->getRelativeTransform().location, 2.0f, 0.75f, 3.5f);
+						ok = ok && propStack.undo() && propStack.getDepth() == 0u && !propStack.isDirty()
+							&& vecNear(reopenedCreatedRoot->getRelativeTransform().location, 1.5f, 0.25f, 2.5f);
+						ok = ok && propStack.redo() && propStack.getDepth() == 1u
+							&& vecNear(reopenedCreatedRoot->getRelativeTransform().location, 2.0f, 0.75f, 3.5f);
+					}
+					{
+						const GLengine::Transform beforeTransform = reopenedDupRoot->getRelativeTransform();
+						GLengine::Transform afterTransform = beforeTransform;
+						afterTransform.location = GLengine::Vector3{ 2.0f, 1.25f, 3.5f };
+						const CommandApplyResult pushed = propStack.push(makeSetRelativeTransformCommand(
+							*reopenedDupRoot, propGeneration, RelativeTransformField::Location, beforeTransform, afterTransform));
+						ok = ok && pushed.ok && propStack.getDepth() == 2u && propStack.isDirty()
+							&& vecNear(reopenedDupRoot->getRelativeTransform().location, 2.0f, 1.25f, 3.5f);
+						ok = ok && propStack.undo() && propStack.getDepth() == 1u && propStack.isDirty()
+							&& vecNear(reopenedDupRoot->getRelativeTransform().location, 1.5f, 1.25f, 2.5f);
+						ok = ok && propStack.redo() && propStack.getDepth() == 2u
+							&& vecNear(reopenedDupRoot->getRelativeTransform().location, 2.0f, 1.25f, 3.5f);
+					}
+					propertyUndoOk = ok;
+				}
+				reopenPropertyUndoOk = propertyUndoOk;
+			}
+
+			// Reopen ids stay monotonic: a new actor gets the loaded [scene.ids]
+			// high-water mark, a duplicate the next one, and deleting the highest
+			// persisted id does not recycle it into a later capture.
+			{
+				bool monotonicOk = false;
+				if (reopenedBuilt && loadedEquals)
+				{
+					EditCommandStack growStack{};
+					std::string growError;
+					bool growOk = loadedAsset.hasIds && loadedAsset.ids.nextObject == 8;
+					{
+						const CommandApplyResult pushed = growStack.push(makeCreateEditorActorCommand(reopenWorld, f66Generation, "Reopen Created Actor", &growError));
+						growOk = growOk && pushed.ok;
+					}
+					Actor* growActor = findActorByName(reopenWorld, "Reopen Created Actor");
+					growOk = growOk && growActor != nullptr && growActor->getRootComponent() != nullptr;
+					const std::string growActorId = growActor != nullptr ? growActor->getPersistentId() : std::string{};
+					const std::string growRootId = growActor != nullptr && growActor->getRootComponent() != nullptr ? growActor->getRootComponent()->getPersistentId() : std::string{};
+					growOk = growOk
+						&& growActorId.find("actor:editor-created:editor-structure:actor-") == 0
+						&& growRootId.find("component:editor-created:editor-structure:actor-") == 0
+						&& growRootId.find(":root") != std::string::npos;
+					if (growActor != nullptr)
+					{
+						const CommandApplyResult pushed = growStack.push(makeDuplicateEditorActorCommand(reopenWorld, f66Generation, *growActor, scene.get(), &growError));
+						growOk = growOk && pushed.ok;
+					}
+					Actor* growDup = findActorByName(reopenWorld, "Reopen Created Actor Copy");
+					growOk = growOk && growDup != nullptr && growDup->getRootComponent() != nullptr;
+					const std::string growDupActorId = growDup != nullptr ? growDup->getPersistentId() : std::string{};
+					const std::string growDupRootId = growDup != nullptr && growDup->getRootComponent() != nullptr ? growDup->getRootComponent()->getPersistentId() : std::string{};
+
+					SceneAsset growAsset = loadedAsset;
+					WorldTransformWriteBackStats growStats{};
+					if (growOk)
+					{
+						growStats = captureWorldTransformsIntoDocument(reopenWorld, growAsset);
+					}
+					const SceneAssetObject* growRow = rowByActorId(growAsset, growActorId);
+					const SceneAssetObject* growDupRow = rowByActorId(growAsset, growDupActorId);
+					std::unordered_set<int> growIds{};
+					for (const SceneAssetObject& row : growAsset.objects)
+					{
+						growIds.insert(row.id);
+					}
+					growOk = growOk
+						&& growStats.objectsAdded == 2
+						&& growRow != nullptr && growRow->id == 8 && growRow->name == "Reopen Created Actor"
+						&& growRow->actorPersistentId == growActorId && growRow->rootPersistentId == growRootId
+						&& growDupRow != nullptr && growDupRow->id == 9 && growDupRow->name == "Reopen Created Actor Copy"
+						&& growDupRow->actorPersistentId == growDupActorId && growDupRow->rootPersistentId == growDupRootId
+						&& growAsset.hasIds && growAsset.ids.nextObject == 10
+						&& growIds.size() == growAsset.objects.size();
+
+					World growWorld("Editor Structure Save Probe Grow World");
+					SceneAssetBuildStats growBuildStats{};
+					std::string growBuildError;
+					const bool growBuilt = growOk && SceneAssetWorldBuilder::build(growAsset, growWorld, &growBuildStats, &growBuildError);
+					growOk = growOk && growBuilt && growBuildStats.idsNextAvailable.find("object=10,") == 0;
+
+					// Delete the highest persisted row (id 9, the duplicate) and
+					// capture again: next.object stays 10, so id 9 is not recycled.
+					if (growOk && growDup != nullptr)
+					{
+						std::string deleteError;
+						const CommandApplyResult pushed = growStack.push(makeDeleteEditorActorCommand(reopenWorld, f66Generation, *growDup, scene.get(), &deleteError));
+						growOk = growOk && pushed.ok && findActorByName(reopenWorld, "Reopen Created Actor Copy") == nullptr;
+					}
+					WorldTransformWriteBackStats shrinkStats{};
+					if (growOk)
+					{
+						shrinkStats = captureWorldTransformsIntoDocument(reopenWorld, growAsset);
+					}
+					growOk = growOk
+						&& shrinkStats.objectsRemoved == 1
+						&& rowByActorId(growAsset, growDupActorId) == nullptr
+						&& rowByActorId(growAsset, growActorId) != nullptr
+						&& growAsset.ids.nextObject == 10;
+
+					// Write the second document to disk, read it back and build it.
+					bool growWritten = false;
+					{
+						std::ofstream growOut(growProbePath, std::ios::binary | std::ios::trunc);
+						growOut << growAsset.toText();
+						growOut.close();
+						growWritten = !growOut.fail();
+					}
+					SceneAsset growLoaded{};
+					std::string growReadError;
+					const bool growRead = growWritten && SceneAsset::read(growProbePath, growLoaded, &growReadError);
+					growOk = growOk && growRead && growLoaded == growAsset
+						&& growLoaded.hasIds && growLoaded.ids.nextObject == 10;
+					World growLoadedWorld("Editor Structure Save Probe Grow Loaded World");
+					SceneAssetBuildStats growLoadedBuildStats{};
+					std::string growLoadedBuildError;
+					const bool growLoadedBuilt = growOk && SceneAssetWorldBuilder::build(growLoaded, growLoadedWorld, &growLoadedBuildStats, &growLoadedBuildError);
+					growOk = growOk && growLoadedBuilt;
+
+					// After reopen the next created actor takes the persisted
+					// high-water mark (10), never the deleted id 9.
+					Actor* afterActor = nullptr;
+					if (growOk)
+					{
+						EditCommandStack afterStack{};
+						std::string afterError;
+						const CommandApplyResult pushed = afterStack.push(makeCreateEditorActorCommand(growLoadedWorld, f66Generation, "After Delete Actor", &afterError));
+						growOk = growOk && pushed.ok;
+						afterActor = findActorByName(growLoadedWorld, "After Delete Actor");
+					}
+					growOk = growOk && afterActor != nullptr;
+					const std::string afterActorId = afterActor != nullptr ? afterActor->getPersistentId() : std::string{};
+					SceneAsset afterAsset = growLoaded;
+					if (growOk)
+					{
+						captureWorldTransformsIntoDocument(growLoadedWorld, afterAsset);
+					}
+					const SceneAssetObject* afterRow = rowByActorId(afterAsset, afterActorId);
+					growOk = growOk
+						&& afterRow != nullptr && afterRow->id == 10 && afterRow->name == "After Delete Actor"
+						&& afterRow->actorPersistentId == afterActorId
+						&& afterAsset.hasIds && afterAsset.ids.nextObject == 11;
+					World afterWorld("Editor Structure Save Probe After Delete World");
+					SceneAssetBuildStats afterBuildStats{};
+					std::string afterBuildError;
+					growOk = growOk && SceneAssetWorldBuilder::build(afterAsset, afterWorld, &afterBuildStats, &afterBuildError);
+
+					monotonicOk = growOk;
+				}
+				reopenIdsMonotonicOk = monotonicOk;
+			}
+
+			// --- Probe C: duplicated Mesh actors keep referencing the source row's
+			//     geometry/material ids and the explicit ids survive a rebuild.
+			bool meshProbeOk = false;
+			{
+				EditTransactionLog meshTx{};
+				EditorDocument meshDoc(&meshTx);
+				std::string meshError;
+				const bool meshDocReady = meshDoc.newDocument("Editor Structure Mesh Save Probe", &meshError);
+				SceneAsset& meshAsset = meshDoc.sceneAsset();
+				if (meshDocReady)
+				{
+					SceneAssetObject meshSourceRow{};
+					meshSourceRow.id = 1;
+					meshSourceRow.className = "Mesh";
+					meshSourceRow.name = "Mesh Source";
+					meshSourceRow.geometry = 7;
+					meshSourceRow.material = 9;
+					meshSourceRow.castShadow = true;
+					meshAsset.objects.push_back(meshSourceRow);
+				}
+				World meshWorld("Editor Structure Mesh Save Probe World");
+				GLengine::Level* meshLevel = meshWorld.getPersistentLevel();
+				if (meshLevel == nullptr)
+				{
+					meshLevel = &meshWorld.createPersistentLevel();
+				}
+				const std::shared_ptr<GLframework::Material> sharedMaterial = std::make_shared<GLframework::Material>();
+				const std::shared_ptr<GLframework::Mesh> sourceMesh = std::make_shared<GLframework::Mesh>(nullptr, sharedMaterial);
+				sourceMesh->setName("Mesh Source Mirror");
+				const std::shared_ptr<GLframework::Mesh> copyMesh = std::make_shared<GLframework::Mesh>(nullptr, sharedMaterial);
+				copyMesh->setName("Mesh Source Copy Mirror");
+				const std::string meshDupActorId = GLengine::makePersistentId("actor", GLengine::PersistentIdSource::EditorCreatedGenerated, "editor-structure", { "probe", "mesh-copy" });
+				const std::string meshDupRootId = GLengine::makePersistentId("component", GLengine::PersistentIdSource::EditorCreatedGenerated, "editor-structure", { "probe", "mesh-copy", "root" });
+				const std::string meshSourceActorId = GLengine::Serialization::defaultSceneAssetActorPersistentId("object", 1);
+				const std::string meshSourceRootId = GLengine::Serialization::defaultSceneAssetRootPersistentId("object", 1);
+				bool meshSpawned = false;
+				if (meshDocReady && meshLevel != nullptr)
+				{
+					Actor& meshSource = meshLevel->spawnActor<Actor>("Mesh Source");
+					meshSource.setPersistentId(meshSourceActorId);
+					GLengine::MeshComponent& meshSourceRoot = meshSource.createComponent<GLengine::MeshComponent>(sourceMesh, "Mesh Source Root");
+					meshSourceRoot.setPersistentId(meshSourceRootId);
+					meshSource.setRootComponent(&meshSourceRoot);
+
+					Actor& meshDup = meshLevel->spawnActor<Actor>("Mesh Source Copy");
+					meshDup.setPersistentId(meshDupActorId);
+					GLengine::MeshComponent& meshDupRoot = meshDup.createComponent<GLengine::MeshComponent>(copyMesh, "Mesh Source Copy Root");
+					meshDupRoot.setPersistentId(meshDupRootId);
+					meshDup.setRootComponent(&meshDupRoot);
+					meshDupRoot.attachTo(&meshSourceRoot);
+					meshSpawned = true;
+				}
+				WorldTransformWriteBackStats meshStats{};
+				if (meshSpawned)
+				{
+					meshStats = captureWorldTransformsIntoDocument(meshWorld, meshAsset);
+				}
+				const std::string meshText = meshAsset.toText();
+				SceneAsset meshParsed{};
+				std::string meshParseError;
+				const bool meshTextOk = meshSpawned && SceneAsset::fromText(meshText, meshParsed, &meshParseError) && meshParsed == meshAsset;
+				bool meshBinaryOk = false;
+				{
+					std::vector<uint8_t> bytes{};
+					std::string binaryError;
+					SceneAsset roundtrip{};
+					meshBinaryOk = meshTextOk && SceneAssetBinaryArchive::toBytes(meshAsset, bytes, &binaryError)
+						&& SceneAssetBinaryArchive::fromBytes(bytes, roundtrip, &binaryError)
+						&& roundtrip == meshAsset;
+				}
+				World meshReopenedWorld("Editor Structure Mesh Save Probe World Reopened");
+				SceneAssetBuildStats meshBuildStats{};
+				std::string meshBuildError;
+				const bool meshBuilt = meshTextOk && SceneAssetWorldBuilder::build(meshParsed, meshReopenedWorld, &meshBuildStats, &meshBuildError);
+				Actor* reopenedMeshDup = meshBuilt ? findEditorActorByPersistentId(meshReopenedWorld, meshDupActorId) : nullptr;
+				Actor* reopenedMeshSource = meshBuilt ? findEditorActorByPersistentId(meshReopenedWorld, meshSourceActorId) : nullptr;
+				const SceneAssetObject* meshRowSource = rowById(meshAsset, 1);
+				const SceneAssetObject* meshRowDup = rowById(meshAsset, 2);
+				meshProbeOk = meshSpawned && meshBuilt
+					&& meshStats.objectsSynced == 1 && meshStats.objectsAdded == 1 && meshStats.objectsRemoved == 0
+					&& meshRowSource != nullptr && meshRowSource->name == "Mesh Source"
+					&& meshRowSource->actorPersistentId.empty() && meshRowSource->rootPersistentId.empty()
+					&& meshRowSource->geometry == 7 && meshRowSource->material == 9
+					&& meshRowDup != nullptr && meshRowDup->id == 2 && meshRowDup->className == "Mesh"
+					&& meshRowDup->name == "Mesh Source Copy" && meshRowDup->parent == 1
+					&& meshRowDup->actorPersistentId == meshDupActorId && meshRowDup->rootPersistentId == meshDupRootId
+					&& meshRowDup->geometry == 7 && meshRowDup->material == 9
+					&& meshAsset.hasIds && meshAsset.ids.nextObject == 3
+					&& meshTextOk && meshBinaryOk && meshBuildStats.skippedMeshes == 2
+					&& reopenedMeshDup != nullptr && reopenedMeshSource != nullptr
+					&& reopenedMeshDup->getRootComponent() != nullptr && reopenedMeshSource->getRootComponent() != nullptr
+					&& reopenedMeshDup->getName() == "Mesh Source Copy"
+					&& reopenedMeshDup->getRootComponent()->getPersistentId() == meshDupRootId
+					&& reopenedMeshDup->getRootComponent()->getParent() == reopenedMeshSource->getRootComponent();
+			}
+			duplicatedSavedReopenedOk = duplicatedSavedReopenedOk && meshProbeOk;
+
+			// --- Probe B: a document without any explicit id field must keep its
+			//     exact text and binary bytes through capture when its [scene.ids]
+			//     high-water marks already cover the live rows.
+			bool legacyStableLocal = false;
+			{
+				EditTransactionLog stableTx{};
+				EditorDocument stableDoc(&stableTx);
+				std::string stableError;
+				const bool stableDocReady = stableDoc.newDocument("Editor Structure Legacy Stable Probe", &stableError);
+				SceneAsset& stableAsset = stableDoc.sceneAsset();
+				if (stableDocReady)
+				{
+					SceneAssetObject stableRootRow{};
+					stableRootRow.id = 1;
+					stableRootRow.className = "Object";
+					stableRootRow.name = "Legacy Stable Root";
+					stableRootRow.position = GLengine::Vector3{ 3.0f, 0.0f, 1.0f };
+					stableAsset.objects.push_back(stableRootRow);
+
+					SceneAssetObject stableChildRow{};
+					stableChildRow.id = 2;
+					stableChildRow.className = "Object";
+					stableChildRow.name = "Legacy Stable Child";
+					stableChildRow.parent = 1;
+					stableChildRow.position = GLengine::Vector3{ 0.0f, 2.0f, 0.0f };
+					stableAsset.objects.push_back(stableChildRow);
+
+					SceneAssetLight stableLight{};
+					stableLight.id = 1;
+					stableLight.className = "PointLight";
+					stableLight.name = "Legacy Stable Light";
+					stableLight.position = GLengine::Vector3{ 1.0f, 1.0f, 1.0f };
+					stableAsset.lights.push_back(stableLight);
+
+					SceneAssetComponent stableCompRow{};
+					stableCompRow.index = 1;
+					stableCompRow.ownerKind = "object";
+					stableCompRow.ownerId = 1;
+					stableCompRow.persistentId = f66AnchorId;
+					stableCompRow.name = "Legacy Stable Child Component";
+					stableCompRow.position = GLengine::Vector3{ 0.0f, 0.5f, 0.0f };
+					stableAsset.components.push_back(stableCompRow);
+
+					stableAsset.hasIds = true;
+					stableAsset.ids.nextObject = 3;
+					stableAsset.ids.nextLight = 2;
+					stableAsset.ids.nextCamera = 1;
+				}
+				const std::string stableBefore = stableAsset.toText();
+				World stableWorld("Editor Structure Legacy Stable Probe World");
+				SceneAssetBuildStats stableBuildStats{};
+				std::string stableBuildError;
+				const bool stableBuilt = stableDocReady && SceneAssetWorldBuilder::build(stableAsset, stableWorld, &stableBuildStats, &stableBuildError);
+				WorldTransformWriteBackStats stableStats{};
+				bool stableCaptured = false;
+				if (stableBuilt)
+				{
+					stableStats = captureWorldTransformsIntoDocument(stableWorld, stableAsset);
+					stableCaptured = true;
+				}
+				const std::string stableAfter = stableAsset.toText();
+				const bool stableTextSame = stableBefore == stableAfter;
+				bool stableBinaryOk = false;
+				{
+					std::vector<uint8_t> bytes{};
+					std::string binaryError;
+					SceneAsset roundtrip{};
+					stableBinaryOk = stableCaptured
+						&& SceneAssetBinaryArchive::toBytes(stableAsset, bytes, &binaryError)
+						&& SceneAssetBinaryArchive::fromBytes(bytes, roundtrip, &binaryError)
+						&& roundtrip == stableAsset;
+				}
+				SceneAsset stableParsed{};
+				std::string stableParseError;
+				const bool stableParsedOk = stableCaptured
+					&& SceneAsset::fromText(stableBefore, stableParsed, &stableParseError)
+					&& stableParsed == stableAsset;
+				const bool stableNoIdentity = stableAfter.find("actorPersistentId") == std::string::npos
+					&& stableAfter.find("rootPersistentId") == std::string::npos;
+				legacyStableLocal = stableCaptured && stableTextSame && stableBinaryOk && stableParsedOk && stableNoIdentity
+					&& stableStats.objectsSynced == 2 && stableStats.lightsSynced == 1
+					&& stableStats.objectsAdded == 0 && stableStats.objectsRemoved == 0
+					&& stableStats.componentsSynced == 1 && stableStats.componentsMissing == 0
+					&& stableStats.lightsMissing == 0;
+			}
+			legacyRowsStableOk = legacyStableLocal;
+		}
+
 		const bool passed = createOk && renameOk && duplicateOk && deleteRestoreOk && reparentOk
 			&& undoAfterDeleteOk && selectionPrunedOk && mirrorClonedOk
 			&& cycleRejectedOk && missingParentRejectedOk && invalidNameRejectedOk
 			&& noSelectionRejectedOk && readOnlyRejectedOk && duplicateIdRejectedOk
 			&& staleGenerationRejectedOk && failedKeepsStackOk && emptyWorldCreateOk
 			&& budgetCountedOk && budgetRejectedOk && budgetNoStateChangeOk
-			&& budgetCommandLimitOk && budgetUndoStillWorksOk;
+			&& budgetCommandLimitOk && budgetUndoStillWorksOk
+			&& createdSavedReopenedOk && duplicatedSavedReopenedOk && renamedSavedReopenedOk
+			&& reparentSavedReopenedOk && deletedStaysDeletedOk && reopenIdsMonotonicOk
+			&& reopenPropertyUndoOk && legacyRowsStableOk;
 		reportLine(std::string("Editor structure stats: create=") + yesNo(createOk)
 			+ ", rename=" + yesNo(renameOk)
 			+ ", duplicate=" + yesNo(duplicateOk)
@@ -8571,6 +9384,14 @@ namespace
 			+ ", budgetNoStateChange=" + yesNo(budgetNoStateChangeOk)
 			+ ", budgetCommandLimit=" + yesNo(budgetCommandLimitOk)
 			+ ", budgetUndoStillWorks=" + yesNo(budgetUndoStillWorksOk)
+			+ ", createdSavedReopened=" + yesNo(createdSavedReopenedOk)
+			+ ", duplicatedSavedReopened=" + yesNo(duplicatedSavedReopenedOk)
+			+ ", renamedSavedReopened=" + yesNo(renamedSavedReopenedOk)
+			+ ", reparentSavedReopened=" + yesNo(reparentSavedReopenedOk)
+			+ ", deletedStaysDeleted=" + yesNo(deletedStaysDeletedOk)
+			+ ", reopenIdsMonotonic=" + yesNo(reopenIdsMonotonicOk)
+			+ ", reopenPropertyUndo=" + yesNo(reopenPropertyUndoOk)
+			+ ", legacyRowsStable=" + yesNo(legacyRowsStableOk)
 			+ ", passed=" + yesNo(passed));
 		if (!passed)
 		{
@@ -9550,6 +10371,1108 @@ namespace
   }
 }
 
+namespace
+{
+	// F5-6 (S14 / S15): multi-selection batch property editing. Headless: one
+	// batch command = one undo step + one state revision; one transaction Batch
+	// record; per-type field groups; read-only gate; invalid input keeps the
+	// frozen selection; stale callbacks are rejected; a failing target rolls the
+	// already written targets back; Escape discards without history; save/reopen
+	// persists the batch edits through the document projection.
+	void reportEditorBatchEdit(GLframework::AppRuntimeContext& context)
+	{
+		using GLengine::Actor;
+		using GLengine::ActorComponent;
+		using GLengine::CameraComponent;
+		using GLengine::LightComponent;
+		using GLengine::MeshComponent;
+		using GLengine::SceneComponent;
+		using GLengine::Transform;
+		using GLengine::Vector3;
+		using GLframework::Material;
+		using GLframework::Mesh;
+		using GLframework::Object;
+		using GLframework::PointLight;
+		using GLengine::Serialization::SceneAsset;
+		using GLengine::Serialization::SceneAssetBuildContext;
+		using GLengine::Serialization::SceneAssetBuildStats;
+		using GLengine::Serialization::SceneAssetCamera;
+		using GLengine::Serialization::SceneAssetGeometry;
+		using GLengine::Serialization::SceneAssetLight;
+		using GLengine::Serialization::SceneAssetMaterial;
+		using GLengine::Serialization::SceneAssetObject;
+		using GLengine::Serialization::SceneAssetWorldBuilder;
+
+		const float eps = 1.0e-4f;
+		const auto near = [eps](float lhs, float rhs) { return std::fabs(lhs - rhs) <= eps; };
+		const auto vecNear = [eps](const glm::vec3& lhs, const glm::vec3& rhs)
+		{
+			return std::fabs(lhs.x - rhs.x) <= eps && std::fabs(lhs.y - rhs.y) <= eps && std::fabs(lhs.z - rhs.z) <= eps;
+		};
+		const auto engineVecNear = [&vecNear](const Vector3& lhs, const glm::vec3& rhs)
+		{
+			return vecNear(glm::vec3(lhs.x, lhs.y, lhs.z), rhs);
+		};
+		const auto matricesNear = [eps](const glm::mat4& lhs, const glm::mat4& rhs)
+		{
+			for (int column = 0; column < 4; ++column)
+			{
+				for (int row = 0; row < 4; ++row)
+				{
+					if (std::fabs(lhs[column][row] - rhs[column][row]) > 1.0e-3f)
+					{
+						return false;
+					}
+				}
+			}
+			return true;
+		};
+		const auto mirrorMatches = [&matricesNear](const std::shared_ptr<Object>& mirror, const SceneComponent& component)
+		{
+			return mirror != nullptr && matricesNear(mirror->getModelMatrix(), component.getWorldMatrix());
+		};
+		const auto findFieldView = [](const std::vector<GL_EDITOR::BatchFieldView>& fields, GL_EDITOR::BatchEditField field) -> const GL_EDITOR::BatchFieldView*
+		{
+			for (const GL_EDITOR::BatchFieldView& view : fields)
+			{
+				if (view.field == field)
+				{
+					return &view;
+				}
+			}
+			return nullptr;
+		};
+
+		bool batchTargetsOk = false;
+		std::size_t batchTargetCount = 0;
+		bool batchTransformAppliedOk = false;
+		bool batchUndoRedoOk = false;
+		bool singleUndoStepOk = false;
+		bool batchDirtyClearedByUndoOk = false;
+		bool syncFinalizeMatchesLegacyOk = false;
+		bool transactionBatchOk = false;
+		bool batchLightAppliedOk = false;
+		bool batchCameraAppliedOk = false;
+		bool mixedTypeGroupsOk = false;
+		bool readonlyBatchDisabledOk = false;
+		bool invalidKeepsValueOk = false;
+		bool staleCallbackRejectedOk = false;
+		bool failureRollbackOk = false;
+		bool batchEscapeRollbackOk = false;
+		bool historyCleanAfterEscapeOk = false;
+		bool unchangedNoCommandOk = false;
+		bool batchPersistReopenOk = false;
+		std::string persistDebug;
+		double perfBatchMs = 0.0;
+
+		// ---- probe world: 2 meshes, 2 point lights, 2 perspective cameras, a
+		// plain SceneComponent (no mirror) and an unmapped legacy object ----
+		GLengine::World world("Editor Batch Edit Probe World");
+		GLengine::Level* level = world.getPersistentLevel();
+		if (level == nullptr)
+		{
+			level = &world.createPersistentLevel();
+		}
+		const GL_EDITOR::DocumentGeneration generation = GL_EDITOR::sharedDocumentGeneration();
+
+		std::shared_ptr<Mesh> meshMirrorA = std::make_shared<Mesh>(nullptr, std::make_shared<Material>());
+		meshMirrorA->setName("Mesh Mirror A");
+		std::shared_ptr<Mesh> meshMirrorB = std::make_shared<Mesh>(nullptr, std::make_shared<Material>());
+		meshMirrorB->setName("Mesh Mirror B");
+		std::shared_ptr<PointLight> lightMirrorA = std::make_shared<PointLight>();
+		lightMirrorA->setName("Light Mirror A");
+		lightMirrorA->setColor(glm::vec3(1.0f, 0.8f, 0.6f));
+		lightMirrorA->setIntensity(2.0f);
+		lightMirrorA->setSpecularIntensity(0.5f);
+		lightMirrorA->setK(1.0f, 0.0f, 0.0f);
+		lightMirrorA->setCastShadow(true);
+		std::shared_ptr<PointLight> lightMirrorB = std::make_shared<PointLight>();
+		lightMirrorB->setName("Light Mirror B");
+		lightMirrorB->setColor(glm::vec3(0.6f, 0.8f, 1.0f));
+		lightMirrorB->setIntensity(3.0f);
+		lightMirrorB->setSpecularIntensity(0.75f);
+		lightMirrorB->setK(1.5f, 0.25f, 0.5f);
+		lightMirrorB->setCastShadow(false);
+		std::shared_ptr<PerspectiveCamera> cameraMirrorA = std::make_shared<PerspectiveCamera>(
+			glm::vec3(0.0f, 1.0f, 8.0f), glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(1.0f, 0.0f, 0.0f),
+			45.0f, 1.5f, 0.1f, 100.0f);
+		std::shared_ptr<PerspectiveCamera> cameraMirrorB = std::make_shared<PerspectiveCamera>(
+			glm::vec3(2.0f, 1.0f, 9.0f), glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(1.0f, 0.0f, 0.0f),
+			60.0f, 1.5f, 0.1f, 200.0f);
+		std::shared_ptr<Object> unmappedObject = std::make_shared<Object>();
+		unmappedObject->setName("Unmapped Object");
+
+		MeshComponent* meshCompA = nullptr;
+		MeshComponent* meshCompB = nullptr;
+		LightComponent* lightCompA = nullptr;
+		LightComponent* lightCompB = nullptr;
+		CameraComponent* cameraCompA = nullptr;
+		CameraComponent* cameraCompB = nullptr;
+		SceneComponent* plainComp = nullptr;
+
+		if (level != nullptr)
+		{
+			{
+				Actor& actor = level->spawnActor<Actor>("Mesh A");
+				actor.setPersistentId("batch:actor:mesh:a");
+				MeshComponent& component = actor.createComponent<MeshComponent>(meshMirrorA, "Mesh A");
+				component.setPersistentId("batch:mesh:a");
+				actor.setRootComponent(&component);
+				Transform transform = component.getRelativeTransform();
+				transform.location = Vector3{ 0.0f, 0.0f, 0.0f };
+				transform.scale = Vector3{ 1.0f, 1.0f, 1.0f };
+				component.setRelativeTransform(transform);
+				meshCompA = &component;
+			}
+			{
+				Actor& actor = level->spawnActor<Actor>("Mesh B");
+				actor.setPersistentId("batch:actor:mesh:b");
+				MeshComponent& component = actor.createComponent<MeshComponent>(meshMirrorB, "Mesh B");
+				component.setPersistentId("batch:mesh:b");
+				actor.setRootComponent(&component);
+				Transform transform = component.getRelativeTransform();
+				transform.location = Vector3{ 5.0f, 0.0f, 0.0f };
+				transform.scale = Vector3{ 1.0f, 1.0f, 1.0f };
+				component.setRelativeTransform(transform);
+				meshCompB = &component;
+			}
+			{
+				Actor& actor = level->spawnActor<Actor>("Light A");
+				actor.setPersistentId("batch:actor:light:a");
+				LightComponent& component = actor.createComponent<LightComponent>(lightMirrorA, "Light A");
+				component.setPersistentId("batch:light:a");
+				actor.setRootComponent(&component);
+				Transform transform = component.getRelativeTransform();
+				transform.location = Vector3{ 0.0f, 1.0f, 0.0f };
+				component.setRelativeTransform(transform);
+				lightCompA = &component;
+			}
+			{
+				Actor& actor = level->spawnActor<Actor>("Light B");
+				actor.setPersistentId("batch:actor:light:b");
+				LightComponent& component = actor.createComponent<LightComponent>(lightMirrorB, "Light B");
+				component.setPersistentId("batch:light:b");
+				actor.setRootComponent(&component);
+				Transform transform = component.getRelativeTransform();
+				transform.location = Vector3{ 2.0f, 1.0f, 0.0f };
+				component.setRelativeTransform(transform);
+				lightCompB = &component;
+			}
+			{
+				Actor& actor = level->spawnActor<Actor>("Camera A");
+				actor.setPersistentId("batch:actor:camera:a");
+				CameraComponent& component = actor.createComponent<CameraComponent>(cameraMirrorA.get(), "Camera A");
+				component.setPersistentId("batch:camera:a");
+				actor.setRootComponent(&component);
+				cameraCompA = &component;
+			}
+			{
+				Actor& actor = level->spawnActor<Actor>("Camera B");
+				actor.setPersistentId("batch:actor:camera:b");
+				CameraComponent& component = actor.createComponent<CameraComponent>(cameraMirrorB.get(), "Camera B");
+				component.setPersistentId("batch:camera:b");
+				actor.setRootComponent(&component);
+				cameraCompB = &component;
+			}
+			{
+				Actor& actor = level->spawnActor<Actor>("Plain Actor");
+				actor.setPersistentId("batch:actor:plain");
+				SceneComponent& component = actor.createComponent<SceneComponent>("Plain Node");
+				component.setPersistentId("batch:plain");
+				actor.setRootComponent(&component);
+				plainComp = &component;
+			}
+			if (meshCompA != nullptr) meshMirrorA->setWorldMatrix(meshCompA->getWorldMatrix());
+			if (meshCompB != nullptr) meshMirrorB->setWorldMatrix(meshCompB->getWorldMatrix());
+			if (lightCompA != nullptr) lightMirrorA->setWorldMatrix(lightCompA->getWorldMatrix());
+			if (lightCompB != nullptr) lightMirrorB->setWorldMatrix(lightCompB->getWorldMatrix());
+		}
+
+		if (level == nullptr || meshCompA == nullptr || meshCompB == nullptr || lightCompA == nullptr ||
+			lightCompB == nullptr || cameraCompA == nullptr || cameraCompB == nullptr || plainComp == nullptr)
+		{
+			reportLine(std::string("Editor batch edit stats: probeWorld=no, passed=no"));
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+			return;
+		}
+
+		GL_EDITOR::EditCommandStack stack{};
+		GL_EDITOR::EditTransactionLog transactions{};
+		GL_EDITOR::PendingBatchEdit pending{};
+		GL_EDITOR::BatchEditBridge bridge{ &stack, &transactions, &pending };
+
+		const auto resetSession = [&]()
+		{
+			stack.clear();
+			transactions.clear();
+			pending = GL_EDITOR::PendingBatchEdit{};
+		};
+		const auto collectFor = [&](const GL_EDITOR::SelectionContext& selection)
+		{
+			return GL_EDITOR::collectBatchEditTargets(selection, &world, &stack, true, generation);
+		};
+		const auto stageFor = [&](GL_EDITOR::SelectionContext& selection, GL_EDITOR::BatchEditField field, const glm::vec3& value)
+		{
+			return GL_EDITOR::stagePendingBatchField(bridge, selection, &world, true, field, value);
+		};
+		const auto setComponentSelection = [&](GL_EDITOR::SelectionContext& selection, std::initializer_list<ActorComponent*> components)
+		{
+			selection.kind = GL_EDITOR::SelectionKind::Component;
+			selection.selectedComponents.assign(components.begin(), components.end());
+			selection.selectedComponent = selection.selectedComponents.empty() ? nullptr : selection.selectedComponents.back();
+			selection.label = selection.selectedComponent != nullptr ? selection.selectedComponent->getName() : std::string{};
+			selection.documentGeneration = generation;
+			selection.selectionVersion += 1u;
+		};
+
+		// ---- 1. object multi-selection: Location batch = one command / one undo step ----
+		resetSession();
+		{
+			GL_EDITOR::SelectionContext selection{};
+			selection.documentGeneration = generation;
+			GL_EDITOR::selectObject(selection, meshMirrorA);
+			GL_EDITOR::toggleObjectSelection(selection, meshMirrorB);
+			const GL_EDITOR::BatchEditTargetSet targets = collectFor(selection);
+			batchTargetCount = targets.targets.size();
+			batchTargetsOk = targets.targets.size() == 2u && !targets.hasReadOnly
+				&& targets.transformScope == 2u && targets.lightScope == 0u && targets.cameraScope == 0u;
+			const std::vector<GL_EDITOR::BatchFieldView> fields = GL_EDITOR::buildBatchEditFields(targets);
+			const GL_EDITOR::BatchFieldView* locationView = findFieldView(fields, GL_EDITOR::BatchEditField::Location);
+			const bool mixedLocationOk = locationView != nullptr && locationView->available && locationView->mixed
+				&& locationView->applicableCount == 2u && vecNear(locationView->value, glm::vec3(0.0f, 0.0f, 0.0f));
+
+			const Transform meshABefore = meshCompA->getRelativeTransform();
+			const Transform meshBBefore = meshCompB->getRelativeTransform();
+			const std::size_t depthBefore = stack.getDepth();
+			const std::uint64_t revisionBefore = stack.getStateRevision();
+			const std::uint64_t serialBefore = stack.getOperationSerial();
+			const std::size_t txBefore = transactions.getDepth();
+
+			const GL_EDITOR::BatchEditOutcome staged = stageFor(selection, GL_EDITOR::BatchEditField::Location, glm::vec3(1.0f, 2.0f, 3.0f));
+			const bool stagedOk = staged == GL_EDITOR::BatchEditOutcome::Staged && pending.active && pending.valid && pending.changed
+				&& pending.targets.size() == 2u && pending.selectionVersion == selection.selectionVersion;
+			const bool notWrittenWhilePending =
+				GL_EDITOR::relativeTransformsEqual(meshCompA->getRelativeTransform(), meshABefore, eps)
+				&& GL_EDITOR::relativeTransformsEqual(meshCompB->getRelativeTransform(), meshBBefore, eps)
+				&& stack.getDepth() == depthBefore && transactions.getDepth() == txBefore;
+
+			const std::uint64_t commitEpoch = pending.fieldEpoch;
+			const GL_EDITOR::BatchEditOutcome committed = GL_EDITOR::finishPendingBatchField(bridge, commitEpoch);
+			const bool applied = committed == GL_EDITOR::BatchEditOutcome::Committed && !pending.active
+				&& pending.committedCount == 1 && pending.lastOutcome == GL_EDITOR::BatchEditOutcome::Committed
+				&& engineVecNear(meshCompA->getRelativeTransform().location, glm::vec3(1.0f, 2.0f, 3.0f))
+				&& engineVecNear(meshCompB->getRelativeTransform().location, glm::vec3(1.0f, 2.0f, 3.0f))
+				&& mirrorMatches(meshMirrorA, *meshCompA) && mirrorMatches(meshMirrorB, *meshCompB);
+			syncFinalizeMatchesLegacyOk = mirrorMatches(meshMirrorA, *meshCompA) && mirrorMatches(meshMirrorB, *meshCompB);
+			batchTransformAppliedOk = mixedLocationOk && stagedOk && notWrittenWhilePending && applied;
+			singleUndoStepOk = stack.getDepth() == depthBefore + 1u && stack.getRedoDepth() == 0u;
+
+			const GL_EDITOR::EditTransactionRecord* latest = transactions.getLatestRecord();
+			const bool closedLoopOk = latest != nullptr && latest->kind == GL_EDITOR::EditTransactionRecordKind::Batch
+				&& latest->batchEntries.size() == 2u && latest->targetLabel == "Batch (2 edits)"
+				&& latest->batchEntries[0].field == "Transform.Location"
+				&& latest->batchEntries[1].field == "Transform.Location"
+				&& near(latest->batchEntries[0].beforeValue.x, 0.0f)
+				&& near(latest->batchEntries[1].beforeValue.x, 5.0f)
+				&& near(latest->batchEntries[0].afterValue.x, 1.0f)
+				&& near(latest->batchEntries[1].afterValue.x, 1.0f)
+				&& transactions.getDepth() == txBefore + 1u
+				&& transactions.getStateRevision() == revisionBefore + 1u
+				&& stack.getStateRevision() == revisionBefore + 1u
+				&& stack.getOperationSerial() == serialBefore + 1u && stack.isDirty();
+
+			// Transaction log writebacks replay all targets of the Batch record.
+			const bool txUndoOk = transactions.undoLatest().kind == GL_EDITOR::EditTransactionRecordKind::Batch
+				&& GL_EDITOR::relativeTransformsEqual(meshCompA->getRelativeTransform(), meshABefore, eps)
+				&& GL_EDITOR::relativeTransformsEqual(meshCompB->getRelativeTransform(), meshBBefore, eps)
+				&& mirrorMatches(meshMirrorA, *meshCompA) && mirrorMatches(meshMirrorB, *meshCompB);
+			const bool txRedoOk = transactions.redoLatest().kind == GL_EDITOR::EditTransactionRecordKind::Batch
+				&& engineVecNear(meshCompA->getRelativeTransform().location, glm::vec3(1.0f, 2.0f, 3.0f))
+				&& engineVecNear(meshCompB->getRelativeTransform().location, glm::vec3(1.0f, 2.0f, 3.0f))
+				&& mirrorMatches(meshMirrorA, *meshCompA) && mirrorMatches(meshMirrorB, *meshCompB);
+			transactionBatchOk = closedLoopOk && txUndoOk && txRedoOk;
+
+			// One stack undo restores every target, the mirror and the clean revision.
+			const bool undone = stack.undo();
+			const bool undoOk = undone && stack.getDepth() == depthBefore && stack.getStateRevision() == revisionBefore
+				&& !stack.isDirty() && stack.getSavedStateRevision() == revisionBefore
+				&& GL_EDITOR::relativeTransformsEqual(meshCompA->getRelativeTransform(), meshABefore, eps)
+				&& GL_EDITOR::relativeTransformsEqual(meshCompB->getRelativeTransform(), meshBBefore, eps)
+				&& mirrorMatches(meshMirrorA, *meshCompA) && mirrorMatches(meshMirrorB, *meshCompB);
+			const bool dirtyClearedByUndoOk = undoOk && !stack.isDirty();
+			const bool redone = stack.redo();
+			const bool redoOk = redone && stack.getDepth() == depthBefore + 1u && stack.getStateRevision() == revisionBefore + 1u
+				&& stack.isDirty()
+				&& engineVecNear(meshCompA->getRelativeTransform().location, glm::vec3(1.0f, 2.0f, 3.0f))
+				&& engineVecNear(meshCompB->getRelativeTransform().location, glm::vec3(1.0f, 2.0f, 3.0f))
+				&& mirrorMatches(meshMirrorA, *meshCompA) && mirrorMatches(meshMirrorB, *meshCompB);
+			batchUndoRedoOk = undoOk && redoOk;
+			batchDirtyClearedByUndoOk = dirtyClearedByUndoOk;
+			syncFinalizeMatchesLegacyOk = syncFinalizeMatchesLegacyOk && redoOk;
+
+			// Back to the baseline: the transaction log and the stack each undo once.
+			(void)transactions.undoLatest();
+			(void)stack.undo();
+		}
+
+		// ---- 2. light multi-selection: Light.Intensity batch ----
+		resetSession();
+		{
+			GL_EDITOR::SelectionContext selection{};
+			setComponentSelection(selection, { lightCompA, lightCompB });
+			const GL_EDITOR::BatchEditTargetSet targets = collectFor(selection);
+			const std::vector<GL_EDITOR::BatchFieldView> fields = GL_EDITOR::buildBatchEditFields(targets);
+			const GL_EDITOR::BatchFieldView* intensityView = findFieldView(fields, GL_EDITOR::BatchEditField::LightIntensity);
+			const GL_EDITOR::BatchFieldView* locationView = findFieldView(fields, GL_EDITOR::BatchEditField::Location);
+			const bool fieldsOk = targets.targets.size() == 2u && targets.lightScope == 2u && targets.transformScope == 2u
+				&& targets.allLightAttenuated && !targets.hasReadOnly
+				&& intensityView != nullptr && intensityView->available && intensityView->mixed
+				&& locationView != nullptr && locationView->available;
+			const std::size_t depthBefore = stack.getDepth();
+			const std::uint64_t revisionBefore = stack.getStateRevision();
+			const GL_EDITOR::BatchEditOutcome staged = stageFor(selection, GL_EDITOR::BatchEditField::LightIntensity, glm::vec3(7.5f, 0.0f, 0.0f));
+			const bool stagedOk = staged == GL_EDITOR::BatchEditOutcome::Staged && pending.active && pending.targets.size() == 2u
+				&& pending.selectedCount == 2u;
+			const bool notWritten = near(lightMirrorA->getIntensity(), 2.0f) && near(lightMirrorB->getIntensity(), 3.0f);
+			const GL_EDITOR::BatchEditOutcome committed = GL_EDITOR::finishPendingBatchField(bridge, pending.fieldEpoch);
+			const GL_EDITOR::EditTransactionRecord* latest = transactions.getLatestRecord();
+			const bool lightFieldsWritten = near(lightMirrorA->getIntensity(), 7.5f) && near(lightMirrorB->getIntensity(), 7.5f)
+				&& near(GL_EDITOR::readLightFieldSnapshot(*lightCompA).intensity, 7.5f)
+				&& near(GL_EDITOR::readLightFieldSnapshot(*lightCompB).intensity, 7.5f)
+				&& near(lightMirrorA->getSpecularIntensity(), 0.5f) && near(lightMirrorB->getSpecularIntensity(), 0.75f)
+				&& lightMirrorA->getCastShadow() == true && lightMirrorB->getCastShadow() == false;
+			const bool batchRecordOk = latest != nullptr && latest->kind == GL_EDITOR::EditTransactionRecordKind::Batch
+				&& latest->batchEntries.size() == 2u && latest->batchEntries[0].field == "Light.Intensity"
+				&& near(latest->batchEntries[0].beforeValue.x, 2.0f) && near(latest->batchEntries[1].beforeValue.x, 3.0f)
+				&& near(latest->batchEntries[0].afterValue.x, 7.5f) && near(latest->batchEntries[1].afterValue.x, 7.5f);
+			const bool stackOk = committed == GL_EDITOR::BatchEditOutcome::Committed && stack.getDepth() == depthBefore + 1u
+				&& stack.getStateRevision() == revisionBefore + 1u && stack.isDirty();
+			const bool undoOk = stack.undo()
+				&& near(lightMirrorA->getIntensity(), 2.0f) && near(lightMirrorB->getIntensity(), 3.0f)
+				&& near(GL_EDITOR::readLightFieldSnapshot(*lightCompA).intensity, 2.0f)
+				&& near(GL_EDITOR::readLightFieldSnapshot(*lightCompB).intensity, 3.0f)
+				&& stack.getStateRevision() == revisionBefore && !stack.isDirty();
+			const bool redoOk = stack.redo()
+				&& near(lightMirrorA->getIntensity(), 7.5f) && near(lightMirrorB->getIntensity(), 7.5f)
+				&& stack.getDepth() == depthBefore + 1u;
+			(void)stack.undo();
+			batchLightAppliedOk = fieldsOk && stagedOk && notWritten && lightFieldsWritten && batchRecordOk && stackOk && undoOk && redoOk;
+		}
+
+		// ---- 3. camera multi-selection: Camera.Fov batch ----
+		resetSession();
+		{
+			GL_EDITOR::SelectionContext selection{};
+			setComponentSelection(selection, { cameraCompA, cameraCompB });
+			const GL_EDITOR::BatchEditTargetSet targets = collectFor(selection);
+			const std::vector<GL_EDITOR::BatchFieldView> fields = GL_EDITOR::buildBatchEditFields(targets);
+			const GL_EDITOR::BatchFieldView* fovView = findFieldView(fields, GL_EDITOR::BatchEditField::CameraFov);
+			const GL_EDITOR::BatchFieldView* locationView = findFieldView(fields, GL_EDITOR::BatchEditField::Location);
+			const bool fieldsOk = targets.targets.size() == 2u && !targets.hasReadOnly && targets.cameraScope == 2u
+				&& targets.transformScope == 0u && targets.allCamerasPerspective
+				&& fovView != nullptr && fovView->available && fovView->mixed
+				&& locationView != nullptr && !locationView->available;
+			const std::size_t depthBefore = stack.getDepth();
+			const std::uint64_t revisionBefore = stack.getStateRevision();
+			const GL_EDITOR::BatchEditOutcome staged = stageFor(selection, GL_EDITOR::BatchEditField::CameraFov, glm::vec3(72.0f, 0.0f, 0.0f));
+			const bool stagedOk = staged == GL_EDITOR::BatchEditOutcome::Staged && pending.targets.size() == 2u;
+			const bool notWritten = near(cameraMirrorA->getFovy(), 45.0f) && near(cameraMirrorB->getFovy(), 60.0f);
+			const GL_EDITOR::BatchEditOutcome committed = GL_EDITOR::finishPendingBatchField(bridge, pending.fieldEpoch);
+			const GL_EDITOR::EditTransactionRecord* latest = transactions.getLatestRecord();
+			const bool cameraFieldsWritten = near(cameraMirrorA->getFovy(), 72.0f) && near(cameraMirrorB->getFovy(), 72.0f)
+				&& near(cameraMirrorA->getAspect(), 1.5f) && near(cameraMirrorB->getAspect(), 1.5f)
+				&& near(cameraMirrorA->mNear, 0.1f) && near(cameraMirrorB->mNear, 0.1f)
+				&& near(cameraMirrorA->mFar, 100.0f) && near(cameraMirrorB->mFar, 200.0f)
+				&& near(GL_EDITOR::readCameraFieldSnapshot(*cameraCompA).fov, 72.0f)
+				&& near(GL_EDITOR::readCameraFieldSnapshot(*cameraCompB).fov, 72.0f);
+			const bool batchRecordOk = latest != nullptr && latest->kind == GL_EDITOR::EditTransactionRecordKind::Batch
+				&& latest->batchEntries.size() == 2u && latest->batchEntries[0].field == "Camera.Fov"
+				&& near(latest->batchEntries[0].beforeValue.x, 45.0f) && near(latest->batchEntries[1].beforeValue.x, 60.0f)
+				&& near(latest->batchEntries[0].afterValue.x, 72.0f) && near(latest->batchEntries[1].afterValue.x, 72.0f);
+			const bool stackOk = committed == GL_EDITOR::BatchEditOutcome::Committed && stack.getDepth() == depthBefore + 1u
+				&& stack.getStateRevision() == revisionBefore + 1u && stack.isDirty();
+			const bool undoOk = stack.undo()
+				&& near(cameraMirrorA->getFovy(), 45.0f) && near(cameraMirrorB->getFovy(), 60.0f)
+				&& near(GL_EDITOR::readCameraFieldSnapshot(*cameraCompA).fov, 45.0f)
+				&& near(GL_EDITOR::readCameraFieldSnapshot(*cameraCompB).fov, 60.0f)
+				&& stack.getStateRevision() == revisionBefore && !stack.isDirty();
+			const bool redoOk = stack.redo()
+				&& near(cameraMirrorA->getFovy(), 72.0f) && near(cameraMirrorB->getFovy(), 72.0f)
+				&& stack.getDepth() == depthBefore + 1u;
+			(void)stack.undo();
+			batchCameraAppliedOk = fieldsOk && stagedOk && notWritten && cameraFieldsWritten && batchRecordOk && stackOk && undoOk && redoOk;
+		}
+
+		// ---- 4. mixed-type selection: per-group scope; each group writes only its targets ----
+		resetSession();
+		{
+			GL_EDITOR::SelectionContext mixed{};
+			setComponentSelection(mixed, { meshCompA, meshCompB, lightCompA, lightCompB, cameraCompA, cameraCompB });
+			const GL_EDITOR::BatchEditTargetSet targets = collectFor(mixed);
+			const std::vector<GL_EDITOR::BatchFieldView> fields = GL_EDITOR::buildBatchEditFields(targets);
+			const GL_EDITOR::BatchFieldView* locationView = findFieldView(fields, GL_EDITOR::BatchEditField::Location);
+			const GL_EDITOR::BatchFieldView* intensityView = findFieldView(fields, GL_EDITOR::BatchEditField::LightIntensity);
+			const GL_EDITOR::BatchFieldView* fovView = findFieldView(fields, GL_EDITOR::BatchEditField::CameraFov);
+			const bool fieldsOk = targets.targets.size() == 6u && !targets.hasReadOnly
+				&& targets.transformScope == 4u && targets.lightScope == 2u && targets.cameraScope == 2u
+				&& locationView != nullptr && locationView->available && locationView->applicableCount == 4u
+				&& intensityView != nullptr && intensityView->available && intensityView->applicableCount == 2u
+				&& fovView != nullptr && fovView->available && fovView->applicableCount == 2u;
+			const Transform meshABefore = meshCompA->getRelativeTransform();
+			const Transform meshBBefore = meshCompB->getRelativeTransform();
+			const Transform lightABefore = lightCompA->getRelativeTransform();
+			const Transform lightBBefore = lightCompB->getRelativeTransform();
+			const Transform cameraABefore = cameraCompA->getRelativeTransform();
+			const Transform cameraBBefore = cameraCompB->getRelativeTransform();
+			const float intensityABefore = lightMirrorA->getIntensity();
+			const float intensityBBefore = lightMirrorB->getIntensity();
+			const float fovABefore = cameraMirrorA->getFovy();
+			const float fovBBefore = cameraMirrorB->getFovy();
+
+			// Transform group: the four mirror-bearing targets (meshes + lights), never cameras.
+			const GL_EDITOR::BatchEditOutcome locStaged = stageFor(mixed, GL_EDITOR::BatchEditField::Location, glm::vec3(9.0f, 8.0f, 7.0f));
+			const bool locPendingOk = locStaged == GL_EDITOR::BatchEditOutcome::Staged && pending.targets.size() == 4u;
+			const GL_EDITOR::BatchEditOutcome locCommitted = GL_EDITOR::finishPendingBatchField(bridge, pending.fieldEpoch);
+			const GL_EDITOR::EditTransactionRecord* locRecord = transactions.getLatestRecord();
+			const bool locOk = locPendingOk && locCommitted == GL_EDITOR::BatchEditOutcome::Committed
+				&& engineVecNear(meshCompA->getRelativeTransform().location, glm::vec3(9.0f, 8.0f, 7.0f))
+				&& engineVecNear(meshCompB->getRelativeTransform().location, glm::vec3(9.0f, 8.0f, 7.0f))
+				&& engineVecNear(lightCompA->getRelativeTransform().location, glm::vec3(9.0f, 8.0f, 7.0f))
+				&& engineVecNear(lightCompB->getRelativeTransform().location, glm::vec3(9.0f, 8.0f, 7.0f))
+				&& GL_EDITOR::relativeTransformsEqual(cameraCompA->getRelativeTransform(), cameraABefore, eps)
+				&& GL_EDITOR::relativeTransformsEqual(cameraCompB->getRelativeTransform(), cameraBBefore, eps)
+				&& locRecord != nullptr && locRecord->batchEntries.size() == 4u;
+
+			// Light group: only the two lights.
+			const GL_EDITOR::BatchEditOutcome intStaged = stageFor(mixed, GL_EDITOR::BatchEditField::LightIntensity, glm::vec3(4.25f, 0.0f, 0.0f));
+			const bool intPendingOk = intStaged == GL_EDITOR::BatchEditOutcome::Staged && pending.targets.size() == 2u;
+			const GL_EDITOR::BatchEditOutcome intCommitted = GL_EDITOR::finishPendingBatchField(bridge, pending.fieldEpoch);
+			const GL_EDITOR::EditTransactionRecord* intRecord = transactions.getLatestRecord();
+			const bool intOk = intPendingOk && intCommitted == GL_EDITOR::BatchEditOutcome::Committed
+				&& near(lightMirrorA->getIntensity(), 4.25f) && near(lightMirrorB->getIntensity(), 4.25f)
+				&& GL_EDITOR::relativeTransformsEqual(meshCompA->getRelativeTransform(), Transform{ Vector3{ 9.0f, 8.0f, 7.0f }, meshABefore.rotation, meshABefore.scale }, eps)
+				&& intRecord != nullptr && intRecord->batchEntries.size() == 2u;
+
+			// Camera group: only the two cameras.
+			const GL_EDITOR::BatchEditOutcome fovStaged = stageFor(mixed, GL_EDITOR::BatchEditField::CameraFov, glm::vec3(66.0f, 0.0f, 0.0f));
+			const bool fovPendingOk = fovStaged == GL_EDITOR::BatchEditOutcome::Staged && pending.targets.size() == 2u;
+			const GL_EDITOR::BatchEditOutcome fovCommitted = GL_EDITOR::finishPendingBatchField(bridge, pending.fieldEpoch);
+			const GL_EDITOR::EditTransactionRecord* fovRecord = transactions.getLatestRecord();
+			const bool fovOk = fovPendingOk && fovCommitted == GL_EDITOR::BatchEditOutcome::Committed
+				&& near(cameraMirrorA->getFovy(), 66.0f) && near(cameraMirrorB->getFovy(), 66.0f)
+				&& near(lightMirrorA->getIntensity(), 4.25f)
+				&& fovRecord != nullptr && fovRecord->batchEntries.size() == 2u;
+			const bool depthOk = stack.getDepth() == 3u;
+
+			// Undo all three: every group is restored and the history is clean again.
+			const bool undoOk = stack.undo() && stack.undo() && stack.undo()
+				&& GL_EDITOR::relativeTransformsEqual(meshCompA->getRelativeTransform(), meshABefore, eps)
+				&& GL_EDITOR::relativeTransformsEqual(meshCompB->getRelativeTransform(), meshBBefore, eps)
+				&& GL_EDITOR::relativeTransformsEqual(lightCompA->getRelativeTransform(), lightABefore, eps)
+				&& GL_EDITOR::relativeTransformsEqual(lightCompB->getRelativeTransform(), lightBBefore, eps)
+				&& near(lightMirrorA->getIntensity(), intensityABefore) && near(lightMirrorB->getIntensity(), intensityBBefore)
+				&& near(cameraMirrorA->getFovy(), fovABefore) && near(cameraMirrorB->getFovy(), fovBBefore)
+				&& stack.getDepth() == 0u && stack.getStateRevision() == 1u && !stack.isDirty();
+			mixedTypeGroupsOk = fieldsOk && locOk && intOk && fovOk && depthOk && undoOk;
+		}
+
+		// ---- 5. read-only target disables the whole batch with an explicit reason ----
+		resetSession();
+		{
+			// (a) component selection: writable mesh + plain SceneComponent (no mirror)
+			GL_EDITOR::SelectionContext combined{};
+			setComponentSelection(combined, { meshCompA, plainComp });
+			const GL_EDITOR::BatchEditTargetSet targets = collectFor(combined);
+			const std::vector<GL_EDITOR::BatchFieldView> fields = GL_EDITOR::buildBatchEditFields(targets);
+			bool allUnavailable = !fields.empty();
+			bool mentionsReadOnly = false;
+			for (const GL_EDITOR::BatchFieldView& view : fields)
+			{
+				allUnavailable = allUnavailable && !view.available;
+				if (view.unavailableReason.find("read-only targets") != std::string::npos)
+				{
+					mentionsReadOnly = true;
+				}
+			}
+			bool mentionsPlain = false;
+			for (const std::string& reason : targets.readOnlyReasons)
+			{
+				if (reason.find("Plain Node") != std::string::npos)
+				{
+					mentionsPlain = true;
+				}
+			}
+			const Transform meshBefore = meshCompA->getRelativeTransform();
+			const std::size_t depthBefore = stack.getDepth();
+			const GL_EDITOR::BatchEditOutcome staged = stageFor(combined, GL_EDITOR::BatchEditField::Location, glm::vec3(3.0f, 3.0f, 3.0f));
+			const bool rejected = staged == GL_EDITOR::BatchEditOutcome::Invalid && !pending.active
+				&& GL_EDITOR::relativeTransformsEqual(meshCompA->getRelativeTransform(), meshBefore, eps)
+				&& stack.getDepth() == depthBefore;
+
+			// (b) object selection: mapped mesh + unmapped legacy object
+			GL_EDITOR::SelectionContext partial{};
+			partial.documentGeneration = generation;
+			GL_EDITOR::selectObject(partial, meshMirrorA);
+			GL_EDITOR::toggleObjectSelection(partial, unmappedObject);
+			const GL_EDITOR::BatchEditTargetSet objectTargets = collectFor(partial);
+			const std::vector<GL_EDITOR::BatchFieldView> objectFields = GL_EDITOR::buildBatchEditFields(objectTargets);
+			bool objectAllUnavailable = !objectFields.empty();
+			for (const GL_EDITOR::BatchFieldView& view : objectFields)
+			{
+				objectAllUnavailable = objectAllUnavailable && !view.available;
+			}
+			const bool objectReadOnly = objectTargets.hasReadOnly && objectTargets.targets.size() == 2u
+				&& objectTargets.readOnlyLabels.size() == 1u && objectTargets.readOnlyLabels[0] == "Unmapped Object"
+				&& !objectTargets.readOnlyReasons.empty()
+				&& objectTargets.readOnlyReasons[0].find("not mapped to a SceneComponent") != std::string::npos;
+			const GL_EDITOR::BatchEditOutcome objectStaged = stageFor(partial, GL_EDITOR::BatchEditField::Location, glm::vec3(3.5f, 0.0f, 0.0f));
+			const bool objectRejected = objectStaged == GL_EDITOR::BatchEditOutcome::Invalid && !pending.active
+				&& GL_EDITOR::relativeTransformsEqual(meshCompA->getRelativeTransform(), meshBefore, eps);
+
+			// (c) read-only World: every target is read-only
+			const GL_EDITOR::BatchEditTargetSet readOnlyTargets = GL_EDITOR::collectBatchEditTargets(combined, &world, &stack, false, generation);
+			const std::vector<GL_EDITOR::BatchFieldView> readOnlyFields = GL_EDITOR::buildBatchEditFields(readOnlyTargets);
+			bool worldReadOnlyRejected = readOnlyTargets.hasReadOnly && readOnlyTargets.targets.size() == 2u
+				&& !readOnlyFields.empty();
+			for (const GL_EDITOR::BatchFieldView& view : readOnlyFields)
+			{
+				worldReadOnlyRejected = worldReadOnlyRejected && !view.available;
+			}
+			readonlyBatchDisabledOk = allUnavailable && mentionsReadOnly && mentionsPlain && rejected
+				&& objectAllUnavailable && objectReadOnly && objectRejected && worldReadOnlyRejected;
+		}
+
+		// ---- 6. invalid input keeps the value, the error and the frozen selection ----
+		resetSession();
+		{
+			GL_EDITOR::SelectionContext selection{};
+			setComponentSelection(selection, { lightCompA, lightCompB });
+			const float intensityABefore = lightMirrorA->getIntensity();
+			const float intensityBBefore = lightMirrorB->getIntensity();
+			const std::uint64_t frozenVersion = selection.selectionVersion;
+			const GL_EDITOR::BatchEditOutcome invalidStage = stageFor(selection, GL_EDITOR::BatchEditField::LightIntensity, glm::vec3(-1.0f, 0.0f, 0.0f));
+			const bool invalidOk = invalidStage == GL_EDITOR::BatchEditOutcome::Invalid && pending.active && !pending.valid
+				&& !pending.changed
+				&& pending.error.find("invalid-value") != std::string::npos
+				&& pending.error.find("Intensity") != std::string::npos
+				&& near(lightMirrorA->getIntensity(), intensityABefore) && near(lightMirrorB->getIntensity(), intensityBBefore)
+				&& stack.getDepth() == 0u && !stack.isDirty() && transactions.getDepth() == 0u;
+			// The user clicks another target while the pending input is invalid: the
+			// frozen selection and the error are kept.
+			GL_EDITOR::selectComponent(selection, cameraCompA, "Camera A");
+			const bool selectionMoved = selection.kind == GL_EDITOR::SelectionKind::Component
+				&& selection.selectedComponents.size() == 1u && selection.selectedComponents[0] == cameraCompA
+				&& selection.selectionVersion != frozenVersion;
+			const GL_EDITOR::BatchEditOutcome gateOutcome = GL_EDITOR::handleBatchSelectionChange(bridge, selection, &world, true);
+			const bool selectionRestored = gateOutcome == GL_EDITOR::BatchEditOutcome::Invalid && pending.active && !pending.valid
+				&& selection.kind == GL_EDITOR::SelectionKind::Component
+				&& selection.selectedComponents.size() == 2u
+				&& selection.selectedComponents[0] == lightCompA && selection.selectedComponents[1] == lightCompB
+				&& selection.selectedComponent == lightCompB && selection.selectionVersion == frozenVersion
+				&& near(lightMirrorA->getIntensity(), intensityABefore) && near(lightMirrorB->getIntensity(), intensityBBefore);
+			// Correcting the value on the same pending edit stages and commits normally.
+			const GL_EDITOR::BatchEditOutcome corrected = stageFor(selection, GL_EDITOR::BatchEditField::LightIntensity, glm::vec3(5.0f, 0.0f, 0.0f));
+			const bool correctedStaged = corrected == GL_EDITOR::BatchEditOutcome::Staged && pending.active && pending.valid
+				&& pending.changed && pending.error.empty();
+			const GL_EDITOR::BatchEditOutcome committed = GL_EDITOR::finishPendingBatchField(bridge, pending.fieldEpoch);
+			const bool correctedCommitted = committed == GL_EDITOR::BatchEditOutcome::Committed
+				&& near(lightMirrorA->getIntensity(), 5.0f) && near(lightMirrorB->getIntensity(), 5.0f)
+				&& stack.getDepth() == 1u && stack.isDirty();
+			(void)stack.undo();
+			invalidKeepsValueOk = invalidOk && selectionMoved && selectionRestored && correctedStaged && correctedCommitted
+				&& near(lightMirrorA->getIntensity(), intensityABefore) && near(lightMirrorB->getIntensity(), intensityBBefore);
+		}
+
+		// ---- 7. late field callbacks are rejected by epoch and never write the current selection ----
+		resetSession();
+		{
+			// (a) callback from the previous field epoch after a commit
+			GL_EDITOR::SelectionContext lights{};
+			setComponentSelection(lights, { lightCompA, lightCompB });
+			const GL_EDITOR::BatchEditOutcome firstStaged = stageFor(lights, GL_EDITOR::BatchEditField::LightIntensity, glm::vec3(6.0f, 0.0f, 0.0f));
+			const std::uint64_t firstEpoch = pending.fieldEpoch;
+			const GL_EDITOR::BatchEditOutcome firstCommitted = GL_EDITOR::finishPendingBatchField(bridge, firstEpoch);
+			const bool firstOk = firstStaged == GL_EDITOR::BatchEditOutcome::Staged && firstCommitted == GL_EDITOR::BatchEditOutcome::Committed
+				&& near(lightMirrorA->getIntensity(), 6.0f) && near(lightMirrorB->getIntensity(), 6.0f);
+			const int staleBefore = pending.staleCallbackCount;
+			const std::size_t depthBefore = stack.getDepth();
+			const GL_EDITOR::BatchEditOutcome lateAfterCommit = GL_EDITOR::finishPendingBatchField(bridge, firstEpoch);
+			const bool lateOk = lateAfterCommit == GL_EDITOR::BatchEditOutcome::Stale
+				&& pending.staleCallbackCount == staleBefore + 1
+				&& stack.getDepth() == depthBefore && !pending.active
+				&& near(lightMirrorA->getIntensity(), 6.0f) && near(lightMirrorB->getIntensity(), 6.0f);
+			(void)stack.undo();
+
+			// (b) selection gate commits the frozen targets; a late callback for the old
+			// field arrives while the new camera selection is current: rejected, and it
+			// must not write into the new selection's targets.
+			GL_EDITOR::SelectionContext secondLights{};
+			setComponentSelection(secondLights, { lightCompA, lightCompB });
+			const GL_EDITOR::BatchEditOutcome secondStaged = stageFor(secondLights, GL_EDITOR::BatchEditField::LightIntensity, glm::vec3(9.0f, 0.0f, 0.0f));
+			const std::uint64_t secondEpoch = pending.fieldEpoch;
+			const float cameraFovBefore = cameraMirrorA->getFovy();
+			const float cameraFovBBefore = cameraMirrorB->getFovy();
+			GL_EDITOR::selectComponent(secondLights, cameraCompA, "Camera A");
+			GL_EDITOR::toggleComponentSelection(secondLights, cameraCompB, "Camera B");
+			const bool nowCameras = secondLights.kind == GL_EDITOR::SelectionKind::Component
+				&& secondLights.selectedComponents.size() == 2u && secondLights.selectedComponents[0] == cameraCompA
+				&& secondLights.selectedComponents[1] == cameraCompB;
+			const GL_EDITOR::BatchEditOutcome gate = GL_EDITOR::handleBatchSelectionChange(bridge, secondLights, &world, true);
+			const bool gateOk = gate == GL_EDITOR::BatchEditOutcome::Committed && nowCameras && !pending.active
+				&& near(lightMirrorA->getIntensity(), 9.0f) && near(lightMirrorB->getIntensity(), 9.0f)
+				&& near(cameraMirrorA->getFovy(), cameraFovBefore) && near(cameraMirrorB->getFovy(), cameraFovBBefore);
+			const int staleBeforeLate = pending.staleCallbackCount;
+			const std::size_t depthAfterGate = stack.getDepth();
+			const GL_EDITOR::BatchEditOutcome lateAfterGate = GL_EDITOR::finishPendingBatchField(bridge, secondEpoch);
+			const bool lateGateOk = lateAfterGate == GL_EDITOR::BatchEditOutcome::Stale
+				&& pending.staleCallbackCount == staleBeforeLate + 1
+				&& stack.getDepth() == depthAfterGate
+				&& near(cameraMirrorA->getFovy(), cameraFovBefore) && near(cameraMirrorB->getFovy(), cameraFovBBefore)
+				&& near(lightMirrorA->getIntensity(), 9.0f) && near(lightMirrorB->getIntensity(), 9.0f);
+			(void)stack.undo();
+			staleCallbackRejectedOk = firstOk && lateOk && secondStaged == GL_EDITOR::BatchEditOutcome::Staged && gateOk && lateGateOk;
+		}
+
+		// ---- 8. failing target: already written targets roll back; nothing is recorded ----
+		resetSession();
+		{
+			const Transform meshABefore = meshCompA->getRelativeTransform();
+			const Transform meshBBefore = meshCompB->getRelativeTransform();
+			const std::size_t depthBefore = stack.getDepth();
+			const std::uint64_t revisionBefore = stack.getStateRevision();
+			const std::uint64_t serialBefore = stack.getOperationSerial();
+			GL_EDITOR::BatchTransformTarget first{};
+			first.label = "Mesh A";
+			first.persistentId = meshCompA->getPersistentId();
+			first.fallback = meshCompA;
+			first.before = meshABefore;
+			first.after = meshABefore;
+			first.after.location = Vector3{ 4.0f, 4.0f, 4.0f };
+			GL_EDITOR::BatchTransformTarget second{};
+			second.label = "Mesh B";
+			second.persistentId = meshCompB->getPersistentId();
+			second.fallback = meshCompB;
+			second.before = meshBBefore;
+			second.after = meshBBefore;
+			second.after.location = Vector3{ 5.0f, 5.0f, 5.0f };
+			const std::string failingId = meshCompB->getPersistentId();
+			const auto failingWriter = [failingId](GLengine::SceneComponent& component, const Transform& transform)
+			{
+				if (component.getPersistentId() == failingId)
+				{
+					return false;
+				}
+				return GL_EDITOR::applySceneComponentRelativeTransform(component, transform);
+			};
+			GL_EDITOR::EditorBatchSetRelativeTransformCommand command(
+				"Batch failing probe", &world, generation, { first, second }, failingWriter);
+			const GL_EDITOR::CommandApplyResult applied = command.apply();
+			const bool appliedOk = !applied.ok && applied.failedIndex == 1u && applied.rolledBack
+				&& applied.reason.find("write-failed: Mesh B") != std::string::npos
+				&& command.failedTargetLabel() == "Mesh B"
+				&& GL_EDITOR::relativeTransformsEqual(meshCompA->getRelativeTransform(), meshABefore, eps)
+				&& GL_EDITOR::relativeTransformsEqual(meshCompB->getRelativeTransform(), meshBBefore, eps)
+				&& mirrorMatches(meshMirrorA, *meshCompA) && mirrorMatches(meshMirrorB, *meshCompB);
+			auto failingCommand = std::make_unique<GL_EDITOR::EditorBatchSetRelativeTransformCommand>(
+				"Batch failing probe", &world, generation,
+				std::vector<GL_EDITOR::BatchTransformTarget>{ first, second }, failingWriter);
+			const GL_EDITOR::CommandApplyResult pushed = stack.push(std::move(failingCommand));
+			const bool pushOk = !pushed.ok && stack.getDepth() == depthBefore
+				&& stack.getStateRevision() == revisionBefore && stack.getOperationSerial() == serialBefore
+				&& !stack.isDirty() && transactions.getDepth() == 0u && !transactions.isDirty()
+				&& GL_EDITOR::relativeTransformsEqual(meshCompA->getRelativeTransform(), meshABefore, eps)
+				&& GL_EDITOR::relativeTransformsEqual(meshCompB->getRelativeTransform(), meshBBefore, eps);
+
+			// A refused undo keeps the entry, the state revision and the operation serial.
+			bool failUndo = false;
+			const auto guardedWriter = [&failUndo](GLengine::SceneComponent& component, const Transform& transform)
+			{
+				if (failUndo)
+				{
+					return false;
+				}
+				return GL_EDITOR::applySceneComponentRelativeTransform(component, transform);
+			};
+			auto undoProbe = std::make_unique<GL_EDITOR::EditorBatchSetRelativeTransformCommand>(
+				"Batch undo failure probe", &world, generation,
+				std::vector<GL_EDITOR::BatchTransformTarget>{ first, second }, guardedWriter);
+			const GL_EDITOR::CommandApplyResult undoProbePushed = stack.push(std::move(undoProbe));
+			const std::uint64_t revisionAfterPush = stack.getStateRevision();
+			const std::uint64_t serialAfterPush = stack.getOperationSerial();
+			failUndo = true;
+			const bool undoRefused = stack.undo();
+			const bool undoRefusedOk = undoProbePushed.ok && !undoRefused
+				&& stack.getDepth() == depthBefore + 1u && stack.getStateRevision() == revisionAfterPush
+				&& stack.getOperationSerial() == serialAfterPush;
+			failUndo = false;
+			const bool undoRetry = stack.undo();
+			const bool undoRetryOk = undoRetry && stack.getDepth() == depthBefore
+				&& GL_EDITOR::relativeTransformsEqual(meshCompA->getRelativeTransform(), meshABefore, eps)
+				&& GL_EDITOR::relativeTransformsEqual(meshCompB->getRelativeTransform(), meshBBefore, eps);
+			failureRollbackOk = appliedOk && pushOk && undoRefusedOk && undoRetryOk;
+		}
+
+		// ---- 9. Escape discards without writing; unchanged input pushes nothing ----
+		resetSession();
+		{
+			GL_EDITOR::SelectionContext selection{};
+			selection.documentGeneration = generation;
+			GL_EDITOR::selectObject(selection, meshMirrorA);
+			GL_EDITOR::toggleObjectSelection(selection, meshMirrorB);
+			const Transform meshABefore = meshCompA->getRelativeTransform();
+			const Transform meshBBefore = meshCompB->getRelativeTransform();
+			const std::uint64_t versionBefore = selection.selectionVersion;
+			const std::size_t depthBefore = stack.getDepth();
+			const std::uint64_t revisionBefore = stack.getStateRevision();
+			const std::uint64_t serialBefore = stack.getOperationSerial();
+			const GL_EDITOR::BatchEditOutcome staged = stageFor(selection, GL_EDITOR::BatchEditField::Location, glm::vec3(7.0f, 7.0f, 7.0f));
+			const bool stagedOk = staged == GL_EDITOR::BatchEditOutcome::Staged && pending.active && pending.changed;
+			// Escape: copy the frozen selection, discard the pending value, restore the selection.
+			const GL_EDITOR::BatchFrozenSelection frozen = pending.frozenSelection;
+			const bool discarded = GL_EDITOR::discardPendingBatchEdit(bridge);
+			GL_EDITOR::restoreBatchFrozenSelection(selection, frozen);
+			const bool escapeOk = stagedOk && discarded && !pending.active
+				&& pending.lastOutcome == GL_EDITOR::BatchEditOutcome::Discarded
+				&& GL_EDITOR::relativeTransformsEqual(meshCompA->getRelativeTransform(), meshABefore, eps)
+				&& GL_EDITOR::relativeTransformsEqual(meshCompB->getRelativeTransform(), meshBBefore, eps)
+				&& mirrorMatches(meshMirrorA, *meshCompA) && mirrorMatches(meshMirrorB, *meshCompB)
+				&& selection.kind == GL_EDITOR::SelectionKind::Object && selection.selectionVersion == versionBefore
+				&& GL_EDITOR::getSelectedObjects(selection).size() == 2u;
+			const bool historyClean = stack.getDepth() == depthBefore && stack.getRedoDepth() == 0u
+				&& stack.getStateRevision() == revisionBefore && stack.getOperationSerial() == serialBefore
+				&& !stack.isDirty() && stack.getSavedStateRevision() == revisionBefore
+				&& transactions.getDepth() == 0u && !transactions.isDirty() && transactions.getRedoDepth() == 0u;
+			batchEscapeRollbackOk = escapeOk;
+			historyCleanAfterEscapeOk = escapeOk && historyClean;
+
+			// A late callback after Escape is stale and stages nothing.
+			const GL_EDITOR::BatchEditOutcome late = GL_EDITOR::finishPendingBatchField(bridge, pending.fieldEpoch - 1u);
+			const bool lateStale = late == GL_EDITOR::BatchEditOutcome::Stale && !pending.active
+				&& GL_EDITOR::relativeTransformsEqual(meshCompA->getRelativeTransform(), meshABefore, eps);
+
+			// Unchanged value: no command, no transaction, no dirty transition.
+			GL_EDITOR::SelectionContext equalCameras{};
+			setComponentSelection(equalCameras, { cameraCompA, cameraCompB });
+			const float aspectA = cameraMirrorA->getAspect();
+			const float aspectB = cameraMirrorB->getAspect();
+			bool unchangedOk = false;
+			if (near(aspectA, aspectB))
+			{
+				const GL_EDITOR::BatchEditOutcome unchangedStaged = stageFor(equalCameras, GL_EDITOR::BatchEditField::CameraAspect, glm::vec3(aspectA, 0.0f, 0.0f));
+				const bool unchangedPending = unchangedStaged == GL_EDITOR::BatchEditOutcome::Staged && pending.active && !pending.changed;
+				const GL_EDITOR::BatchEditOutcome unchangedFinish = GL_EDITOR::finishPendingBatchField(bridge, pending.fieldEpoch);
+				unchangedOk = unchangedPending && unchangedFinish == GL_EDITOR::BatchEditOutcome::Unchanged && !pending.active
+					&& stack.getDepth() == depthBefore && !stack.isDirty() && transactions.getDepth() == 0u;
+			}
+			unchangedNoCommandOk = unchangedOk && lateStale;
+		}
+
+		// ---- 10. EditTransactionLog batch switch: abort drops staged entries, nesting commits once ----
+		resetSession();
+		{
+			transactions.beginBatch();
+			transactions.recordLifecycle("Batch Abort A", "Mesh", 1, 0, "Lifecycle");
+			const bool depthWhileOpen = transactions.getBatchDepth() == 1u && transactions.getDepth() == 0u && !transactions.isDirty();
+			transactions.abortBatch();
+			const bool abortOk = depthWhileOpen && transactions.getBatchDepth() == 0u && transactions.getDepth() == 0u
+				&& !transactions.isDirty() && transactions.getRedoDepth() == 0u;
+			transactions.beginBatch();
+			transactions.recordLifecycle("Batch Nested A", "Mesh", 1, 0, "Lifecycle");
+			transactions.beginBatch();
+			transactions.recordLifecycle("Batch Nested B", "Light", 2, 0, "Lifecycle");
+			const bool innerEnd = transactions.endBatch();
+			const bool outerEnd = transactions.endBatch();
+			const GL_EDITOR::EditTransactionRecord* nested = transactions.getLatestRecord();
+			const bool nestedOk = !innerEnd && outerEnd && nested != nullptr
+				&& nested->kind == GL_EDITOR::EditTransactionRecordKind::Batch
+				&& nested->batchEntries.size() == 2u
+				&& transactions.getDepth() == 1u && transactions.getBatchDepth() == 0u && transactions.isDirty()
+				&& nested->stateRevisionAfter == nested->stateRevisionBefore + 1u;
+			transactionBatchOk = transactionBatchOk && abortOk && nestedOk;
+		}
+
+		// ---- 11. batch stage/commit/undo throughput (2 targets, 200 commits + undos) ----
+		resetSession();
+		{
+			GL_EDITOR::SelectionContext selection{};
+			selection.documentGeneration = generation;
+			GL_EDITOR::selectObject(selection, meshMirrorA);
+			GL_EDITOR::toggleObjectSelection(selection, meshMirrorB);
+			const int iterations = 200;
+			const auto started = std::chrono::steady_clock::now();
+			for (int index = 0; index < iterations; ++index)
+			{
+				const float x = 0.25f * static_cast<float>(index % 7);
+				if (stageFor(selection, GL_EDITOR::BatchEditField::Location, glm::vec3(x, 0.0f, 0.0f)) != GL_EDITOR::BatchEditOutcome::Staged)
+				{
+					break;
+				}
+				if (GL_EDITOR::finishPendingBatchField(bridge, pending.fieldEpoch) != GL_EDITOR::BatchEditOutcome::Committed)
+				{
+					break;
+				}
+				if (!stack.undo())
+				{
+					break;
+				}
+			}
+			const auto finished = std::chrono::steady_clock::now();
+			perfBatchMs = std::chrono::duration<double, std::milli>(finished - started).count();
+			if (perfBatchMs < 0.0)
+			{
+				perfBatchMs = 0.0;
+			}
+		}
+		resetSession();
+
+		// ---- 12. save -> reopen: batch edits persist through the document projection ----
+		{
+			const std::string probePath = "out/editor_batch_edit_probe.scene";
+			GL_EDITOR::EditCommandStack persistStack{};
+			GL_EDITOR::EditTransactionLog persistTransactions{};
+			GL_EDITOR::PendingBatchEdit persistPending{};
+			GL_EDITOR::BatchEditBridge persistBridge{ &persistStack, &persistTransactions, &persistPending };
+			GL_EDITOR::EditorDocument document(&persistTransactions);
+			std::string documentError;
+			const bool documentReady = document.newDocument("Editor Batch Edit Persist Probe", &documentError);
+			SceneAsset& asset = document.sceneAsset();
+			asset.id = "b7c1e4a2";
+			asset.name = "Batch Edit Persist";
+			asset.generator = "verification";
+			asset.generatorVersion = "1";
+			SceneAssetGeometry sphere{};
+			sphere.id = 1;
+			sphere.source = GLengine::Serialization::GeometrySource::sphere(1.0f, 16, 24);
+			asset.geometries.push_back(sphere);
+			SceneAssetMaterial material{};
+			material.id = 1;
+			material.className = "Phong";
+			material.name = "Batch Probe Material";
+			asset.materials.push_back(material);
+			SceneAssetObject objectA{};
+			objectA.id = 101;
+			objectA.className = "Mesh";
+			objectA.name = "Persist Mesh A";
+			objectA.geometry = 1;
+			objectA.material = 1;
+			asset.objects.push_back(objectA);
+			SceneAssetObject objectB{};
+			objectB.id = 102;
+			objectB.className = "Mesh";
+			objectB.name = "Persist Mesh B";
+			objectB.geometry = 1;
+			objectB.material = 1;
+			objectB.position = Vector3{ 5.0f, 0.0f, 0.0f };
+			asset.objects.push_back(objectB);
+			SceneAssetLight lightA{};
+			lightA.id = 201;
+			lightA.className = "PointLight";
+			lightA.name = "Persist Light A";
+			lightA.intensity = 2.0f;
+			asset.lights.push_back(lightA);
+			SceneAssetLight lightB{};
+			lightB.id = 202;
+			lightB.className = "PointLight";
+			lightB.name = "Persist Light B";
+			lightB.intensity = 3.0f;
+			lightB.position = Vector3{ 2.0f, 1.0f, 0.0f };
+			asset.lights.push_back(lightB);
+			SceneAssetCamera cameraA{};
+			cameraA.id = 301;
+			cameraA.className = "PerspectiveCamera";
+			cameraA.name = "Persist Camera A";
+			cameraA.fov = 45.0f;
+			cameraA.aspect = 1.5f;
+			cameraA.nearClip = 0.1f;
+			cameraA.farClip = 100.0f;
+			asset.cameras.push_back(cameraA);
+			SceneAssetCamera cameraB{};
+			cameraB.id = 302;
+			cameraB.className = "PerspectiveCamera";
+			cameraB.name = "Persist Camera B";
+			cameraB.fov = 60.0f;
+			cameraB.aspect = 1.5f;
+			cameraB.nearClip = 0.1f;
+			cameraB.farClip = 200.0f;
+			cameraB.position = Vector3{ 2.0f, 1.0f, 9.0f };
+			asset.cameras.push_back(cameraB);
+
+			GLengine::World persistWorld("Editor Batch Edit Persist World");
+			SceneAssetBuildContext persistBuildContext{};
+			persistBuildContext.renderer = context.renderResources.renderer().get();
+			SceneAssetBuildStats persistBuildStats{};
+			std::string persistBuildError;
+			const bool built = documentReady && SceneAssetWorldBuilder::build(asset, persistWorld, persistBuildContext, &persistBuildStats, &persistBuildError);
+
+			const auto findComponent = [](GLengine::World& targetWorld, const std::string& actorName, auto* typeTag) -> decltype(typeTag)
+			{
+				GLengine::Level* targetLevel = targetWorld.getPersistentLevel();
+				if (targetLevel == nullptr)
+				{
+					return nullptr;
+				}
+				for (const std::unique_ptr<Actor>& actor : targetLevel->getActors())
+				{
+					if (!actor || actor->getName() != actorName)
+					{
+						continue;
+					}
+					for (const std::unique_ptr<ActorComponent>& component : actor->getComponents())
+					{
+						if (auto* typed = dynamic_cast<decltype(typeTag)>(component.get()))
+						{
+							return typed;
+						}
+					}
+				}
+				return static_cast<decltype(typeTag)>(nullptr);
+			};
+
+			MeshComponent* persistMeshA = built ? findComponent(persistWorld, "Persist Mesh A", static_cast<MeshComponent*>(nullptr)) : nullptr;
+			MeshComponent* persistMeshB = built ? findComponent(persistWorld, "Persist Mesh B", static_cast<MeshComponent*>(nullptr)) : nullptr;
+			LightComponent* persistLightA = built ? findComponent(persistWorld, "Persist Light A", static_cast<LightComponent*>(nullptr)) : nullptr;
+			LightComponent* persistLightB = built ? findComponent(persistWorld, "Persist Light B", static_cast<LightComponent*>(nullptr)) : nullptr;
+			CameraComponent* persistCameraA = built ? findComponent(persistWorld, "Persist Camera A", static_cast<CameraComponent*>(nullptr)) : nullptr;
+			CameraComponent* persistCameraB = built ? findComponent(persistWorld, "Persist Camera B", static_cast<CameraComponent*>(nullptr)) : nullptr;
+			std::shared_ptr<Object> persistMirrorA = persistMeshA != nullptr ? std::static_pointer_cast<Object>(persistMeshA->getMesh()) : nullptr;
+			std::shared_ptr<Object> persistMirrorB = persistMeshB != nullptr ? std::static_pointer_cast<Object>(persistMeshB->getMesh()) : nullptr;
+
+			if (built && persistMeshA != nullptr && persistMeshB != nullptr && persistMirrorA != nullptr && persistMirrorB != nullptr
+				&& persistLightA != nullptr && persistLightB != nullptr && persistCameraA != nullptr && persistCameraB != nullptr)
+			{
+				const GL_EDITOR::DocumentGeneration persistGeneration = GL_EDITOR::sharedDocumentGeneration();
+				GL_EDITOR::SelectionContext meshSelection{};
+				meshSelection.documentGeneration = persistGeneration;
+				GL_EDITOR::selectObject(meshSelection, persistMirrorA);
+				GL_EDITOR::toggleObjectSelection(meshSelection, persistMirrorB);
+				const bool locStaged = GL_EDITOR::stagePendingBatchField(persistBridge, meshSelection, &persistWorld, true, GL_EDITOR::BatchEditField::Location, glm::vec3(1.5f, 2.5f, 3.5f)) == GL_EDITOR::BatchEditOutcome::Staged;
+				const bool locCommitted = locStaged && GL_EDITOR::finishPendingBatchField(persistBridge, persistPending.fieldEpoch) == GL_EDITOR::BatchEditOutcome::Committed;
+
+				GL_EDITOR::SelectionContext lightSelection{};
+				lightSelection.kind = GL_EDITOR::SelectionKind::Component;
+				lightSelection.selectedComponents = { persistLightA, persistLightB };
+				lightSelection.selectedComponent = persistLightB;
+				lightSelection.documentGeneration = persistGeneration;
+				lightSelection.selectionVersion = 1;
+				const bool lightStaged = GL_EDITOR::stagePendingBatchField(persistBridge, lightSelection, &persistWorld, true, GL_EDITOR::BatchEditField::LightIntensity, glm::vec3(4.5f, 0.0f, 0.0f)) == GL_EDITOR::BatchEditOutcome::Staged;
+				const bool lightCommitted = lightStaged && GL_EDITOR::finishPendingBatchField(persistBridge, persistPending.fieldEpoch) == GL_EDITOR::BatchEditOutcome::Committed;
+
+				GL_EDITOR::SelectionContext cameraSelection{};
+				cameraSelection.kind = GL_EDITOR::SelectionKind::Component;
+				cameraSelection.selectedComponents = { persistCameraA, persistCameraB };
+				cameraSelection.selectedComponent = persistCameraB;
+				cameraSelection.documentGeneration = persistGeneration;
+				cameraSelection.selectionVersion = 1;
+				const bool fovStaged = GL_EDITOR::stagePendingBatchField(persistBridge, cameraSelection, &persistWorld, true, GL_EDITOR::BatchEditField::CameraFov, glm::vec3(70.0f, 0.0f, 0.0f)) == GL_EDITOR::BatchEditOutcome::Staged;
+				const bool fovCommitted = fovStaged && GL_EDITOR::finishPendingBatchField(persistBridge, persistPending.fieldEpoch) == GL_EDITOR::BatchEditOutcome::Committed;
+
+				const GL_EDITOR::WorldTransformWriteBackStats transformStats =
+					GL_EDITOR::captureWorldTransformsIntoDocument(persistWorld, document.sceneAsset());
+				const GL_EDITOR::WorldPropertyWriteBackStats propertyStats =
+					GL_EDITOR::captureLightAndCameraFieldsIntoDocument(persistWorld, document.sceneAsset());
+				std::string saveError;
+				const bool saved = document.save(probePath, &saveError);
+
+				GL_EDITOR::EditTransactionLog reopenedTransactions{};
+				GL_EDITOR::EditorDocument reopened(&reopenedTransactions);
+				std::string openError;
+				const bool opened = reopened.open(probePath, &openError);
+				const SceneAsset& loaded = reopened.sceneAsset();
+				bool assetOk = false;
+				if (opened && loaded.objects.size() == 2u && loaded.lights.size() == 2u && loaded.cameras.size() == 2u)
+				{
+					assetOk = loaded.objects[0].name == "Persist Mesh A" && loaded.objects[1].name == "Persist Mesh B"
+						&& engineVecNear(loaded.objects[0].position, glm::vec3(1.5f, 2.5f, 3.5f))
+						&& engineVecNear(loaded.objects[1].position, glm::vec3(1.5f, 2.5f, 3.5f))
+						&& near(loaded.lights[0].intensity, 4.5f) && near(loaded.lights[1].intensity, 4.5f)
+						&& near(loaded.cameras[0].fov, 70.0f) && near(loaded.cameras[1].fov, 70.0f);
+				}
+
+				GLengine::World reopenedWorld("Editor Batch Edit Reopened World");
+				SceneAssetBuildContext reopenedBuildContext{};
+				reopenedBuildContext.renderer = context.renderResources.renderer().get();
+				SceneAssetBuildStats reopenedBuildStats{};
+				std::string reopenedBuildError;
+				const bool rebuilt = opened && SceneAssetWorldBuilder::build(loaded, reopenedWorld, reopenedBuildContext, &reopenedBuildStats, &reopenedBuildError);
+				MeshComponent* reopenedMeshA = rebuilt ? findComponent(reopenedWorld, "Persist Mesh A", static_cast<MeshComponent*>(nullptr)) : nullptr;
+				MeshComponent* reopenedMeshB = rebuilt ? findComponent(reopenedWorld, "Persist Mesh B", static_cast<MeshComponent*>(nullptr)) : nullptr;
+				LightComponent* reopenedLightA = rebuilt ? findComponent(reopenedWorld, "Persist Light A", static_cast<LightComponent*>(nullptr)) : nullptr;
+				LightComponent* reopenedLightB = rebuilt ? findComponent(reopenedWorld, "Persist Light B", static_cast<LightComponent*>(nullptr)) : nullptr;
+				CameraComponent* reopenedCameraA = rebuilt ? findComponent(reopenedWorld, "Persist Camera A", static_cast<CameraComponent*>(nullptr)) : nullptr;
+				CameraComponent* reopenedCameraB = rebuilt ? findComponent(reopenedWorld, "Persist Camera B", static_cast<CameraComponent*>(nullptr)) : nullptr;
+				bool reopenedLiveOk = false;
+				if (rebuilt && reopenedMeshA != nullptr && reopenedMeshB != nullptr && reopenedLightA != nullptr &&
+					reopenedLightB != nullptr && reopenedCameraA != nullptr && reopenedCameraB != nullptr)
+				{
+					const std::shared_ptr<Object> reopenedMirrorA = std::static_pointer_cast<Object>(reopenedMeshA->getMesh());
+					const std::shared_ptr<Object> reopenedMirrorB = std::static_pointer_cast<Object>(reopenedMeshB->getMesh());
+					if (reopenedMirrorA != nullptr) (void)GL_EDITOR::syncLegacyRenderMirror(*reopenedMeshA, reopenedMeshA->getRelativeTransform());
+					if (reopenedMirrorB != nullptr) (void)GL_EDITOR::syncLegacyRenderMirror(*reopenedMeshB, reopenedMeshB->getRelativeTransform());
+					reopenedLiveOk = engineVecNear(reopenedMeshA->getRelativeTransform().location, glm::vec3(1.5f, 2.5f, 3.5f))
+						&& engineVecNear(reopenedMeshB->getRelativeTransform().location, glm::vec3(1.5f, 2.5f, 3.5f))
+						&& mirrorMatches(reopenedMirrorA, *reopenedMeshA) && mirrorMatches(reopenedMirrorB, *reopenedMeshB)
+						&& near(GL_EDITOR::readLightFieldSnapshot(*reopenedLightA).intensity, 4.5f)
+						&& near(GL_EDITOR::readLightFieldSnapshot(*reopenedLightB).intensity, 4.5f)
+						&& near(GL_EDITOR::readCameraFieldSnapshot(*reopenedCameraA).fov, 70.0f)
+						&& near(GL_EDITOR::readCameraFieldSnapshot(*reopenedCameraB).fov, 70.0f);
+				}
+				persistDebug = std::string("documentReady=") + yesNo(documentReady)
+					+ " built=" + yesNo(built)
+					+ " locCommitted=" + yesNo(locCommitted) + " lightCommitted=" + yesNo(lightCommitted) + " fovCommitted=" + yesNo(fovCommitted)
+					+ " saved=" + yesNo(saved) + " opened=" + yesNo(opened) + " assetOk=" + yesNo(assetOk) + " reopenedLiveOk=" + yesNo(reopenedLiveOk)
+					+ " objectsSynced=" + std::to_string(transformStats.objectsSynced) + " lightsSynced=" + std::to_string(transformStats.lightsSynced)
+					+ " camerasSkipped=" + std::to_string(transformStats.camerasSkipped) + " componentsSynced=" + std::to_string(transformStats.componentsSynced)
+					+ " objectsSyncedProp=" + std::to_string(propertyStats.lightsSynced) + "/" + std::to_string(propertyStats.camerasSynced)
+					+ " buildError=[" + persistBuildError + "] saveError=[" + saveError + "] openError=[" + openError + "] reopenedBuildError=[" + reopenedBuildError + "]"
+					+ " loadedCounts=" + std::to_string(loaded.objects.size()) + "/" + std::to_string(loaded.lights.size()) + "/" + std::to_string(loaded.cameras.size());
+				batchPersistReopenOk = locCommitted && lightCommitted && fovCommitted && saved && opened && assetOk && reopenedLiveOk
+					&& transformStats.objectsSynced == 2 && transformStats.lightsSynced == 2 && transformStats.camerasSkipped == 2
+					&& propertyStats.lightsSynced == 2 && propertyStats.camerasSynced == 2;
+			}
+			else
+			{
+				persistDebug = std::string("not-built documentReady=") + yesNo(documentReady) + " built=" + yesNo(built)
+					+ " meshA=" + yesNo(persistMeshA != nullptr) + " meshB=" + yesNo(persistMeshB != nullptr)
+					+ " lightA=" + yesNo(persistLightA != nullptr) + " lightB=" + yesNo(persistLightB != nullptr)
+					+ " cameraA=" + yesNo(persistCameraA != nullptr) + " cameraB=" + yesNo(persistCameraB != nullptr)
+					+ " mirrorA=" + yesNo(persistMirrorA != nullptr) + " mirrorB=" + yesNo(persistMirrorB != nullptr)
+					+ " buildError=[" + persistBuildError + "] documentError=[" + documentError + "]";
+			}
+		}
+
+		const bool passed = batchTargetsOk && batchTransformAppliedOk && batchUndoRedoOk && singleUndoStepOk
+			&& batchDirtyClearedByUndoOk && syncFinalizeMatchesLegacyOk && transactionBatchOk
+			&& batchLightAppliedOk && batchCameraAppliedOk && mixedTypeGroupsOk && readonlyBatchDisabledOk
+			&& invalidKeepsValueOk && staleCallbackRejectedOk && failureRollbackOk
+			&& batchEscapeRollbackOk && historyCleanAfterEscapeOk && unchangedNoCommandOk && batchPersistReopenOk;
+		reportLine(std::string("Editor batch edit persist detail: ") + persistDebug);
+		reportLine(std::string("Editor batch edit stats: batchTargets=") + std::to_string(batchTargetCount)
+			+ ", batchTransformApplied=" + yesNo(batchTransformAppliedOk)
+			+ ", batchUndoRedo=" + yesNo(batchUndoRedoOk)
+			+ ", singleUndoStep=" + yesNo(singleUndoStepOk)
+			+ ", batchDirtyClearedByUndo=" + yesNo(batchDirtyClearedByUndoOk)
+			+ ", syncFinalizeMatchesLegacy=" + yesNo(syncFinalizeMatchesLegacyOk)
+			+ ", transactionBatch=" + yesNo(transactionBatchOk)
+			+ ", batchLightApplied=" + yesNo(batchLightAppliedOk)
+			+ ", batchCameraApplied=" + yesNo(batchCameraAppliedOk)
+			+ ", mixedTypeGroups=" + yesNo(mixedTypeGroupsOk)
+			+ ", readonlyBatchDisabled=" + yesNo(readonlyBatchDisabledOk)
+			+ ", invalidKeepsValue=" + yesNo(invalidKeepsValueOk)
+			+ ", staleCallbackRejected=" + yesNo(staleCallbackRejectedOk)
+			+ ", failureRollback=" + yesNo(failureRollbackOk)
+			+ ", batchEscapeRollback=" + yesNo(batchEscapeRollbackOk)
+			+ ", historyCleanAfterEscape=" + yesNo(historyCleanAfterEscapeOk)
+			+ ", unchangedNoCommand=" + yesNo(unchangedNoCommandOk)
+			+ ", batchPersistReopen=" + yesNo(batchPersistReopenOk)
+			+ ", perfBatchMs=" + std::to_string(perfBatchMs)
+			+ ", passed=" + yesNo(passed));
+		if (!passed)
+		{
+			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
+		}
+	}
+}
+
 namespace GL_RUNTIME
 {
 	void RuntimeSceneGeometrySourceVerification::reportPreparedScene(
@@ -9678,6 +11601,11 @@ namespace GL_RUNTIME
     if (config.scene.enableEditorProperties)
     {
       reportEditorProperties();
+    }
+
+    if (config.scene.enableEditorBatchEdit)
+    {
+			reportEditorBatchEdit(context);
     }
 
     if (config.scene.enableGeneratorSolar)

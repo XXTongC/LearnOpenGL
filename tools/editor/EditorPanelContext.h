@@ -28,6 +28,8 @@ namespace GL_EDITOR
 	struct PendingRelativeTransformEdit;
 	struct PendingLightEdit;
 	struct PendingCameraEdit;
+	// F5-6: multi-selection batch Inspector staging state.
+	struct PendingBatchEdit;
 	struct EditorUiModuleRegistries;
 
 	struct EditorPanelContext
@@ -46,6 +48,10 @@ namespace GL_EDITOR
 		PendingRelativeTransformEdit* pendingTransformEdit{ nullptr };
 		PendingLightEdit* pendingLightEdit{ nullptr };
 		PendingCameraEdit* pendingCameraEdit{ nullptr };
+		// F5-6: pending multi-selection batch edit (frozen targets/original
+		// values + staged value). The Inspector only previews it; the
+		// coordinator commits or discards it when the field settles.
+		PendingBatchEdit* pendingBatchEdit{ nullptr };
 		const EditorUiModuleRegistries* editorUiModules{ nullptr };
 		// F6-3: structure actions (create / duplicate / rename / delete /
 		// reparent) are pushed onto the shared EditCommandStack from the

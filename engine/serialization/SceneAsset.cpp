@@ -1,5 +1,7 @@
 #include "SceneAsset.h"
 
+#include "engine/PersistentIdPolicy.h"
+
 #include <algorithm>
 #include <cctype>
 #include <fstream>
@@ -492,6 +494,84 @@ namespace GLengine
 {
 	namespace Serialization
 	{
+		// ISS-E41 / F6-6: optional explicit persistent ids on actor rows.
+		std::string defaultSceneAssetActorPersistentId(const std::string& ownerKind, int id)
+		{
+			const std::string idText = std::to_string(id);
+			return makePersistentId(
+				"actor",
+				PersistentIdSource::PresetAssigned,
+				"scene-asset",
+				{ ownerKind, idText });
+		}
+
+		std::string defaultSceneAssetRootPersistentId(const std::string& ownerKind, int id)
+		{
+			const std::string idText = std::to_string(id);
+			return makePersistentId(
+				"component",
+				PersistentIdSource::PresetAssigned,
+				"scene-asset",
+				{ ownerKind, idText });
+		}
+
+		namespace
+		{
+			bool hasExplicitPersistentIds(const SceneAssetObject& object)
+			{
+				return (!object.actorPersistentId.empty()
+						&& object.actorPersistentId != defaultSceneAssetActorPersistentId("object", object.id))
+					|| (!object.rootPersistentId.empty()
+						&& object.rootPersistentId != defaultSceneAssetRootPersistentId("object", object.id));
+			}
+
+			bool hasExplicitPersistentIds(const SceneAssetLight& light)
+			{
+				return (!light.actorPersistentId.empty()
+						&& light.actorPersistentId != defaultSceneAssetActorPersistentId("light", light.id))
+					|| (!light.rootPersistentId.empty()
+						&& light.rootPersistentId != defaultSceneAssetRootPersistentId("light", light.id));
+			}
+
+			bool hasExplicitPersistentIds(const SceneAssetCamera& camera)
+			{
+				return (!camera.actorPersistentId.empty()
+						&& camera.actorPersistentId != defaultSceneAssetActorPersistentId("camera", camera.id))
+					|| (!camera.rootPersistentId.empty()
+						&& camera.rootPersistentId != defaultSceneAssetRootPersistentId("camera", camera.id));
+			}
+
+			std::string explicitPersistentIdText(const std::string& value, const std::string& derived)
+			{
+				return value.empty() || value == derived ? std::string{} : value;
+			}
+		}
+
+		void normalizeSceneAssetPersistentIds(SceneAsset& asset)
+		{
+			for (SceneAssetObject& object : asset.objects)
+			{
+				object.actorPersistentId = explicitPersistentIdText(
+					object.actorPersistentId, defaultSceneAssetActorPersistentId("object", object.id));
+				object.rootPersistentId = explicitPersistentIdText(
+					object.rootPersistentId, defaultSceneAssetRootPersistentId("object", object.id));
+			}
+			for (SceneAssetLight& light : asset.lights)
+			{
+				light.actorPersistentId = explicitPersistentIdText(
+					light.actorPersistentId, defaultSceneAssetActorPersistentId("light", light.id));
+				light.rootPersistentId = explicitPersistentIdText(
+					light.rootPersistentId, defaultSceneAssetRootPersistentId("light", light.id));
+			}
+			for (SceneAssetCamera& camera : asset.cameras)
+			{
+				camera.actorPersistentId = explicitPersistentIdText(
+					camera.actorPersistentId, defaultSceneAssetActorPersistentId("camera", camera.id));
+				camera.rootPersistentId = explicitPersistentIdText(
+					camera.rootPersistentId, defaultSceneAssetRootPersistentId("camera", camera.id));
+			}
+		}
+
 		bool SceneSettings::operator==(const SceneSettings& other) const
 		{
 			return sameVector(ambientColor, other.ambientColor)
@@ -582,7 +662,9 @@ namespace GLengine
 				&& sameVector(scale, other.scale)
 				&& castShadow == other.castShadow
 				&& geometry == other.geometry
-				&& material == other.material;
+				&& material == other.material
+				&& actorPersistentId == other.actorPersistentId
+				&& rootPersistentId == other.rootPersistentId;
 		}
 
 		bool SceneAssetLight::operator==(const SceneAssetLight& other) const
@@ -599,7 +681,9 @@ namespace GLengine
 				&& k0 == other.k0
 				&& k1 == other.k1
 				&& k2 == other.k2
-				&& castShadow == other.castShadow;
+				&& castShadow == other.castShadow
+				&& actorPersistentId == other.actorPersistentId
+				&& rootPersistentId == other.rootPersistentId;
 		}
 
 		bool SceneAssetCamera::operator==(const SceneAssetCamera& other) const
@@ -614,7 +698,9 @@ namespace GLengine
 				&& fov == other.fov
 				&& aspect == other.aspect
 				&& nearClip == other.nearClip
-				&& farClip == other.farClip;
+				&& farClip == other.farClip
+				&& actorPersistentId == other.actorPersistentId
+				&& rootPersistentId == other.rootPersistentId;
 		}
 
 		bool SceneAssetSolarGenerator::operator==(const SceneAssetSolarGenerator& other) const
@@ -868,6 +954,18 @@ namespace GLengine
 				stream << "[scene.light." << light.id << "]\n";
 				stream << "class=" << light.className << '\n';
 				stream << "name=" << stringText(light.name) << '\n';
+				// ISS-E41 / F6-6: optional explicit identity; legacy rows keep
+				// their exact bytes because the keys are only written when set.
+				if (!light.actorPersistentId.empty()
+					&& light.actorPersistentId != defaultSceneAssetActorPersistentId("light", light.id))
+				{
+					stream << "actorPersistentId=" << stringText(light.actorPersistentId) << '\n';
+				}
+				if (!light.rootPersistentId.empty()
+					&& light.rootPersistentId != defaultSceneAssetRootPersistentId("light", light.id))
+				{
+					stream << "rootPersistentId=" << stringText(light.rootPersistentId) << '\n';
+				}
 				stream << "parent=" << light.parent << '\n';
 				stream << "position=" << vec3Text(light.position) << '\n';
 				stream << "rotation=" << vec3Text(light.rotation) << '\n';
@@ -897,6 +995,16 @@ namespace GLengine
 				stream << "[scene.camera." << camera.id << "]\n";
 				stream << "class=" << camera.className << '\n';
 				stream << "name=" << stringText(camera.name) << '\n';
+				if (!camera.actorPersistentId.empty()
+					&& camera.actorPersistentId != defaultSceneAssetActorPersistentId("camera", camera.id))
+				{
+					stream << "actorPersistentId=" << stringText(camera.actorPersistentId) << '\n';
+				}
+				if (!camera.rootPersistentId.empty()
+					&& camera.rootPersistentId != defaultSceneAssetRootPersistentId("camera", camera.id))
+				{
+					stream << "rootPersistentId=" << stringText(camera.rootPersistentId) << '\n';
+				}
 				stream << "parent=" << camera.parent << '\n';
 				stream << "position=" << vec3Text(camera.position) << '\n';
 				stream << "up=" << vec3Text(camera.up) << '\n';
@@ -918,6 +1026,16 @@ namespace GLengine
 				stream << "[scene.object." << object.id << "]\n";
 				stream << "class=" << object.className << '\n';
 				stream << "name=" << stringText(object.name) << '\n';
+				if (!object.actorPersistentId.empty()
+					&& object.actorPersistentId != defaultSceneAssetActorPersistentId("object", object.id))
+				{
+					stream << "actorPersistentId=" << stringText(object.actorPersistentId) << '\n';
+				}
+				if (!object.rootPersistentId.empty()
+					&& object.rootPersistentId != defaultSceneAssetRootPersistentId("object", object.id))
+				{
+					stream << "rootPersistentId=" << stringText(object.rootPersistentId) << '\n';
+				}
 				stream << "parent=" << object.parent << '\n';
 				stream << "position=" << vec3Text(object.position) << '\n';
 				stream << "rotation=" << vec3Text(object.rotation) << '\n';
@@ -1490,6 +1608,8 @@ namespace GLengine
 				{
 					if (key == "class") { currentLight->className = value; }
 					else if (key == "name") { currentLight->name = valueText(value); }
+					else if (key == "actorPersistentId") { currentLight->actorPersistentId = valueText(value); }
+					else if (key == "rootPersistentId") { currentLight->rootPersistentId = valueText(value); }
 					else if (key == "parent") { if (!parseInteger(value, &currentLight->parent)) { return false; } }
 					else if (key == "position") { if (!parseVec3(value, currentLight->position)) { return false; } }
 					else if (key == "rotation") { if (!parseVec3(value, currentLight->rotation)) { return false; } }
@@ -1507,6 +1627,8 @@ namespace GLengine
 				{
 					if (key == "class") { currentCamera->className = value; }
 					else if (key == "name") { currentCamera->name = valueText(value); }
+					else if (key == "actorPersistentId") { currentCamera->actorPersistentId = valueText(value); }
+					else if (key == "rootPersistentId") { currentCamera->rootPersistentId = valueText(value); }
 					else if (key == "parent") { if (!parseInteger(value, &currentCamera->parent)) { return false; } }
 					else if (key == "position") { if (!parseVec3(value, currentCamera->position)) { return false; } }
 					else if (key == "up") { if (!parseVec3(value, currentCamera->up)) { return false; } }
@@ -1522,6 +1644,8 @@ namespace GLengine
 				{
 					if (key == "class") { currentObject->className = value; }
 					else if (key == "name") { currentObject->name = valueText(value); }
+					else if (key == "actorPersistentId") { currentObject->actorPersistentId = valueText(value); }
+					else if (key == "rootPersistentId") { currentObject->rootPersistentId = valueText(value); }
 					else if (key == "parent") { if (!parseInteger(value, &currentObject->parent)) { return false; } }
 					else if (key == "position") { if (!parseVec3(value, currentObject->position)) { return false; } }
 					else if (key == "rotation") { if (!parseVec3(value, currentObject->rotation)) { return false; } }
@@ -1675,6 +1799,9 @@ namespace GLengine
 					}
 				}
 			}
+			// ISS-E41 / F6-6: explicit ids equal to the legacy derivation are
+			// dropped so they never leak into re-serialized legacy documents.
+			normalizeSceneAssetPersistentIds(asset);
 			out = std::move(asset);
 			return true;
 		}

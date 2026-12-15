@@ -489,7 +489,7 @@ namespace
 					| ImGuiTreeNodeFlags_SpanAvailWidth;
 				const bool componentSelected =
 					selection.kind == GL_EDITOR::SelectionKind::Component
-					&& GL_EDITOR::getSelectedComponent(selection) == component.get();
+					&& GL_EDITOR::isComponentMultiSelected(selection, component.get());
 				if (componentSelected)
 				{
 					componentFlags |= ImGuiTreeNodeFlags_Selected;
@@ -506,7 +506,14 @@ namespace
 				);
 				if (ImGui::IsItemClicked())
 				{
-					GL_EDITOR::selectComponent(selection, component.get(), componentName);
+					if (ImGui::GetIO().KeyCtrl)
+					{
+						GL_EDITOR::toggleComponentSelection(selection, component.get(), componentName);
+					}
+					else
+					{
+						GL_EDITOR::selectComponent(selection, component.get(), componentName);
+					}
 				}
 				ImGui::PopID();
 			}

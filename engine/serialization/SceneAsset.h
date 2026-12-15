@@ -26,6 +26,12 @@ namespace GLengine
 			bool castShadow{ true };
 			int geometry{ 0 };
 			int material{ 0 };
+			// ISS-E41 / F6-6: optional explicit persistent ids for actors that do
+			// not follow the preset-derived "scene-asset" identity (for example
+			// actors created, duplicated or renamed by the editor). Empty means
+			// "derive from <kind>:<id>" so legacy documents keep their exact bytes.
+			std::string actorPersistentId;
+			std::string rootPersistentId;
 
 			bool operator==(const SceneAssetObject& other) const;
 			bool operator!=(const SceneAssetObject& other) const { return !(*this == other); }
@@ -79,6 +85,9 @@ namespace GLengine
 			float k1{ 0.0f };
 			float k2{ 1.0f };
 			bool castShadow{ true };
+			// ISS-E41 / F6-6: optional explicit persistent ids (see SceneAssetObject).
+			std::string actorPersistentId;
+			std::string rootPersistentId;
 
 			bool operator==(const SceneAssetLight& other) const;
 			bool operator!=(const SceneAssetLight& other) const { return !(*this == other); }
@@ -102,6 +111,9 @@ namespace GLengine
 			float aspect{ 16.0f / 9.0f };
 			float nearClip{ 0.1f };
 			float farClip{ 1000.0f };
+			// ISS-E41 / F6-6: optional explicit persistent ids (see SceneAssetObject).
+			std::string actorPersistentId;
+			std::string rootPersistentId;
 
 			bool operator==(const SceneAssetCamera& other) const;
 			bool operator!=(const SceneAssetCamera& other) const { return !(*this == other); }
@@ -293,5 +305,13 @@ namespace GLengine
 			bool operator==(const SceneAsset& other) const;
 			bool operator!=(const SceneAsset& other) const { return !(*this == other); }
 		};
+
+		// ISS-E41 / F6-6: legacy identity derivation. Rows without explicit
+		// persistent ids keep using "<kind>:preset:scene-asset:<ownerKind>:<id>".
+		std::string defaultSceneAssetActorPersistentId(const std::string& ownerKind, int id);
+		std::string defaultSceneAssetRootPersistentId(const std::string& ownerKind, int id);
+		// Clears explicit ids that equal the legacy derivation so a re-serialized
+		// legacy document never starts writing the optional keys.
+		void normalizeSceneAssetPersistentIds(SceneAsset& asset);
 	}
 }
