@@ -112,6 +112,10 @@ namespace GL_RUNTIME
 	// + one transaction Batch record + one undo step, mixed-type field groups,
 	// read-only gate, invalid input, stale callbacks, selection gate, Esc,
 	// failure rollback, save/reopen) for --verify-editor-batch-edit.
+	bool enableAssetExport{ false };
+	bool enableAssetLoadPolicy{ false };
+	bool enableEditorBoxSelection{ false };
+	bool enableEditorCommands{ false };
 	bool enableEditorBatchEdit{ false };
 	// F2-7 (ADR-E020): component world matrix cache and the render mirror
 		// receiving absolute matrices (empty parent, chain, rotation, scale,

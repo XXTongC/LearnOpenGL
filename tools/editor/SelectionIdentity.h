@@ -171,6 +171,9 @@ namespace GL_EDITOR
 		std::size_t notificationCount() const { return mNotificationCount; }
 
 	private:
+		// ObjectSelectionModel assembles validated unique sets for box picks
+		// and history so one gesture advances the version exactly once.
+		friend class ObjectSelectionModel;
 		void clearInternal(std::vector<SelectionKey>& keys) const;
 		bool commitKeys(std::vector<SelectionKey> next, SelectionSource source);
 		void publish();

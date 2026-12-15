@@ -4,7 +4,7 @@
 #include <memory>
 #include <string>
 
-#include "../engine/serialization/SceneAsset.h"
+#include "../engine/serialization/SceneAssetWorldBuilder.h"
 
 namespace GLengine
 {
@@ -21,6 +21,8 @@ namespace GLframework
 
 namespace GL_RUNTIME
 {
+	using GLengine::Serialization::LoadPolicy;
+
 	// Two-zone document reload (design 02 §9.1 / ADR-E016).
 	//
 	// prepare() runs the whole failable work in private staging containers
@@ -51,17 +53,22 @@ namespace GL_RUNTIME
 		int sceneRoots{ 0 };
 		int skippedMeshes{ 0 };
 		int unsupportedObjects{ 0 };
+		int unsupportedLights{ 0 };
+		int unsupportedCameras{ 0 };
 		int unsupportedMaterials{ 0 };
 		int materialErrors{ 0 };
 		int missingTextures{ 0 };
 		int unresolvedRefs{ 0 };
 		int assetMissingFiles{ 0 };
+		int assetErrors{ 0 };
 	};
 
 	class ReloadTransaction
 	{
 	public:
-		explicit ReloadTransaction(GLframework::AppRuntimeContext& context);
+		explicit ReloadTransaction(
+			GLframework::AppRuntimeContext& context,
+			LoadPolicy policy = LoadPolicy::RuntimeCompat);
 		~ReloadTransaction();
 
 		ReloadTransaction(const ReloadTransaction&) = delete;
@@ -74,15 +81,6 @@ namespace GL_RUNTIME
 			const GLengine::Serialization::SceneAsset& asset,
 			bool replaceRenderScene
 		);
-
-		// Strict preparation (AC-E5 / 03 F2-3): a document that only degraded
-		// (missing asset files, loaded geometry that failed to import, unsupported
-		// material classes, unresolved references) is rejected instead of being
-		// committed. Runtime reload keeps the default lenient policy until the
-		// LoadPolicy step (F2-9); the failure-injection verification enables this
-		// flag to prove that a rejected preparation never touches live state.
-		void setStrict(bool strict);
-		bool strict() const;
 
 		// Zone B: adopt the prepared world/scene/registry. Only noexcept work
 		// happens here (unique_ptr/shared_ptr/map swaps, beginPlay). The previous
@@ -104,7 +102,7 @@ namespace GL_RUNTIME
 		std::unique_ptr<GLengine::AssetRegistry> mStagingRegistry{};
 		std::shared_ptr<GLframework::Scene> mStagingScene{};
 		bool mReplaceRenderScene{ false };
-		bool mStrict{ false };
+		LoadPolicy mPolicy;
 	};
 
 	// Monotonic document generation, bumped exactly once per successful commit.

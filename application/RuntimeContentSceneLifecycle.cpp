@@ -8,7 +8,7 @@
 
 namespace GL_RUNTIME
 {
-	void RuntimeContentSceneLifecycle::prepareScene(
+	bool RuntimeContentSceneLifecycle::prepareScene(
 		GLframework::AppRuntimeContext& context,
 		GLengine::Engine& engine,
 		GL_EXPERIMENTS::LegacyExperimentRunner& legacyExperiments,
@@ -17,8 +17,13 @@ namespace GL_RUNTIME
 	{
 		RuntimeSceneSetupPipelineLifecycle::prepare(context, engine, config);
 		RuntimeLegacyExperimentLifecycle::prepare(context, legacyExperiments, config);
-		prepareSceneAsset(context, config);
+		if (!prepareSceneAsset(context, config)
+			&& config.loadPolicy == GLengine::Serialization::LoadPolicy::EditorStrict)
+		{
+			return false;
+		}
 
 		RuntimeSceneSetupReport::reportRendererPrepared();
+		return true;
 	}
 }

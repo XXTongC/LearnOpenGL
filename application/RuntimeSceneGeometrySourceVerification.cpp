@@ -66,7 +66,14 @@
 #include "../third_party/glm/glm.hpp"
 #include "../third_party/glm/gtc/matrix_transform.hpp"
 #include "AppRuntimeContext.h"
+#include "RuntimeEditorLifecycleState.h"
+#include "RuntimeVerificationArgs.h"
+#include "RuntimeApplicationConfig.h"
+#include "RuntimeContentConfigPolicy.h"
+#include "RuntimeContentLifecycleConfig.h"
+#include "RuntimeSceneAssetPreparation.h"
 #include "RuntimeReloadTransaction.h"
+
 #include "RuntimeSceneDocumentReload.h"
 #include "RuntimeSolarSystemVerification.h"
 #include "RuntimeVerificationOutcome.h"
@@ -4088,7 +4095,7 @@ namespace
 		const bool documentEqualOk = openAOk && openedA.asset() == documentA;
 
 		const SceneDocumentReloadStats reloadA = openAOk
-			? GL_RUNTIME::reloadSceneFromDocument(context, openedA.asset(), true)
+			? GL_RUNTIME::reloadSceneFromDocument(context, openedA.asset(), true, GL_RUNTIME::LoadPolicy::VerificationCompat)
 			: SceneDocumentReloadStats{};
 		const bool buildAOk = reloadA.ok
 			&& reloadA.worldMeshes == 2
@@ -4156,7 +4163,7 @@ namespace
 			const GL_EDITOR::DocumentGeneration generationBeforeReloadB =
 				GL_EDITOR::sharedDocumentGeneration();
 			const SceneDocumentReloadStats reloadB = openBOk
-				? GL_RUNTIME::reloadSceneFromDocument(context, reopened, true)
+				? GL_RUNTIME::reloadSceneFromDocument(context, reopened, true, GL_RUNTIME::LoadPolicy::VerificationCompat)
 				: SceneDocumentReloadStats{};
 			reloadBOk = reloadB.ok
 				&& reloadB.worldMeshes == 2
@@ -4398,8 +4405,8 @@ namespace
 			Attempt result{};
 			const auto sceneBefore = context.renderResources.sceneOffScreen();
 			const int assetsBefore = liveRegistry != nullptr ? liveRegistry->count() : 0;
-			ReloadTransaction transaction(context);
-			transaction.setStrict(strict);
+			ReloadTransaction transaction(context, strict ? GL_RUNTIME::LoadPolicy::EditorStrict
+				: GL_RUNTIME::LoadPolicy::VerificationCompat);
 			const bool prepared = transaction.prepare(document, true);
 			if (prepared)
 			{
@@ -6141,7 +6148,23 @@ namespace
 			}
 		}
 
-		const bool passed = objectParentWeak
+		// Adapter resources are owned by their actors, with no owning back edge.
+		std::weak_ptr<Camera> cameraWeak;
+		std::weak_ptr<GLframework::PointLight> lightWeak;
+		bool retained = false;
+		{
+			auto camera = std::make_shared<PerspectiveCamera>(glm::vec3(0, 0, 5));
+			auto light = std::make_shared<GLframework::PointLight>();
+			cameraWeak = camera;
+			lightWeak = light;
+			GLengine::CameraActor cameraActor(camera);
+			GLengine::LightActor lightActor(light);
+			camera.reset();
+			light.reset();
+			retained = !cameraWeak.expired() && !lightWeak.expired();
+		}
+		const bool adapterLifetime = retained && cameraWeak.expired() && lightWeak.expired();
+		const bool passed = adapterLifetime && objectParentWeak
 			&& childOwnedByParent
 			&& orphanAfterParentReset
 			&& sceneOwnsChain
@@ -6160,6 +6183,7 @@ namespace
 			+ ", componentChildDestructionDetaches=" + yesNo(componentChildDestructionDetaches)
 			+ ", componentCycleRejected=" + yesNo(componentCycleRejected)
 			+ ", componentReparentMovesChild=" + yesNo(componentReparentMovesChild)
+			+ ", adapterLifetime=" + yesNo(adapterLifetime)
 			+ ", worldReleaseFreesMirror=" + yesNo(worldReleaseFreesMirror)
 			+ ", passed=" + yesNo(passed));
 		if (!passed)
@@ -10461,6 +10485,11 @@ namespace
 		bool batchEscapeRollbackOk = false;
 		bool historyCleanAfterEscapeOk = false;
 		bool unchangedNoCommandOk = false;
+		bool batchAxisEditOk = false;
+		bool batchBinaryReopenOk = false;
+		bool batchUndoRedoAfterSaveOk = false;
+		bool batchReleaseDuringUndoOk = false;
+		bool batchStaleDuringEditOk = false;
 		bool batchPersistReopenOk = false;
 		std::string persistDebug;
 		double perfBatchMs = 0.0;
@@ -11228,11 +11257,12 @@ namespace
 		// ---- 12. save -> reopen: batch edits persist through the document projection ----
 		{
 			const std::string probePath = "out/editor_batch_edit_probe.scene";
-			GL_EDITOR::EditCommandStack persistStack{};
-			GL_EDITOR::EditTransactionLog persistTransactions{};
+			GL_RUNTIME::RuntimeEditorLifecycleState persistState{};
+			auto& persistStack = persistState.editCommands();
+			auto& persistTransactions = persistState.editTransactions();
 			GL_EDITOR::PendingBatchEdit persistPending{};
 			GL_EDITOR::BatchEditBridge persistBridge{ &persistStack, &persistTransactions, &persistPending };
-			GL_EDITOR::EditorDocument document(&persistTransactions);
+			auto& document = persistState.editorDocument();
 			std::string documentError;
 			const bool documentReady = document.newDocument("Editor Batch Edit Persist Probe", &documentError);
 			SceneAsset& asset = document.sceneAsset();
@@ -11372,6 +11402,7 @@ namespace
 					GL_EDITOR::captureLightAndCameraFieldsIntoDocument(persistWorld, document.sceneAsset());
 				std::string saveError;
 				const bool saved = document.save(probePath, &saveError);
+#include "EditorBatchBoundaryVerification.inl"
 
 				GL_EDITOR::EditTransactionLog reopenedTransactions{};
 				GL_EDITOR::EditorDocument reopened(&reopenedTransactions);
@@ -11444,7 +11475,9 @@ namespace
 			&& batchDirtyClearedByUndoOk && syncFinalizeMatchesLegacyOk && transactionBatchOk
 			&& batchLightAppliedOk && batchCameraAppliedOk && mixedTypeGroupsOk && readonlyBatchDisabledOk
 			&& invalidKeepsValueOk && staleCallbackRejectedOk && failureRollbackOk
-			&& batchEscapeRollbackOk && historyCleanAfterEscapeOk && unchangedNoCommandOk && batchPersistReopenOk;
+			&& batchEscapeRollbackOk && historyCleanAfterEscapeOk && unchangedNoCommandOk
+			&& batchAxisEditOk && batchBinaryReopenOk && batchUndoRedoAfterSaveOk
+			&& batchReleaseDuringUndoOk && batchStaleDuringEditOk && batchPersistReopenOk;
 		reportLine(std::string("Editor batch edit persist detail: ") + persistDebug);
 		reportLine(std::string("Editor batch edit stats: batchTargets=") + std::to_string(batchTargetCount)
 			+ ", batchTransformApplied=" + yesNo(batchTransformAppliedOk)
@@ -11463,6 +11496,11 @@ namespace
 			+ ", batchEscapeRollback=" + yesNo(batchEscapeRollbackOk)
 			+ ", historyCleanAfterEscape=" + yesNo(historyCleanAfterEscapeOk)
 			+ ", unchangedNoCommand=" + yesNo(unchangedNoCommandOk)
+			+ ", batchAxisEdit=" + yesNo(batchAxisEditOk)
+			+ ", batchBinaryReopen=" + yesNo(batchBinaryReopenOk)
+			+ ", batchUndoRedoAfterSave=" + yesNo(batchUndoRedoAfterSaveOk)
+			+ ", batchReleaseDuringUndo=" + yesNo(batchReleaseDuringUndoOk)
+			+ ", batchStaleDuringEdit=" + yesNo(batchStaleDuringEditOk)
 			+ ", batchPersistReopen=" + yesNo(batchPersistReopenOk)
 			+ ", perfBatchMs=" + std::to_string(perfBatchMs)
 			+ ", passed=" + yesNo(passed));
@@ -11473,6 +11511,12 @@ namespace
 	}
 }
 
+namespace
+{
+#include "EditorLoadPolicyVerification.inl"
+#include "EditorDocumentVerification.inl"
+#include "EditorBoxSelectionVerification.inl"
+}
 namespace GL_RUNTIME
 {
 	void RuntimeSceneGeometrySourceVerification::reportPreparedScene(
@@ -11480,6 +11524,10 @@ namespace GL_RUNTIME
 		const RuntimeVerificationConfig& config
 	)
 	{
+		if (config.scene.enableEditorBoxSelection) reportEditorBoxSelection(context);
+		if (config.scene.enableAssetExport) reportSceneAssetExport();
+		if (config.scene.enableEditorCommands) reportEditorCommands();
+		if (config.scene.enableAssetLoadPolicy) reportSceneAssetLoadPolicy(context);
 		if (config.scene.enableAssetRoundTrip)
 		{
 			reportSceneAssetRoundTrip();

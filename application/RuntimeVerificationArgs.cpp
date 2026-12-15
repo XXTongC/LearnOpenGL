@@ -86,6 +86,10 @@ bool sceneWorldMatrix{ false };
 		bool sceneIds{ false };
 		bool sceneEditorStructure{ false };
 		bool sceneEditorProperties{ false };
+		bool sceneAssetExport{ false };
+		bool sceneAssetLoadPolicy{ false };
+		bool sceneEditorBoxSelection{ false };
+		bool sceneEditorCommands{ false };
 		bool sceneEditorBatchEdit{ false };
 	};
 
@@ -156,6 +160,10 @@ bool sceneWorldMatrix{ false };
 		{ .argument = "--verify-scene-ids", .capturePath = "out/scene_ids_verification.ppm", .sceneIds = true },
 		{ .argument = "--verify-editor-structure", .capturePath = "out/editor_structure_verification.ppm", .sceneEditorStructure = true },
 		{ .argument = "--verify-editor-properties", .capturePath = "out/editor_properties_verification.ppm", .sceneEditorProperties = true },
+		{ .argument = "--verify-scene-asset-export", .capturePath = "out/scene-asset-export_verification.ppm", .sceneAssetExport = true },
+		{ .argument = "--verify-scene-asset-load-policy", .capturePath = "out/scene-asset-load-policy_verification.ppm", .sceneAssetLoadPolicy = true },
+		{ .argument = "--verify-editor-box-selection", .capturePath = "out/editor-box-selection_verification.ppm", .sceneEditorBoxSelection = true },
+		{ .argument = "--verify-editor-commands", .capturePath = "out/editor-commands_verification.ppm", .sceneEditorCommands = true },
 		{ .argument = "--verify-editor-batch-edit", .capturePath = "out/editor_batch_edit_verification.ppm", .sceneEditorBatchEdit = true },
 		{ .argument = "--verify-scene-reload-failure", .capturePath = "out/scene_reload_failure_verification.ppm", .sceneReloadFailure = true },
 		{ "--verify-solar-system", "out/solar_system_verification.ppm", OptionSolarSystemScene },
@@ -321,6 +329,10 @@ scene.enableSceneWorldMatrix |= mode.sceneWorldMatrix;
 		scene.enableSceneIds |= mode.sceneIds;
 		scene.enableEditorStructure |= mode.sceneEditorStructure;
 		scene.enableEditorProperties |= mode.sceneEditorProperties;
+		scene.enableAssetExport |= mode.sceneAssetExport;
+		scene.enableAssetLoadPolicy |= mode.sceneAssetLoadPolicy;
+		scene.enableEditorBoxSelection |= mode.sceneEditorBoxSelection;
+		scene.enableEditorCommands |= mode.sceneEditorCommands;
 		scene.enableEditorBatchEdit |= mode.sceneEditorBatchEdit;
 	}
 
@@ -436,6 +448,11 @@ scene.enableSceneWorldMatrix |= mode.sceneWorldMatrix;
 		for (int index = 1; index < argc; ++index)
 		{
 			const std::string argument = argv[index];
+			if (argument == "--strict-scene-load")
+			{
+				config.strictSceneLoad = true;
+				continue;
+			}
 			if (argument == "--use-world-scene-builder")
 			{
 				config.useWorldSceneBuilder = true;

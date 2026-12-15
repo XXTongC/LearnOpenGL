@@ -165,7 +165,8 @@ bool GL_RUNTIME::applyDocumentCamera(
 GL_RUNTIME::SceneDocumentReloadStats GL_RUNTIME::reloadSceneFromDocument(
 	GLframework::AppRuntimeContext& context,
 	const GLengine::Serialization::SceneAsset& asset,
-	bool replaceRenderScene
+	bool replaceRenderScene,
+	LoadPolicy policy
 )
 {
 	SceneDocumentReloadStats stats{};
@@ -191,7 +192,7 @@ GL_RUNTIME::SceneDocumentReloadStats GL_RUNTIME::reloadSceneFromDocument(
 	// staging World/Scene/registry; the live document is replaced by a single
 	// non-failing commit (02 §9.1). A preparation failure leaves the previous
 	// scene fully intact and reports the error.
-	ReloadTransaction transaction(context);
+	ReloadTransaction transaction(context, policy);
 	if (!transaction.prepare(asset, replaceRenderScene))
 	{
 		stats.error = transaction.stats().error;

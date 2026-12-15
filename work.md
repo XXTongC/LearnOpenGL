@@ -11940,3 +11940,11 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
   - `README.md`：状态行后追加“文档收尾对账（2026-12-15）”blockquote；06 索引补 F5-6（§8.15）/ISS-E41（§8.16）/ISS-E42。
 - 校验：edit-system\docs 全部 .md 保持 UTF-8 无 BOM + CRLF；表格列数校验通过（03 §2 各表、05 总表、06 §1/§3）；所有引用的断言名与 `verify_scene_641.log` 对过（补正 E13 的 instanced-mesh 断言名）。
 - 无 C++ 改动、无构建、无验证重跑；git 仅本轮 work.md/worked.md 记录追加并提交推送。
+
+### 2026-12-16 编辑系统遗留任务与 M2 框选（第 643 轮）
+
+- 按外部 `edit-system/docs/03-plan-and-progress.md` 第 642 轮差异清单继续实现。编辑器严格加载先准备再接管，失败保留场景与历史。命令行默认兼容，`--strict-scene-load` 遇缺失文件退出 -1。成功打开的可编辑场景绑定同一文档。
+- 保存改为先投影、再原子写盘、最后更新保存点和视口相机。预览不进入自动保存。新增非法父路径、临时文件冲突、保存后撤销删除灯光并再次落盘、失效选择与组合回滚测试。GUI 撤销使用命令栈，相机使用 EditGesture。
+- 实现 Shift 拖动或 Edit → Box select、Ctrl 切换、对象选择历史、多个子树组合删除与撤销。批量编辑支持混合值单轴输入，补二进制重开、保存后撤销重做和目标释放测试。实测两球框选后将 X 设为 0，文件中 Y 分别保持 0 和 0.5。保存后 Ctrl+Z 一步恢复两个对象，Ctrl+Y 回到保存点。
+- 修复 x64 Release C++20 及链接配置，日志线程在锁外写盘。VS 2022 Debug 与 Release 均构建成功。各自场景验证 34/34、PBR 34/34，最终本机日志 `audit/run/{verify_scene,verify_pbr,release_scene,release_pbr}_645.log`。新增 editor-commands、scene-asset-export、scene-asset-load-policy、editor-box-selection 四个模式。
+- 限制。仓库只有调试版 Assimp 和 zlib，优化版 Release 匹配 /MDd。未重采或比对 8 条 solar 图像，未逐项重跑完整 GUI 清单。框选按投影包围盒相交。材质、逐实例、视觉一致拾取和 Object 与 Component 联合选择留在后续范围。外部计划、问题和验证记录已同步。

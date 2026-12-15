@@ -21,8 +21,8 @@ namespace GL_RUNTIME
 		return GL_EDITOR::advanceSharedDocumentGeneration();
 	}
 
-	ReloadTransaction::ReloadTransaction(GLframework::AppRuntimeContext& context)
-		: mContext(context)
+	ReloadTransaction::ReloadTransaction(GLframework::AppRuntimeContext& context, LoadPolicy policy)
+		: mContext(context), mPolicy(policy)
 	{
 	}
 
@@ -76,20 +76,16 @@ namespace GL_RUNTIME
 		GLengine::Serialization::SceneAssetBuildContext buildContext{};
 		buildContext.renderer = renderer;
 		buildContext.assets = mStagingRegistry.get();
+		buildContext.loadPolicy = mPolicy;
 
 		GLengine::Serialization::SceneAssetBuildStats buildStats{};
 		std::string error;
-		if (!GLengine::Serialization::SceneAssetWorldBuilder::build(
+		const bool built = GLengine::Serialization::SceneAssetWorldBuilder::build(
 			asset,
 			*mPrepared->world,
 			buildContext,
 			&buildStats,
-			&error))
-		{
-			mStats.error = error.empty() ? std::string("scene document build failed") : error;
-			abort();
-			return false;
-		}
+			&error);
 
 		mStats.actors = buildStats.actorsCreated;
 		mStats.meshes = buildStats.meshesCreated;
@@ -97,34 +93,19 @@ namespace GL_RUNTIME
 		mStats.cameras = buildStats.camerasCreated;
 		mStats.skippedMeshes = buildStats.skippedMeshes;
 		mStats.unsupportedObjects = buildStats.unsupportedObjects;
+		mStats.unsupportedLights = buildStats.unsupportedLights;
+		mStats.unsupportedCameras = buildStats.unsupportedCameras;
 		mStats.unsupportedMaterials = buildStats.unsupportedMaterials;
 		mStats.materialErrors = buildStats.materialErrors;
 		mStats.missingTextures = buildStats.missingTextures;
 		mStats.unresolvedRefs = buildStats.unresolvedRefs;
 		mStats.assetMissingFiles = buildStats.assetMissingFiles;
-		mStats.strict = mStrict;
-
-		// Strict policy (AC-E5): reject a document that would only degrade. The
-		// staging world/scene/registry are dropped by abort(), so the live
-		// document keeps every object, descriptor and rendered pixel.
-		if (mStrict
-			&& (buildStats.skippedMeshes > 0
-				|| buildStats.unsupportedObjects > 0
-				|| buildStats.unsupportedMaterials > 0
-				|| buildStats.materialErrors > 0
-				|| buildStats.missingTextures > 0
-				|| buildStats.unresolvedRefs > 0
-				|| buildStats.assetMissingFiles > 0))
+		mStats.assetErrors = buildStats.assetErrors;
+		mStats.strict = mPolicy == LoadPolicy::EditorStrict;
+		if (!built)
 		{
-			mStats.strictRejected = true;
-			mStats.error = "strict reload rejected the document: skippedMeshes="
-				+ std::to_string(buildStats.skippedMeshes)
-				+ " unsupportedObjects=" + std::to_string(buildStats.unsupportedObjects)
-				+ " unsupportedMaterials=" + std::to_string(buildStats.unsupportedMaterials)
-				+ " materialErrors=" + std::to_string(buildStats.materialErrors)
-				+ " missingTextures=" + std::to_string(buildStats.missingTextures)
-				+ " unresolvedRefs=" + std::to_string(buildStats.unresolvedRefs)
-				+ " assetMissingFiles=" + std::to_string(buildStats.assetMissingFiles);
+			mStats.strictRejected = mStats.strict;
+			mStats.error = error.empty() ? std::string("scene document build failed") : error;
 			abort();
 			return false;
 		}
@@ -223,16 +204,6 @@ namespace GL_RUNTIME
 			}
 		}
 		return true;
-	}
-
-	void ReloadTransaction::setStrict(bool strict)
-	{
-		mStrict = strict;
-	}
-
-	bool ReloadTransaction::strict() const
-	{
-		return mStrict;
 	}
 
 	void ReloadTransaction::abort()

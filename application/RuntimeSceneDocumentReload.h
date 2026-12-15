@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <string>
 
-#include "../engine/serialization/SceneAsset.h"
+#include "../engine/serialization/SceneAssetWorldBuilder.h"
 
 namespace GLframework
 {
@@ -12,6 +12,8 @@ namespace GLframework
 
 namespace GL_RUNTIME
 {
+	using GLengine::Serialization::LoadPolicy;
+
 	// 保存/加载后场景重建与相机复位的统计结果（P3-4 / AC-3）。
 	struct SceneDocumentReloadStats
 	{
@@ -62,6 +64,7 @@ namespace GL_RUNTIME
 	SceneDocumentReloadStats reloadSceneFromDocument(
 		GLframework::AppRuntimeContext& context,
 		const GLengine::Serialization::SceneAsset& asset,
-		bool replaceRenderScene
+		bool replaceRenderScene,
+		LoadPolicy policy = LoadPolicy::EditorStrict
 	);
 }

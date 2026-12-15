@@ -1,10 +1,12 @@
 #include "RuntimeApplicationStartupLifecycle.h"
 
+#include "RuntimeApplicationConfig.h"
 #include "RuntimeApplicationContentStartupLifecycle.h"
 #include "RuntimeApplicationEditorStartupLifecycle.h"
 #include "RuntimeApplicationEngineStartupLifecycle.h"
 #include "RuntimeApplicationFrameStartupLifecycle.h"
 #include "RuntimeApplicationGraphicsStartupLifecycle.h"
+#include "RuntimeApplicationShutdownLifecycle.h"
 #include "RuntimeApplicationWindowStartupLifecycle.h"
 #include "RuntimeWindowLifecycleTypes.h"
 
@@ -31,6 +33,9 @@ namespace GL_RUNTIME
 			RuntimeApplicationWindowStartupLifecycle::captureWindowSnapshot();
 		if (!RuntimeApplicationContentStartupLifecycle::prepareContent(state, config, window))
 		{
+			// Bootstrapper skips shutdown callbacks when initialization fails.
+			RuntimeApplicationShutdownLifecycle::cleanup(state, config.verification);
+			RuntimeApplicationShutdownLifecycle::destroy();
 			return false;
 		}
 

@@ -789,7 +789,7 @@ namespace GL_EDITOR
 		}
 
 		int maxObjectId = 0;
-		for (const GLengine::Serialization::SceneAssetObject& object : keptObjects)
+		for (const GLengine::Serialization::SceneAssetObject& object : asset.objects)
 		{
 			maxObjectId = std::max(maxObjectId, object.id);
 		}
@@ -970,13 +970,18 @@ namespace GL_EDITOR
 		}
 		asset.objects = std::move(keptObjects);
 
-		for (GLengine::Serialization::SceneAssetLight& light : asset.lights)
+		int previousMaxLight = 0;
+		std::vector<GLengine::Serialization::SceneAssetLight> keptLights;
+		for (auto& light : asset.lights)
 		{
+			previousMaxLight = std::max(previousMaxLight, light.id);
 			const GLengine::SceneComponent* root = findRootForRow(light.actorPersistentId, light.rootPersistentId, "light", light.id);
 			const GLengine::Actor* actor = root != nullptr ? root->getOwner() : nullptr;
 			if (root == nullptr || actor == nullptr || !matchedActors.insert(actor).second)
 			{
 				++stats.lightsMissing;
+				if (light.className != "PointLight" && light.className != "DirectionalLight")
+					keptLights.push_back(light);
 				continue;
 			}
 			liveRootByOwner[ownerKey("light", light.id)] = root;
@@ -988,7 +993,9 @@ namespace GL_EDITOR
 			writeExplicitActorId(light.actorPersistentId, actor, "light", light.id);
 			writeExplicitRootId(light.rootPersistentId, root, "light", light.id);
 			++stats.lightsSynced;
+			keptLights.push_back(light);
 		}
+		asset.lights = std::move(keptLights);
 
 		for (GLengine::Serialization::SceneAssetCamera& camera : asset.cameras)
 		{
@@ -1077,9 +1084,9 @@ namespace GL_EDITOR
 		// of every row, otherwise move it past the largest live id. Deleting the
 		// row with the largest id therefore never recycles that id.
 		{
-			int maxObjectId2 = 0;
+			int maxObjectId2 = maxObjectId;
 			for (const GLengine::Serialization::SceneAssetObject& object : asset.objects) { maxObjectId2 = std::max(maxObjectId2, object.id); }
-			int maxLightId = 0;
+			int maxLightId = previousMaxLight;
 			for (const GLengine::Serialization::SceneAssetLight& light : asset.lights) { maxLightId = std::max(maxLightId, light.id); }
 			int maxCameraId = 0;
 			for (const GLengine::Serialization::SceneAssetCamera& camera : asset.cameras) { maxCameraId = std::max(maxCameraId, camera.id); }
@@ -1985,6 +1992,18 @@ namespace GL_EDITOR
 		return discardPendingCameraEdit(*bridge.pending);
 	}
 
+	void syncViewportPosition(GLengine::World& world,
+		const GLengine::Serialization::SceneAssetCamera& row, const glm::vec3& position)
+	{
+		const auto id = row.rootPersistentId.empty()
+			? GLengine::Serialization::defaultSceneAssetRootPersistentId("camera", row.id)
+			: row.rootPersistentId;
+		if (auto* component = findCameraComponentByPersistentId(world, id))
+		{
+			if (auto* camera = component->getCamera()) camera->mPosition = position;
+		}
+	}
+
 	WorldPropertyWriteBackStats captureLightAndCameraFieldsIntoDocument(
 		GLengine::World& world,
 		GLengine::Serialization::SceneAsset& asset)
@@ -2009,12 +2028,9 @@ namespace GL_EDITOR
 
 		for (GLengine::Serialization::SceneAssetLight& light : asset.lights)
 		{
-			const std::string idSegment = std::to_string(light.id);
-			const std::string persistentId = GLengine::makePersistentId(
-				"component",
-				GLengine::PersistentIdSource::PresetAssigned,
-				"scene-asset",
-				{ "light", idSegment });
+			const std::string persistentId = light.rootPersistentId.empty()
+				? GLengine::Serialization::defaultSceneAssetRootPersistentId("light", light.id)
+				: light.rootPersistentId;
 			const auto found = componentsByPersistentId.find(persistentId);
 			auto* lightComponent = (found != componentsByPersistentId.end() && found->second != nullptr)
 				? dynamic_cast<GLengine::LightComponent*>(found->second)
@@ -2046,12 +2062,9 @@ namespace GL_EDITOR
 
 		for (GLengine::Serialization::SceneAssetCamera& camera : asset.cameras)
 		{
-			const std::string idSegment = std::to_string(camera.id);
-			const std::string persistentId = GLengine::makePersistentId(
-				"component",
-				GLengine::PersistentIdSource::PresetAssigned,
-				"scene-asset",
-				{ "camera", idSegment });
+			const std::string persistentId = camera.rootPersistentId.empty()
+				? GLengine::Serialization::defaultSceneAssetRootPersistentId("camera", camera.id)
+				: camera.rootPersistentId;
 			const auto found = componentsByPersistentId.find(persistentId);
 			auto* cameraComponent = (found != componentsByPersistentId.end() && found->second != nullptr)
 				? dynamic_cast<GLengine::CameraComponent*>(found->second)

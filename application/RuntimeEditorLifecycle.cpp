@@ -130,21 +130,31 @@ namespace
 		for (const GL_EDITOR::EditorPointerEvent& click : clicks)
 		{
 			const GL_EDITOR::PickFrame& frame = router.pickFrame();
-			GL_EDITOR::EditorPickClickOutcome outcome{};
-			if (!frame.valid)
-			{
-				// A document swap or a lost frame invalidates the snapshot; the
-				// click is dropped as Invalid and must never clear the selection.
-				outcome.result.status = GL_EDITOR::ResolveStatus::Invalid;
-				outcome.result.reason = "pick-frame-invalid";
-			}
-			else
-			{
-				const std::shared_ptr<GLframework::Scene> scene = context.renderResources.sceneOffScreen();
-				outcome = GL_EDITOR::pickSceneAt(frame, click.x, click.y, scene);
-			}
-
 			const bool ctrl = (click.mods & GLFW_MOD_CONTROL) != 0;
+			if (!frame.valid || click.frameId != frame.frameId || frame.documentGeneration != selection.documentGeneration)
+			{
+				state.setEditStatus("Pick ignored (stale frame)");
+				continue;
+			}
+			const auto scene = context.renderResources.sceneOffScreen();
+			if (click.action == GL_EDITOR::EditorPointerAction::BoxCompleted)
+			{
+				const auto capture = router.captureState();
+				if (capture.uiCaptured || !capture.windowFocused || !capture.contentValid) continue;
+				std::vector<GL_EDITOR::EditorPickCandidate> candidates;
+				std::string error;
+				if (!GL_EDITOR::collectScenePickCandidates(scene, frame.documentGeneration, candidates, &error))
+				{
+					state.setEditStatus("Box selection ignored (" + error + ")");
+					continue;
+				}
+				const auto result = GL_EDITOR::pickBox(frame, click.box, candidates);
+				const bool changed = GL_EDITOR::applyViewportBox(selection, result, ctrl);
+				state.setEditStatus(changed ? "Box selection (" + std::to_string(selection.objectSelection.selectionCount()) + " selected)"
+					: "Box selection unchanged");
+				continue;
+			}
+			const auto outcome = GL_EDITOR::pickSceneAt(frame, click.x, click.y, scene);
 			const GL_EDITOR::ViewportPickEffect effect = selection.objectSelection.applyViewportPick(
 				outcome.result,
 				outcome.object,
@@ -185,8 +195,7 @@ namespace
 
 			if (effect != GL_EDITOR::ViewportPickEffect::Kept)
 			{
-				// Selection changes are not undoable; the panels follow the model
-				// through its change listeners.
+				GL_EDITOR::syncObjectSelection(selection);
 				LogInfo("Editor viewport " + std::string(effect == GL_EDITOR::ViewportPickEffect::Replaced ? "replace"
 					: effect == GL_EDITOR::ViewportPickEffect::Toggled ? "toggle" : "clear")
 					+ " selection (count=" + std::to_string(selection.objectSelection.selectionCount()) + ")");
@@ -409,7 +418,8 @@ namespace GL_RUNTIME
 					inputRouter.setCaptureState(GL_EDITOR::EditorInputCaptureState{
 						io.WantCaptureMouse,
 						windowFocused,
-						config.window != nullptr
+						config.window != nullptr,
+						!RuntimeSolarSystemVerification::isActive()
 					});
 					inputRouter.setDocumentGeneration(GL_EDITOR::sharedDocumentGeneration());
 
@@ -489,6 +499,7 @@ namespace GL_RUNTIME
 						state.applyPendingEditorUiModuleReconfiguration();
 						drawEditorSelectionOverlay(context, state);
 						drawEditorGizmoOverlay(context, state);
+						GL_EDITOR::drawSelectionRect(inputRouter.boxRect());
 					}
 
 					// Snapshot the frame that is being displayed so a click in

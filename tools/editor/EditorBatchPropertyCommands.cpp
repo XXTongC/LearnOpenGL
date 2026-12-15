@@ -45,118 +45,35 @@ namespace
 		return "SceneComponent";
 	}
 
-	GLengine::SceneComponent* findSceneComponentByPersistentId(GLengine::World& world, const std::string& persistentId)
+	// Resolve even ID-less targets against live components. A previous write
+	// in this very batch may have destroyed the owner of the next target.
+	template <class Component>
+	Component* resolveBatchTarget(GLengine::World* world, const std::string& persistentId,
+		Component* fallback, std::uint64_t objectId)
 	{
-		if (persistentId.empty())
+		if (!world)
+		{
+			return fallback;
+		}
+		auto* level = world->getPersistentLevel();
+		if (!level)
 		{
 			return nullptr;
 		}
-		GLengine::Level* level = world.getPersistentLevel();
-		if (level == nullptr)
+		for (const auto& actor : level->getActors())
 		{
-			return nullptr;
-		}
-		for (const std::unique_ptr<GLengine::Actor>& actor : level->getActors())
-		{
-			if (!actor)
+			if (!actor) continue;
+			for (const auto& candidate : actor->getComponents())
 			{
-				continue;
-			}
-			for (const std::unique_ptr<GLengine::ActorComponent>& candidate : actor->getComponents())
-			{
-				auto* sceneComponent = dynamic_cast<GLengine::SceneComponent*>(candidate.get());
-				if (sceneComponent != nullptr && sceneComponent->getPersistentId() == persistentId)
-				{
-					return sceneComponent;
-				}
-			}
-		}
-		return nullptr;
-	}
-
-	GLengine::LightComponent* findLightComponentByPersistentId(GLengine::World& world, const std::string& persistentId)
-	{
-		if (persistentId.empty())
-		{
-			return nullptr;
-		}
-		GLengine::Level* level = world.getPersistentLevel();
-		if (level == nullptr)
-		{
-			return nullptr;
-		}
-		for (const std::unique_ptr<GLengine::Actor>& actor : level->getActors())
-		{
-			if (!actor)
-			{
-				continue;
-			}
-			for (const std::unique_ptr<GLengine::ActorComponent>& candidate : actor->getComponents())
-			{
-				auto* lightComponent = dynamic_cast<GLengine::LightComponent*>(candidate.get());
-				if (lightComponent != nullptr && lightComponent->getPersistentId() == persistentId)
-				{
-					return lightComponent;
-				}
+				auto* component = dynamic_cast<Component*>(candidate.get());
+				if (!component) continue;
+				const bool matches = !persistentId.empty()
+					? component->getPersistentId() == persistentId
+					: component == fallback && (!objectId || component->getObjectId() == objectId);
+				if (matches) return component;
 			}
 		}
 		return nullptr;
-	}
-
-	GLengine::CameraComponent* findCameraComponentByPersistentId(GLengine::World& world, const std::string& persistentId)
-	{
-		if (persistentId.empty())
-		{
-			return nullptr;
-		}
-		GLengine::Level* level = world.getPersistentLevel();
-		if (level == nullptr)
-		{
-			return nullptr;
-		}
-		for (const std::unique_ptr<GLengine::Actor>& actor : level->getActors())
-		{
-			if (!actor)
-			{
-				continue;
-			}
-			for (const std::unique_ptr<GLengine::ActorComponent>& candidate : actor->getComponents())
-			{
-				auto* cameraComponent = dynamic_cast<GLengine::CameraComponent*>(candidate.get());
-				if (cameraComponent != nullptr && cameraComponent->getPersistentId() == persistentId)
-				{
-					return cameraComponent;
-				}
-			}
-		}
-		return nullptr;
-	}
-
-	GLengine::SceneComponent* resolveSceneComponentTarget(GLengine::World* world, const std::string& persistentId, GLengine::SceneComponent* fallback)
-	{
-		if (!persistentId.empty() && world != nullptr)
-		{
-			return findSceneComponentByPersistentId(*world, persistentId);
-		}
-		return fallback;
-	}
-
-	GLengine::LightComponent* resolveLightTarget(GLengine::World* world, const std::string& persistentId, GLengine::LightComponent* fallback)
-	{
-		if (!persistentId.empty() && world != nullptr)
-		{
-			return findLightComponentByPersistentId(*world, persistentId);
-		}
-		return fallback;
-	}
-
-	GLengine::CameraComponent* resolveCameraTarget(GLengine::World* world, const std::string& persistentId, GLengine::CameraComponent* fallback)
-	{
-		if (!persistentId.empty() && world != nullptr)
-		{
-			return findCameraComponentByPersistentId(*world, persistentId);
-		}
-		return fallback;
 	}
 
 	std::string joinLabels(const std::vector<std::string>& labels, std::size_t maxCount)
@@ -181,13 +98,6 @@ namespace
 	bool finiteVector(const glm::vec3& value)
 	{
 		return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
-	}
-
-	bool vectorsEqual(const glm::vec3& lhs, const glm::vec3& rhs, float epsilon = 1.0e-6f)
-	{
-		return std::fabs(lhs.x - rhs.x) <= epsilon
-			&& std::fabs(lhs.y - rhs.y) <= epsilon
-			&& std::fabs(lhs.z - rhs.z) <= epsilon;
 	}
 
 	RelativeTransformField relativeFieldFor(BatchEditField field)
@@ -363,6 +273,8 @@ namespace
 		if (selection.kind == SelectionKind::Component)
 		{
 			frozen.components = getSelectedComponents(selection);
+			for (const auto* component : frozen.components)
+				frozen.componentIds.push_back(component ? component->getObjectId() : 0);
 		}
 		frozen.actor = selection.selectedActor;
 		frozen.camera = selection.selectedCamera;
@@ -417,6 +329,7 @@ namespace
 		value.typeName = target.typeName;
 		value.persistentId = target.persistentId;
 		value.component = target.component;
+		value.objectId = target.component ? target.component->getObjectId() : 0;
 		value.light = target.light;
 		value.camera = target.camera;
 		switch (batchEditGroup(field))
@@ -605,6 +518,7 @@ namespace
 		const std::string fieldPath = batchEditFieldPath(field);
 		const DocumentGeneration generation = pending.documentGeneration;
 		const std::string persistentId = target.persistentId;
+		const auto objectId = target.objectId;
 		if (group == BatchEditGroup::Transform)
 		{
 			const RelativeTransformField relativeField = relativeFieldFor(field);
@@ -612,13 +526,13 @@ namespace
 			const glm::vec3 afterValue = toGlmVec3(readRelativeTransformField(target.afterTransform, relativeField));
 			GLengine::SceneComponent* fallback = target.component;
 			GLengine::World* world = pending.world;
-			auto writeback = [world, generation, persistentId, fallback, field](const glm::vec3& value)
+			auto writeback = [world, generation, persistentId, fallback, objectId, field](const glm::vec3& value)
 			{
 				if (sharedDocumentGeneration() != generation)
 				{
 					return;
 				}
-				GLengine::SceneComponent* component = resolveSceneComponentTarget(world, persistentId, fallback);
+				auto* component = resolveBatchTarget(world, persistentId, fallback, objectId);
 				if (component == nullptr)
 				{
 					return;
@@ -630,7 +544,7 @@ namespace
 			log.recordVec3(
 				target.label,
 				target.typeName,
-				target.component != nullptr ? target.component->getObjectId() : 0,
+				objectId,
 				reinterpret_cast<std::uintptr_t>(target.component),
 				target.component,
 				fieldPath,
@@ -645,13 +559,13 @@ namespace
 			const glm::vec3 afterValue = lightFieldVector(field, target.afterLight);
 			GLengine::LightComponent* fallback = target.light;
 			GLengine::World* world = pending.world;
-			auto writeback = [world, generation, persistentId, fallback, field](const glm::vec3& value)
+			auto writeback = [world, generation, persistentId, fallback, objectId, field](const glm::vec3& value)
 			{
 				if (sharedDocumentGeneration() != generation)
 				{
 					return;
 				}
-				GLengine::LightComponent* component = resolveLightTarget(world, persistentId, fallback);
+				auto* component = resolveBatchTarget(world, persistentId, fallback, objectId);
 				if (component == nullptr)
 				{
 					return;
@@ -663,7 +577,7 @@ namespace
 			log.recordVec3(
 				target.label,
 				target.typeName,
-				target.component != nullptr ? target.component->getObjectId() : 0,
+				objectId,
 				reinterpret_cast<std::uintptr_t>(target.component),
 				target.component,
 				fieldPath,
@@ -676,13 +590,13 @@ namespace
 		const glm::vec3 afterValue = cameraFieldVector(field, target.afterCamera);
 		GLengine::CameraComponent* fallback = target.camera;
 		GLengine::World* world = pending.world;
-		auto writeback = [world, generation, persistentId, fallback, field](const glm::vec3& value)
+		auto writeback = [world, generation, persistentId, fallback, objectId, field](const glm::vec3& value)
 		{
 			if (sharedDocumentGeneration() != generation)
 			{
 				return;
 			}
-			GLengine::CameraComponent* component = resolveCameraTarget(world, persistentId, fallback);
+			auto* component = resolveBatchTarget(world, persistentId, fallback, objectId);
 			if (component == nullptr)
 			{
 				return;
@@ -694,7 +608,7 @@ namespace
 		log.recordVec3(
 			target.label,
 			target.typeName,
-			target.component != nullptr ? target.component->getObjectId() : 0,
+			objectId,
 			reinterpret_cast<std::uintptr_t>(target.component),
 			target.component,
 			fieldPath,
@@ -736,6 +650,7 @@ namespace
 				target.label = value.label;
 				target.persistentId = value.persistentId;
 				target.fallback = value.component;
+				target.objectId = value.objectId;
 				target.before = value.beforeTransform;
 				target.after = value.afterTransform;
 				targets.push_back(std::move(target));
@@ -756,6 +671,7 @@ namespace
 				target.label = value.label;
 				target.persistentId = value.persistentId;
 				target.fallback = value.light;
+				target.objectId = value.objectId;
 				target.before = value.beforeLight;
 				target.after = value.afterLight;
 				targets.push_back(std::move(target));
@@ -776,6 +692,7 @@ namespace
 				target.label = value.label;
 				target.persistentId = value.persistentId;
 				target.fallback = value.camera;
+				target.objectId = value.objectId;
 				target.before = value.beforeCamera;
 				target.after = value.afterCamera;
 				targets.push_back(std::move(target));
@@ -1262,9 +1179,13 @@ namespace GL_EDITOR
 					}
 					else if (batchEditFieldKind(field) == BatchFieldKind::Vector3)
 					{
-						if (!vectorsEqual(firstValue, value))
+						for (int axis = 0; axis < 3; ++axis)
 						{
-							mixed = true;
+							if (std::fabs(firstValue[axis] - value[axis]) > 1.0e-6f)
+							{
+								view.mixedAxes[axis] = true;
+								mixed = true;
+							}
 						}
 					}
 					else if (batchEditFieldKind(field) == BatchFieldKind::Bool)
@@ -1339,7 +1260,7 @@ namespace GL_EDITOR
 		{
 			return nullptr;
 		}
-		return resolveSceneComponentTarget(mWorld, target.persistentId, target.fallback);
+		return resolveBatchTarget(mWorld, target.persistentId, target.fallback, target.objectId);
 	}
 
 	bool EditorBatchSetRelativeTransformCommand::write(GLengine::SceneComponent& component, const GLengine::Transform& transform) const
@@ -1402,7 +1323,7 @@ namespace GL_EDITOR
 		{
 			return nullptr;
 		}
-		return resolveLightTarget(mWorld, target.persistentId, target.fallback);
+		return resolveBatchTarget(mWorld, target.persistentId, target.fallback, target.objectId);
 	}
 
 	bool EditorBatchSetLightFieldCommand::write(GLengine::LightComponent& component, const LightFieldSnapshot& snapshot) const
@@ -1466,7 +1387,7 @@ namespace GL_EDITOR
 		{
 			return nullptr;
 		}
-		return resolveCameraTarget(mWorld, target.persistentId, target.fallback);
+		return resolveBatchTarget(mWorld, target.persistentId, target.fallback, target.objectId);
 	}
 
 	bool EditorBatchSetCameraFieldCommand::write(GLengine::CameraComponent& component, const CameraFieldSnapshot& snapshot) const
@@ -1550,10 +1471,12 @@ namespace GL_EDITOR
 		GLengine::World* world,
 		bool engineWorldEditable,
 		BatchEditField field,
-		const glm::vec3& value)
+		const glm::vec3& value,
+		int axis)
 	{
 		PendingBatchEdit* pending = bridge.pending;
-		if (pending == nullptr || bridge.commands == nullptr)
+		if (pending == nullptr || bridge.commands == nullptr || axis < -1 || axis > 2
+			|| (axis >= 0 && batchEditFieldKind(field) != BatchFieldKind::Vector3))
 		{
 			return BatchEditOutcome::Invalid;
 		}
@@ -1576,7 +1499,7 @@ namespace GL_EDITOR
 					return settled;
 				}
 			}
-			else if (pending->field != field)
+			else if (pending->field != field || pending->axis != axis)
 			{
 				const BatchEditOutcome committed = commitPendingBatchEdit(bridge);
 				if (committed == BatchEditOutcome::Invalid || committed == BatchEditOutcome::Failed)
@@ -1630,6 +1553,7 @@ namespace GL_EDITOR
 			}
 			pending->active = true;
 			pending->field = field;
+			pending->axis = axis;
 			pending->selectionVersion = selection.selectionVersion;
 			pending->documentGeneration = generation;
 			pending->world = world;
@@ -1656,7 +1580,16 @@ namespace GL_EDITOR
 			target.afterTransform = target.beforeTransform;
 			target.afterLight = target.beforeLight;
 			target.afterCamera = target.beforeCamera;
-			writeFieldToValue(target, field, value);
+			// Merge the typed component with this target's own frozen vector.
+			// The other two values can differ between selected objects.
+			glm::vec3 requested = value;
+			if (axis >= 0)
+			{
+				requested = field == BatchEditField::LightColor ? target.beforeLight.color
+					: toGlmVec3(readRelativeTransformField(target.beforeTransform, relativeFieldFor(field)));
+				requested[axis] = value[axis];
+			}
+			writeFieldToValue(target, field, requested);
 		}
 		pending->requestedValue = value;
 
@@ -1697,7 +1630,6 @@ namespace GL_EDITOR
 			// Late callback from an older field/selection generation: rejected
 			// without reading or writing any target of the current selection.
 			++pending->staleCallbackCount;
-			pending->lastOutcome = BatchEditOutcome::Stale;
 			return BatchEditOutcome::Stale;
 		}
 		if (pending->documentGeneration != sharedDocumentGeneration())
@@ -1782,8 +1714,6 @@ namespace GL_EDITOR
 		GLengine::World* world,
 		bool engineWorldEditable)
 	{
-		(void)world;
-		(void)engineWorldEditable;
 		PendingBatchEdit* pending = bridge.pending;
 		if (pending == nullptr || !pending->active)
 		{
@@ -1797,6 +1727,24 @@ namespace GL_EDITOR
 		if (pending->selectionVersion == selection.selectionVersion)
 		{
 			return BatchEditOutcome::None;
+		}
+		// A hierarchy operation may have removed the frozen targets this frame.
+		// Compare against the live world before restoring any borrowed pointer.
+		const auto& saved = pending->frozenSelection;
+		bool live = engineWorldEditable && world && world == pending->world;
+		for (std::size_t i = 0; live && i < saved.components.size(); ++i)
+		{
+			live = resolveBatchTarget(world, {}, saved.components[i], saved.componentIds[i]) != nullptr;
+		}
+		for (const auto& target : pending->targets)
+		{
+			if (!live) break;
+			live = resolveBatchTarget(world, {}, target.component, target.objectId) != nullptr;
+		}
+		if (!live)
+		{
+			discardPendingBatchEdit(*pending);
+			return BatchEditOutcome::Discarded;
 		}
 		if (!pending->valid)
 		{

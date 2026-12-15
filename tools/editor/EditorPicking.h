@@ -60,6 +60,18 @@ namespace GL_EDITOR
 		std::uint64_t documentGeneration{ 0 };
 	};
 
+	// A box intersects the visible depth range, including occluded bounds.
+	// A host appears at most once, in scene traversal order.
+	struct EditorBoxPickResult
+	{
+		ResolveStatus status{ ResolveStatus::Invalid };
+		std::uint64_t generation{ 0 };
+		std::vector<std::shared_ptr<GLframework::Object>> objects{};
+	};
+
+	EditorBoxPickResult pickBox(const PickFrame& frame, const EditorRect& rect,
+		const std::vector<EditorPickCandidate>& candidates);
+
 	struct EditorPickHit
 	{
 		SelectionKey key{};

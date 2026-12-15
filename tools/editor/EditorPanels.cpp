@@ -1,4 +1,5 @@
 #include "EditorSelectionState.h"
+#include "EditorPicking.h"
 
 #include "../../engine/ActorAdapters.h"
 
@@ -8,7 +9,8 @@
 
 void GL_EDITOR::ensureSelectionIsInitialized(SelectionContext& selection, const std::shared_ptr<GLframework::Object>& defaultObject)
 {
-	if (selection.kind != SelectionKind::None) return;
+	// Only seed a fresh session. An explicit empty pick must stay empty.
+	if (selection.kind != SelectionKind::None || selection.selectionVersion != 0) return;
 	if (selection.objectSelection.selectionCount() != 0u) return;
 	if (defaultObject)
 	{
@@ -101,6 +103,11 @@ void GL_EDITOR::selectObject(SelectionContext& selection, const std::shared_ptr<
 		return;
 	}
 	selection.objectSelection.selectObject(object, SelectionSource::Hierarchy);
+	syncObjectSelection(selection);
+}
+
+void GL_EDITOR::syncObjectSelection(SelectionContext& selection)
+{
 	syncLegacyObjectSelection(selection);
 	selection.selectedShadow.reset();
 	selection.selectedCamera = nullptr;
@@ -110,6 +117,29 @@ void GL_EDITOR::selectObject(SelectionContext& selection, const std::shared_ptr<
 	clearComponentSelection(selection);
 }
 
+bool GL_EDITOR::applyViewportBox(SelectionContext& selection, const EditorBoxPickResult& result, bool toggle)
+{
+	if (result.generation != selection.documentGeneration || result.generation != selection.objectSelection.generation())
+		return false;
+	if (result.status == ResolveStatus::Miss && !toggle)
+	{
+		if (selection.kind == SelectionKind::None && !selection.objectSelection.selectionCount()) return false;
+		selection.objectSelection.clear(SelectionSource::Viewport);
+	}
+	else if (result.status != ResolveStatus::Hit || result.objects.empty()
+		|| !selection.objectSelection.selectObjects(result.objects, toggle, SelectionSource::Viewport))
+		return false;
+	syncObjectSelection(selection);
+	return true;
+}
+
+bool GL_EDITOR::navigateObjectSelection(SelectionContext& selection, bool forward)
+{
+	if (!selection.objectSelection.navigate(forward)) return false;
+	syncObjectSelection(selection);
+	return true;
+}
+
 void GL_EDITOR::toggleObjectSelection(SelectionContext& selection, const std::shared_ptr<GLframework::Object>& object)
 {
 	if (!object)
@@ -117,8 +147,7 @@ void GL_EDITOR::toggleObjectSelection(SelectionContext& selection, const std::sh
 		return;
 	}
 	selection.objectSelection.toggleObject(object, SelectionSource::Hierarchy);
-	syncLegacyObjectSelection(selection);
-	clearComponentSelection(selection);
+	syncObjectSelection(selection);
 }
 
 bool GL_EDITOR::isObjectSelected(const SelectionContext& selection, const std::shared_ptr<GLframework::Object>& object)

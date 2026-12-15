@@ -556,7 +556,9 @@ void GL_EDITOR::drawEditorFileMenu(
 				{
 					if (ImGui::MenuItem(entry.c_str()))
 					{
-						requestOpenDocument(document, recents, state, entry, beforeSave, afterOpen);
+						const std::string path = entry;
+						requestOpenDocument(document, recents, state, path, beforeSave, afterOpen);
+						break;
 					}
 				}
 				ImGui::EndMenu();
@@ -740,13 +742,13 @@ void GL_EDITOR::drawEditorFileMenu(
 				// recent list on disk so the next start can reopen it.
 				recordRecentPath(&recents, document.path(), recoveryResult);
 			}
-			if (afterOpen)
+			if (recoveryResult.ok && afterOpen)
 			{
 				afterOpen(document);
 			}
 			state.status = recoveryResult.ok
 				? actionStatus(recoveryResult, "Autosave recovered")
-				: std::string("Autosave recovery failed");
+				: "Autosave recovery failed: " + recoveryResult.error;
 			ImGui::CloseCurrentPopup();
 			state.recoveryHandled = true;
 		}

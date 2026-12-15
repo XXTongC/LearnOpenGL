@@ -6,6 +6,7 @@
 namespace GL_EDITOR
 {
 	class EditCommandStack;
+	class EditGesture;
 	class EditTransactionLog;
 	class EditorAutosave;
 	class EditorDocument;
@@ -42,6 +43,9 @@ namespace GL_RUNTIME
 		// probes and the paths that still record there.
 		GL_EDITOR::EditCommandStack& editCommands();
 		const GL_EDITOR::EditCommandStack& editCommands() const;
+
+		GL_EDITOR::EditGesture& cameraGesture();
+		int lastCameraInputFrame{ -1 };
 
 		// F5-G: the gizmo drag controller (one per editor session; its single
 		// EditGesture pushes into the shared command stack like the camera path).

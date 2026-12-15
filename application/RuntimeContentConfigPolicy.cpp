@@ -32,6 +32,10 @@ namespace GL_RUNTIME
 		config.verification = shellConfig.verification;
 		config.rendererBackendKey = shellConfig.rendererBackendKey;
 		config.scene.sceneAssetPath = shellConfig.sceneAssetPath;
+		using GLengine::Serialization::LoadPolicy;
+		config.scene.loadPolicy = shellConfig.strictSceneLoad ? LoadPolicy::EditorStrict
+			: shellConfig.verification.enabled ? LoadPolicy::VerificationCompat
+			: LoadPolicy::RuntimeCompat;
 		config.scene.useWorldSceneBuilder = shellConfig.useWorldSceneBuilder;
 		return config;
 	}

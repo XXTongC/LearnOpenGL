@@ -41,31 +41,18 @@ void Logger::processEntries()
 		return;
 	}
 
-	// Create a lock for m_mutex, but do not yet acquire a lock on it
-	std::unique_lock lock{ m_mutex,std::defer_lock };
-	// Start processing loop
-	while (true)
+	// Never hold the producer lock while waiting for work or writing to disk.
+	// A notification can precede the wait, including at shutdown.
+	for (;;)
 	{
-		lock.lock();
-
-		if (!m_exit)
+		std::queue<std::string> batch;
 		{
-			// wait for a notification if we don't have to exit
-			std::this_thread::sleep_for(std::chrono::milliseconds(1000));
-			m_condVar.wait(lock);
+			std::unique_lock lock{ m_mutex };
+			m_condVar.wait(lock, [this] { return m_exit || !m_queue.empty(); });
+			if (m_queue.empty()) break;
+			batch.swap(m_queue);
 		}
-		else
-		{
-			processEntriesHelper(m_queue, logFile);
-			break;
-		}
-
-		std::queue < std::string > localQueue;
-		localQueue.swap(m_queue);
-
-		lock.unlock();
-
-		processEntriesHelper(localQueue, logFile);
+		processEntriesHelper(batch, logFile);
 	}
 }
 

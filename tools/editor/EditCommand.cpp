@@ -90,13 +90,11 @@ namespace GL_EDITOR
 				result.ok = false;
 				result.failedIndex = index;
 				result.reason = child.reason;
-				// Reverse rollback of everything that did go through. The
-				// composite is "not rolled back" only when nothing was applied.
+				result.rolledBack = index > 0;
 				for (std::size_t undoIndex = index; undoIndex > 0; --undoIndex)
 				{
-					mCommands[undoIndex - 1]->undo();
+					if (!mCommands[undoIndex - 1]->undoChecked()) result.rolledBack = false;
 				}
-				result.rolledBack = index > 0;
 				return result;
 			}
 		}
@@ -106,18 +104,35 @@ namespace GL_EDITOR
 
 	void CompositeCommand::undo()
 	{
+		(void)undoChecked();
+	}
+
+	bool CompositeCommand::undoChecked()
+	{
 		for (std::size_t index = mCommands.size(); index > 0; --index)
 		{
-			if (mCommands[index - 1])
+			if (!mCommands[index - 1]->undoChecked())
 			{
-				mCommands[index - 1]->undo();
+				// A refused restore leaves this stack entry on the applied side.
+				// Replay the suffix already restored in this undo attempt.
+				for (std::size_t replay = index; replay < mCommands.size(); ++replay)
+					if (!mCommands[replay]->apply().ok) break;
+				return false;
 			}
 		}
+		return true;
+	}
+
+	bool CompositeCommand::requiresBudgetHeadroom() const
+	{
+		for (const auto& command : mCommands)
+			if (command->requiresBudgetHeadroom()) return true;
+		return false;
 	}
 
 	std::size_t CompositeCommand::byteSize() const
 	{
-		std::size_t bytes = sizeof(*this);
+		std::size_t bytes = sizeof(*this) + mCommands.capacity() * sizeof(std::unique_ptr<EditCommand>);
 		for (const std::unique_ptr<EditCommand>& command : mCommands)
 		{
 			if (command)
@@ -179,7 +194,7 @@ namespace GL_EDITOR
 		StackEntry entry{};
 		entry.beforeRevision = mStateRevision;
 		entry.command = std::move(command);
-		mStateRevision += 1;
+		mStateRevision = ++mLastIssuedRevision;
 		entry.afterRevision = mStateRevision;
 		mOperationSerial += 1;
 		mRedoCommands.clear();
@@ -242,10 +257,6 @@ namespace GL_EDITOR
 			mRedoCommands.push_back(std::move(entry));
 			return false;
 		}
-		if (mStateRevision < entry.beforeRevision)
-		{
-			mStateRevision = entry.beforeRevision;
-		}
 		mStateRevision = entry.afterRevision;
 		mOperationSerial += 1;
 		mCommands.push_back(std::move(entry));
@@ -257,7 +268,7 @@ namespace GL_EDITOR
 	{
 		mCommands.clear();
 		mRedoCommands.clear();
-		mStateRevision = 1;
+		mStateRevision = mLastIssuedRevision = 1;
 		mSavedStateRevision = 1;
 		mTrimmedCount = 0;
 	}

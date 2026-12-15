@@ -1,11 +1,13 @@
 #include "EditorDocument.h"
 
 #include <algorithm>
+#include <unordered_set>
+#include "EditCommand.h"
 
 namespace GL_EDITOR
 {
-	EditorDocument::EditorDocument(EditTransactionLog* transactions)
-		: mTransactions(transactions)
+	EditorDocument::EditorDocument(EditTransactionLog* transactions, EditCommandStack* commands)
+		: mCommands(commands), mTransactions(transactions)
 	{
 		if (mTransactions != nullptr)
 		{
@@ -19,61 +21,87 @@ namespace GL_EDITOR
 		mSavedDepth = mTransactions != nullptr ? mTransactions->getDepth() : 0;
 	}
 
-	bool EditorDocument::newDocument(const std::string& name, std::string* error)
+	void EditorDocument::setRuntimeHooks(Projection project, Adoption adopt, std::function<bool()> preview, Saved saved)
 	{
-		if (!mSceneDocument.newDocument(name, error))
-		{
-			return false;
-		}
+		mProject = std::move(project);
+		mAdopt = std::move(adopt);
+		mPreview = std::move(preview);
+		mSaved = std::move(saved);
+	}
 
-		if (mTransactions != nullptr)
+	EditorDocument::Asset EditorDocument::snapshot() const
+	{
+		Asset result = sceneAsset();
+		if (mProject)
 		{
-			mTransactions->clear();
+			result.objects.insert(result.objects.end(), mRemovedObjects.begin(), mRemovedObjects.end());
+			result.lights.insert(result.lights.end(), mRemovedLights.begin(), mRemovedLights.end());
+			mProject(result);
 		}
+		return result;
+	}
+
+	bool EditorDocument::replace(GLengine::Serialization::SceneDocument candidate, std::string* error)
+	{
+		if (mAdopt && !mAdopt(candidate.asset(), error)) return false;
+		mSceneDocument = std::move(candidate);
+		mRemovedObjects.clear();
+		mRemovedLights.clear();
+		if (mTransactions) mTransactions->clear();
+		if (mCommands) mCommands->clear();
 		mSavedDepth = 0;
 		mAutosavePending = false;
+		addRecentPath(path());
 		return true;
+	}
+
+	bool EditorDocument::newDocument(const std::string& name, std::string* error)
+	{
+		GLengine::Serialization::SceneDocument candidate;
+		return candidate.newDocument(name, error) && replace(std::move(candidate), error);
 	}
 
 	bool EditorDocument::open(const std::string& path, std::string* error)
 	{
-		if (!mSceneDocument.open(path, error))
-		{
-			return false;
-		}
-
-		if (mTransactions != nullptr)
-		{
-			mTransactions->clear();
-		}
-		mSavedDepth = 0;
-		mAutosavePending = false;
-		addRecentPath(mSceneDocument.path());
-		return true;
+		GLengine::Serialization::SceneDocument candidate;
+		return candidate.open(path, error) && replace(std::move(candidate), error);
 	}
 
 	bool EditorDocument::save(const std::string& path, std::string* error)
 	{
-		if (!mSceneDocument.save(path, error))
+		if (previewActive())
 		{
+			if (error) *error = "Finish or cancel the active edit before saving";
 			return false;
 		}
-
+		auto candidate = mSceneDocument;
+		if (mProject) candidate.asset() = snapshot();
+		if (!candidate.save(path, error)) return false;
+		if (mProject)
+		{
+			const auto updateRemoved = [](auto& removed, const auto& previous, const auto& saved)
+			{
+				std::unordered_set<int> present;
+				for (const auto& row : saved) present.insert(row.id);
+				std::erase_if(removed, [&](const auto& row) { return present.contains(row.id); });
+				for (const auto& row : previous)
+					if (!present.contains(row.id)) removed.push_back(row);
+			};
+			updateRemoved(mRemovedObjects, sceneAsset().objects, candidate.asset().objects);
+			updateRemoved(mRemovedLights, sceneAsset().lights, candidate.asset().lights);
+		}
+		mSceneDocument = std::move(candidate);
+		if (mCommands) mCommands->markSaved();
 		recordSavePoint();
 		addRecentPath(mSceneDocument.path());
+		if (mSaved) mSaved(sceneAsset());
 		return true;
 	}
 
 	bool EditorDocument::save(std::string* error)
 	{
-		if (!mSceneDocument.save(error))
-		{
-			return false;
-		}
-
-		recordSavePoint();
-		addRecentPath(mSceneDocument.path());
-		return true;
+		if (!hasPath()) return mSceneDocument.save(error);
+		return save(path(), error);
 	}
 
 	void EditorDocument::markDirty()
@@ -87,6 +115,7 @@ namespace GL_EDITOR
 
 	bool EditorDocument::isDirty() const
 	{
+		if (mCommands && mCommands->isDirty()) return true;
 		// F1: dirty is the transaction log's state-identity comparison. The
 		// saved stack depth is still tracked for the existing probes, but it is
 		// no longer the source of truth.

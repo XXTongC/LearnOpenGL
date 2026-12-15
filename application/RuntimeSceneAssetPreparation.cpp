@@ -6,12 +6,13 @@
 #include "../engine/Level.h"
 #include "../engine/World.h"
 #include "../engine/serialization/SceneAssetWorldBuilder.h"
-#include "../engine/serialization/SceneAsset.h"
+#include "../engine/serialization/SceneDocument.h"
 #include "../framework/scene.h"
 #include "../scene/solar/SolarSystemScene.h"
 #include "../tools/Logger/LogManager.h"
 #include "../tools/sceneSetup/WorldSceneBuilder.h"
 #include "AppRuntimeContext.h"
+#include "RuntimeReloadTransaction.h"
 #include "RuntimeScenePrepareConfig.h"
 #include "RuntimeProjectPathsSetup.h"
 #include "RuntimeSolarSystemVerification.h"
@@ -36,13 +37,13 @@ namespace
 
 namespace GL_RUNTIME
 {
-	void prepareSceneAsset(
+	bool prepareSceneAsset(
 		GLframework::AppRuntimeContext& context,
 		const RuntimeScenePrepareConfig& config)
 	{
 		if (config.sceneAssetPath.empty())
 		{
-			return;
+			return true;
 		}
 
 		// P1-8: virtual "game:/" paths need the project root; without one the
@@ -54,67 +55,96 @@ namespace GL_RUNTIME
 			LogError(
 				"Scene asset prepare failed, path=" + config.sceneAssetPath
 				+ ", error=" + resolveError);
-			return;
+			return false;
 		}
 
 		// P1-4: a document with a [scene.generator.solar] section describes a
 		// procedural scene; it is rebuilt through the solar runtime instead of
 		// the declarative World path (the latter cannot express the 1,200 belt
 		// instances). The World stays empty for this path.
+		GLengine::Serialization::SceneDocument opened;
+		std::string error;
+		if (!opened.open(resolvedScenePath, &error))
 		{
-			GLengine::Serialization::SceneAsset generatorDocument{};
-			std::string generatorError;
-			if (GLengine::Serialization::SceneAsset::read(
-					resolvedScenePath,
-					generatorDocument,
-					&generatorError)
-				&& generatorDocument.hasSolarGenerator)
+			LogError("Scene asset prepare failed, path=" + resolvedScenePath + ", error=" + error);
+			return false;
+		}
+		const auto& document = opened.asset();
+		if (document.hasSolarGenerator)
+		{
+			// A hybrid document can also declare assets and objects. Validate
+			// those rows before the generator replaces the render scene.
+			if (config.loadPolicy == LoadPolicy::EditorStrict)
 			{
-				GL_SOLAR::SolarSystemBuildResult solarBuild{};
-				if (!GL_RUNTIME::RuntimeSolarSystemVerification::loadSolarSceneDocument(
-						context,
-						resolvedScenePath,
-						&solarBuild,
-						&generatorError))
+				ReloadTransaction validation(context, config.loadPolicy);
+				if (!validation.prepare(document, false))
 				{
-					LogError(
-						"Solar scene prepare failed, path=" + resolvedScenePath
-						+ ", error=" + (generatorError.empty() ? std::string("unknown") : generatorError));
-					return;
+					LogError("Solar scene prepare failed, path=" + resolvedScenePath
+						+ ", error=" + validation.stats().error);
+					return false;
 				}
-				LogInfo(
-					"Solar scene prepared: path=" + resolvedScenePath
-					+ ", " + GL_SOLAR::formatSolarSystemStats(solarBuild));
-				return;
 			}
+			GL_SOLAR::SolarSystemBuildResult solarBuild{};
+			if (!RuntimeSolarSystemVerification::loadSolarSceneDocument(
+				context, resolvedScenePath, &solarBuild, &error))
+			{
+				LogError("Solar scene prepare failed, path=" + resolvedScenePath + ", error=" + error);
+				return false;
+			}
+			LogInfo("Solar scene prepared: path=" + resolvedScenePath
+				+ ", " + GL_SOLAR::formatSolarSystemStats(solarBuild));
+			return true;
 		}
 
 		GLengine::World* world = context.engineAttachments.engineWorld;
 		if (world == nullptr)
 		{
 			LogError("Scene asset prepare skipped: engine world unavailable, path=" + config.sceneAssetPath);
-			return;
+			return false;
+		}
+
+		// The builder replaces its target level before all errors are known.
+		// Strict startup therefore uses the same staging boundary as editor Open.
+		if (config.loadPolicy == LoadPolicy::EditorStrict)
+		{
+			ReloadTransaction transaction(context, config.loadPolicy);
+			if (!transaction.prepare(document, config.useWorldSceneBuilder) || !transaction.commit())
+			{
+				LogError("Scene asset prepare failed, path=" + resolvedScenePath
+					+ ", error=" + transaction.stats().error);
+				return false;
+			}
+			if (config.useWorldSceneBuilder)
+			{
+				applyDocumentCamera(document, context);
+				if (config.openedDocument) *config.openedDocument = std::move(opened);
+			}
+			LogInfo("Scene asset prepared: path=" + resolvedScenePath
+				+ ", policy=EditorStrict, actors=" + std::to_string(transaction.stats().actors)
+				+ ", meshes=" + std::to_string(transaction.stats().meshes));
+			return true;
 		}
 
 		GLengine::Serialization::SceneAssetBuildContext buildContext{};
 		buildContext.renderer = context.renderResources.renderer().get();
+		buildContext.loadPolicy = config.loadPolicy;
 
-		const GLengine::Serialization::SceneAssetPrepareResult result =
-			GLengine::Serialization::prepareSceneFromAsset(resolvedScenePath, *world, buildContext);
-		if (!result.ok())
+		GLengine::Serialization::SceneAssetBuildStats stats{};
+		if (!GLengine::Serialization::SceneAssetWorldBuilder::build(document, *world, buildContext, &stats, &error))
 		{
-			LogError(
-				"Scene asset prepare failed, path=" + result.path
-				+ ", error=" + (result.error.empty() ? std::string("unknown") : result.error));
-			return;
+			LogError("Scene asset prepare failed, path=" + resolvedScenePath + ", error=" + error);
+			return false;
 		}
 
+		const std::string degradation = stats.degradationSummary();
 		LogInfo(
-			"Scene asset prepared: path=" + result.path
-			+ ", objects=" + std::to_string(result.objectCount)
-			+ ", lights=" + std::to_string(result.lightCount)
-			+ ", cameras=" + std::to_string(result.cameraCount)
-			+ ", " + formatBuildStats(result.stats));
+			"Scene asset prepared: path=" + resolvedScenePath
+			+ ", objects=" + std::to_string(document.objects.size())
+			+ ", lights=" + std::to_string(document.lights.size())
+			+ ", cameras=" + std::to_string(document.cameras.size())
+			+ ", " + formatBuildStats(stats)
+			+ (config.loadPolicy == LoadPolicy::VerificationCompat ? ", policy=VerificationCompat" : ", policy=RuntimeCompat")
+			+ (degradation.empty() ? "" : ", degraded: " + degradation));
 
 		// P2-4: the opt-in switchable path. Instead of keeping the scene the
 		// setup pipeline assembled by hand, map the freshly built engine world to
@@ -122,7 +152,7 @@ namespace GL_RUNTIME
 		// and light rigs stay renderer parameters.
 		if (!config.useWorldSceneBuilder)
 		{
-			return;
+			return true;
 		}
 
 		const std::shared_ptr<GLframework::Scene> worldScene =
@@ -151,17 +181,8 @@ namespace GL_RUNTIME
 		// pose, or the default overview pose when the document has no camera
 		// section. Only this opt-in path touches the camera rig, so the default
 		// setup pipeline and the 34 verification modes keep their camera.
-		GLengine::Serialization::SceneAsset document{};
-		std::string documentError;
-		if (GLengine::Serialization::SceneAsset::read(resolvedScenePath, document, &documentError))
-		{
-			GL_RUNTIME::applyDocumentCamera(document, context);
-		}
-		else
-		{
-			LogError(
-				"Scene asset camera sync failed, path=" + resolvedScenePath
-				+ ", error=" + (documentError.empty() ? std::string("unknown") : documentError));
-		}
+		applyDocumentCamera(document, context);
+		if (config.openedDocument && degradation.empty()) *config.openedDocument = std::move(opened);
+		return true;
 	}
 }

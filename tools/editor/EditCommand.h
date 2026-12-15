@@ -108,6 +108,8 @@ namespace GL_EDITOR
 	{
 	public:
 		void add(std::unique_ptr<EditCommand> command);
+		bool undoChecked() override;
+		bool requiresBudgetHeadroom() const override;
 		std::size_t size() const
 		{
 			return mCommands.size();
@@ -240,6 +242,7 @@ namespace GL_EDITOR
 		std::vector<StackEntry> mCommands{};
 		std::vector<StackEntry> mRedoCommands{};
 		std::uint64_t mStateRevision{ 1 };
+		std::uint64_t mLastIssuedRevision{ 1 };
 		std::uint64_t mSavedStateRevision{ 1 };
 		std::uint64_t mOperationSerial{ 1 };
 		std::size_t mTransactionDepth{ 0 };

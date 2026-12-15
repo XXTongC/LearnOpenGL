@@ -1752,55 +1752,170 @@ bool GL_EDITOR::restoreEditorStructureSnapshot(
 	return true;
 }
 
+namespace
+{
+	// Inspect the live actors before pushing. A successful delete destroys the
+	// actor/component storage and snapshots keep detached mirrors alive.
+	bool selectionTouchesActors(const GL_EDITOR::SelectionContext& selection,
+		const std::vector<GLengine::Actor*>& actors)
+	{
+		for (auto* actor : actors)
+		{
+			if (!actor) continue;
+			if (selection.selectedActor == actor) return true;
+			for (const auto& component : actor->getComponents())
+			{
+				if (selection.selectedComponent == component.get()
+					|| GL_EDITOR::isComponentMultiSelected(selection, component.get())) return true;
+				auto* scene = dynamic_cast<GLengine::SceneComponent*>(component.get());
+				if (scene && selection.objectSelection.contains(mirrorObjectOf(*scene))) return true;
+			}
+		}
+		return false;
+	}
+
+	void clearRemovedSelection(GL_EDITOR::SelectionContext& selection)
+	{
+		selection.objectSelection.clear(GL_EDITOR::SelectionSource::Script);
+		selection.objectSelection.clearHistory();
+		GL_EDITOR::syncObjectSelection(selection);
+	}
+}
+
 void GL_EDITOR::pruneEditorStructureSelectionForRemovedActors(
 	SelectionContext& selection,
 	const std::vector<GLengine::Actor*>& removedActors)
 {
-	auto actorRemoved = [&removedActors](const GLengine::Actor* actor) -> bool
+	if (selectionTouchesActors(selection, removedActors)) clearRemovedSelection(selection);
+}
+
+void GL_EDITOR::pruneMissingEditorSelection(SelectionContext& selection, GLengine::World& world)
+{
+	// Compare potentially stale pointers to the live lists without dereferencing them.
+	const auto* level = world.getPersistentLevel();
+	if (selection.kind == SelectionKind::Actor)
 	{
-		return actor != nullptr && std::find(removedActors.begin(), removedActors.end(), actor) != removedActors.end();
-	};
-	bool clearSelection = false;
-	if (selection.kind == SelectionKind::Actor && actorRemoved(selection.selectedActor))
-	{
-		clearSelection = true;
+		if (!worldContainsActor(world, selection.selectedActor)) clearRemovedSelection(selection);
 	}
-	if (selection.kind == SelectionKind::Component && selection.selectedComponent != nullptr && actorRemoved(selection.selectedComponent->getOwner()))
+	else if (selection.kind == SelectionKind::Component)
 	{
-		clearSelection = true;
+		std::unordered_set<GLengine::ActorComponent*> live;
+		if (level)
+			for (const auto& actor : level->getActors())
+				for (const auto& component : actor->getComponents()) live.insert(component.get());
+		if (!live.count(selection.selectedComponent) || std::any_of(selection.selectedComponents.begin(),
+			selection.selectedComponents.end(), [&](auto* component) { return !live.count(component); }))
+			clearRemovedSelection(selection);
 	}
-	if (const auto primary = selection.objectSelection.primaryObject())
+	else if (selection.kind == SelectionKind::Object)
 	{
-		for (GLengine::Actor* actor : removedActors)
+		const auto objects = selection.objectSelection.orderedObjects();
+		if (objects.size() != selection.objectSelection.selectionCount())
 		{
-			if (actor == nullptr || clearSelection)
+			clearRemovedSelection(selection);
+			return;
+		}
+		for (const auto& object : objects)
+		{
+			if (object->getParent() || object->getType() == GLframework::ObjectType::Scene) continue;
+			bool live = false;
+			if (level)
+				for (const auto& actor : level->getActors())
+					for (const auto& component : actor->getComponents())
+						if (auto* scene = dynamic_cast<GLengine::SceneComponent*>(component.get()))
+							live |= mirrorObjectOf(*scene) == object;
+			if (!live)
 			{
-				continue;
+				clearRemovedSelection(selection);
+				return;
 			}
-			for (const auto& component : actor->getComponents())
+		}
+	}
+}
+
+GL_EDITOR::EditorStructureCommandOutcome GL_EDITOR::deleteEditorSelection(
+	GLengine::World& world, bool editable, SelectionContext& selection,
+	EditCommandStack& stack, GLframework::Scene* renderScene)
+{
+	auto reject = [](const std::string& reason)
+	{
+		EditorStructureCommandOutcome outcome;
+		outcome.message = "Delete selection rejected: " + reason;
+		return outcome;
+	};
+	if (!editable) return reject("world-read-only");
+	if (selection.documentGeneration != sharedDocumentGeneration()
+		|| selection.objectSelection.generation() != selection.documentGeneration)
+		return reject("stale-generation");
+	const auto* level = world.getPersistentLevel();
+	if (!level) return reject("missing-level");
+
+	// Resolve every selected entry through live owners. No fallback to just
+	// deleting the primary if any member has expired or cannot be edited.
+	std::unordered_map<GLengine::ActorComponent*, GLengine::Actor*> owners;
+	std::unordered_map<GLframework::Object*, GLengine::Actor*> mirrors;
+	std::unordered_map<std::string, std::size_t> actorIds;
+	for (const auto& actor : level->getActors())
+	{
+		++actorIds[actor->getPersistentId()];
+		for (const auto& component : actor->getComponents())
+		{
+			owners[component.get()] = actor.get();
+			if (auto* scene = dynamic_cast<GLengine::SceneComponent*>(component.get()))
 			{
-				auto* sceneComponent = dynamic_cast<GLengine::SceneComponent*>(component.get());
-				if (sceneComponent != nullptr && mirrorObjectOf(*sceneComponent).get() == primary.get())
+				if (auto mirror = mirrorObjectOf(*scene))
 				{
-					clearSelection = true;
-					break;
+					auto entry = mirrors.emplace(mirror.get(), actor.get());
+					if (!entry.second && entry.first->second != actor.get()) entry.first->second = nullptr;
 				}
 			}
 		}
 	}
-	if (!clearSelection)
+	std::unordered_set<GLengine::Actor*> selected;
+	if (selection.kind == SelectionKind::Object)
 	{
-		return;
+		const auto objects = getSelectedObjects(selection);
+		if (objects.size() != selection.objectSelection.selectionCount()) return reject("expired-object");
+		for (const auto& object : objects) selected.insert(mirrors[object.get()]);
 	}
-	selection.kind = SelectionKind::None;
-	selection.selectedObject.reset();
-	selection.selectedShadow.reset();
-	selection.selectedCamera = nullptr;
-	selection.selectedActor = nullptr;
-	selection.selectedComponent = nullptr;
-	selection.selectedAssetHandle.clear();
-	selection.label.clear();
-	selection.objectSelection.clear(SelectionSource::Script);
+	else if (selection.kind == SelectionKind::Component)
+	{
+		selected.insert(owners[selection.selectedComponent]);
+		for (auto* component : selection.selectedComponents) selected.insert(owners[component]);
+	}
+	else if (selection.kind == SelectionKind::Actor && worldContainsActor(world, selection.selectedActor))
+		selected.insert(selection.selectedActor);
+	if (selected.empty() || selected.count(nullptr)) return reject("unresolved-selection");
+
+	// Descendants are already in the ancestor's snapshot. Keep roots in
+	// world order even when a child was clicked before its parent.
+	auto roots = selected;
+	for (auto* actor : selected)
+		for (auto* member : collectEditorActorSubtree(world, *actor))
+			if (member != actor) roots.erase(member);
+	if (roots.empty()) return reject("cyclic-selection");
+
+	auto composite = std::make_unique<CompositeCommand>();
+	std::unordered_set<GLengine::Actor*> covered;
+	std::vector<GLengine::Actor*> removed;
+	for (const auto& actor : level->getActors())
+	{
+		if (!roots.count(actor.get())) continue;
+		for (auto* member : collectEditorActorSubtree(world, *actor))
+		{
+			if (member->getPersistentId().empty() || actorIds[member->getPersistentId()] != 1)
+				return reject("ambiguous-actor-id");
+			if (!covered.insert(member).second) return reject("overlapping-subtrees");
+			removed.push_back(member);
+		}
+		std::string error;
+		auto command = makeDeleteEditorActorCommand(world, selection.documentGeneration, *actor, renderScene, &error);
+		if (!command) return reject(error);
+		composite->add(std::move(command));
+	}
+	for (auto* actor : selected)
+		if (!covered.count(actor)) return reject("unresolved-subtree");
+	return pushEditorStructureCommand(stack, std::move(composite), "Delete selection", &selection, &removed);
 }
 
 // ====================================================================== commands
@@ -2069,6 +2184,7 @@ GL_EDITOR::EditorStructureCommandOutcome GL_EDITOR::pushEditorStructureCommand(
 		outcome.message = label + " rejected: command unavailable";
 		return outcome;
 	}
+	const bool prune = selection && removedActors && selectionTouchesActors(*selection, *removedActors);
 	const CommandApplyResult pushed = stack.push(std::move(command));
 	if (!pushed.ok)
 	{
@@ -2076,10 +2192,8 @@ GL_EDITOR::EditorStructureCommandOutcome GL_EDITOR::pushEditorStructureCommand(
 		return outcome;
 	}
 	outcome.ok = true;
-	if (selection != nullptr && removedActors != nullptr)
-	{
-		pruneEditorStructureSelectionForRemovedActors(*selection, *removedActors);
-	}
+	if (prune) clearRemovedSelection(*selection);
+	else if (selection && removedActors) selection->objectSelection.clearHistory();
 	outcome.commandDepth = stack.getDepth();
 	outcome.stateRevision = stack.getStateRevision();
 	outcome.message = label + " recorded (commands=" + std::to_string(outcome.commandDepth)

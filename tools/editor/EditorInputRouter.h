@@ -49,7 +49,7 @@ namespace GL_EDITOR
 		int contentHeight{ 0 };
 		float dpiScale{ 1.0f };
 		EditorRect contentRect{};
-		// Column-major view / projection matrices of the displayed frame.
+		// Row-major view / projection matrices of the displayed frame.
 		std::array<float, 16> viewMatrix{};
 		std::array<float, 16> projectionMatrix{};
 		std::string contentKey;
@@ -61,6 +61,7 @@ namespace GL_EDITOR
 		PendingClick,
 		CameraDrag,
 		GizmoDrag,
+		BoxDrag,
 	};
 
 	enum class EditorPointerButton
@@ -79,6 +80,7 @@ namespace GL_EDITOR
 		ClickCompleted,
 		CameraDragEnded,
 		Cancelled,
+		BoxCompleted,
 	};
 
 	struct EditorPointerEvent
@@ -94,6 +96,7 @@ namespace GL_EDITOR
 		// F5-4b: modifier keys held at the release that completed the click
 		// (GLFW_MOD_CONTROL decides replace vs toggle / clear vs keep).
 		int mods{ 0 };
+		EditorRect box{};
 		std::string reason;
 	};
 
@@ -103,6 +106,7 @@ namespace GL_EDITOR
 		bool uiCaptured{ false };      // ImGui wants the mouse (panel, menu, popup)
 		bool windowFocused{ true };    // platform focus
 		bool contentValid{ true };     // viewport has a drawable content rect
+		bool allowBoxSelection{ true }; // camera-only views keep Shift + drag
 	};
 
 	struct EditorMouseRouting
@@ -141,6 +145,8 @@ namespace GL_EDITOR
 		void setDocumentGeneration(std::uint64_t generation);
 
 		EditorInputRouterState state() const;
+		EditorRect boxRect() const;
+		void armNextBox() { mNextBox = true; }
 
 		EditorMouseRouting onPointerDown(EditorPointerButton button, double x, double y, int mods);
 		EditorMouseRouting onPointerUp(EditorPointerButton button, double x, double y, int mods);
@@ -181,6 +187,8 @@ namespace GL_EDITOR
 		double mPressY{ 0.0 };
 		double mLastX{ 0.0 };
 		double mLastY{ 0.0 };
+		bool mBoxArmed{ false };
+		bool mNextBox{ false };
 
 		bool mSwallowNextRelease{ false };
 		std::uint64_t mSerialCounter{ 0 };

@@ -2,7 +2,10 @@
 
 #include <string>
 
+#include "../engine/serialization/SceneAssetWorldBuilder.h"
 #include "../tools/sceneSetup/SceneSetupPipelineConfig.h"
+
+namespace GLengine::Serialization { class SceneDocument; }
 
 namespace GL_RUNTIME
 {
@@ -21,5 +24,8 @@ namespace GL_RUNTIME
 		// render Scene through WorldSceneBuilder. Default off (legacy hand-built
 		// scene stays untouched).
 		bool useWorldSceneBuilder{ false };
+		// Optional startup output. Publish only after the editable scene is live.
+		GLengine::Serialization::SceneDocument* openedDocument{ nullptr };
+		GLengine::Serialization::LoadPolicy loadPolicy{ GLengine::Serialization::LoadPolicy::RuntimeCompat };
 	};
 }

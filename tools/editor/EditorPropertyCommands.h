@@ -545,6 +545,9 @@ namespace GL_EDITOR
 		int camerasMissing{ 0 };
 	};
 
+	void syncViewportPosition(GLengine::World& world,
+		const GLengine::Serialization::SceneAssetCamera& row, const glm::vec3& position);
+
 	WorldPropertyWriteBackStats captureLightAndCameraFieldsIntoDocument(
 		GLengine::World& world,
 		GLengine::Serialization::SceneAsset& asset);

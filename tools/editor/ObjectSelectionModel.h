@@ -37,11 +37,8 @@ namespace GL_EDITOR
 	// reading "the selected object", only the identity, order and primary
 	// rules now come from the shared model.
 	//
-	// Identity: GLframework::Object has no persistent scene id yet, so the
-	// selection key uses serialId = the object address. That is stable for the
-	// lifetime of the object and unique within a session, which is exactly what
-	// the panels need today; when scene ids land on Object the persistentId
-	// field is the only place that has to change.
+	// The picker and panel model share Object's session serial. History only
+	// retains weak references and cannot revive an object at a reused address.
 	class ObjectSelectionModel
 	{
 	public:
@@ -66,6 +63,11 @@ namespace GL_EDITOR
 		bool toggleObject(const Object& object, SelectionSource source = SelectionSource::Hierarchy);
 
 		bool removeObject(const Object& object, SelectionSource source = SelectionSource::Script);
+
+		bool selectObjects(const std::vector<Object>& objects, bool toggle, SelectionSource source);
+		bool navigate(bool forward);
+		bool canNavigate(bool forward) const { return !(forward ? mForward : mBack).empty(); }
+		void clearHistory();
 
 		// F5-4b: apply a viewport pick result to the selection.
 		//  - Hit  -> replace with the picked object; with Ctrl -> toggle it.
@@ -110,6 +112,16 @@ namespace GL_EDITOR
 		SelectionKey makeKey(const Object& object) const;
 		Object resolveKey(const SelectionKey& key) const;
 		Object makeObject(const Object& object);
+		struct HistoryTarget
+		{
+			std::weak_ptr<GLframework::Object> object;
+			bool attached{ false };
+		};
+		using HistoryEntry = std::vector<HistoryTarget>;
+		HistoryEntry captureHistory() const;
+		bool applyIntent(const SelectionIntent& intent);
+		void remember(HistoryEntry before);
+		std::vector<HistoryEntry> mBack, mForward;
 
 		SelectionSetModel mSet{};
 		mutable Resolver mResolver{ *this };

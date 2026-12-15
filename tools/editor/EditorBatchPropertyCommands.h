@@ -160,6 +160,7 @@ namespace GL_EDITOR
 		bool available{ false };
 		std::string unavailableReason{};
 		bool mixed{ false };
+		glm::bvec3 mixedAxes{ false };
 		glm::vec3 value{ 0.0f };
 		std::size_t applicableCount{ 0 };
 	};
@@ -186,6 +187,7 @@ namespace GL_EDITOR
 		GLengine::SceneComponent* fallback{ nullptr };
 		GLengine::Transform before{};
 		GLengine::Transform after{};
+		std::uint64_t objectId{ 0 };
 	};
 
 	class EditorBatchSetRelativeTransformCommand final : public EditCommand
@@ -241,6 +243,7 @@ namespace GL_EDITOR
 		GLengine::LightComponent* fallback{ nullptr };
 		LightFieldSnapshot before{};
 		LightFieldSnapshot after{};
+		std::uint64_t objectId{ 0 };
 	};
 
 	class EditorBatchSetLightFieldCommand final : public EditCommand
@@ -296,6 +299,7 @@ namespace GL_EDITOR
 		GLengine::CameraComponent* fallback{ nullptr };
 		CameraFieldSnapshot before{};
 		CameraFieldSnapshot after{};
+		std::uint64_t objectId{ 0 };
 	};
 
 	class EditorBatchSetCameraFieldCommand final : public EditCommand
@@ -364,6 +368,7 @@ namespace GL_EDITOR
 		std::weak_ptr<GLframework::Object> primaryObject{};
 		std::vector<std::shared_ptr<GLframework::Object>> orderedObjects{};
 		std::vector<GLengine::ActorComponent*> components{};
+		std::vector<std::uint64_t> componentIds{};
 		GLengine::Actor* actor{ nullptr };
 		Camera* camera{ nullptr };
 		std::weak_ptr<GLframework::Shadow> shadow{};
@@ -391,12 +396,14 @@ namespace GL_EDITOR
 		CameraFieldSnapshot afterCamera{};
 		bool lightAttenuated{ false };
 		bool cameraPerspective{ false };
+		std::uint64_t objectId{ 0 };
 	};
 
 	struct PendingBatchEdit
 	{
 		bool active{ false };
 		std::uint64_t fieldEpoch{ 0 };
+		int axis{ -1 };
 		BatchEditField field{ BatchEditField::Location };
 		glm::vec3 requestedValue{ 0.0f };
 		bool valid{ true };
@@ -434,13 +441,16 @@ namespace GL_EDITOR
 	// the old pending edit is committed for its frozen targets first (or the
 	// frozen selection is restored when it is invalid or fails). Returns
 	// Invalid/Failed without touching the new selection in those refusal cases.
+	// For vector fields an axis of 0..2 changes only that component on each
+	// target. The default -1 replaces the whole value.
 	BatchEditOutcome stagePendingBatchField(
 		const BatchEditBridge& bridge,
 		SelectionContext& selection,
 		GLengine::World* world,
 		bool engineWorldEditable,
 		BatchEditField field,
-		const glm::vec3& value);
+		const glm::vec3& value,
+		int axis = -1);
 
 	// Field settled (Enter / focus loss / deactivation callback). Commits the
 	// pending edit when the epoch still matches; a late callback with an older

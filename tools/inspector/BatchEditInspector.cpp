@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <vector>
@@ -19,19 +20,8 @@ namespace
 {
 	const ImVec4 kBatchErrorColor{ 1.0f, 0.45f, 0.45f, 1.0f };
 
-	// Placeholder buffer per batch field. While a field is mixed and has no
-	// pending edit the buffer holds placeholder values (zero/false) and the
-	// "Mixed" text is painted over the widget; focusing alone never calls the
-	// stage function, so a mixed placeholder is never written by focus.
-	struct BatchFieldBuffer
-	{
-		glm::vec3 vector{ 0.0f };
-		float scalar{ 0.0f };
-		bool boolean{ false };
-		bool mixed{ false };
-	};
-
-	BatchFieldBuffer g_batchFieldBuffers[GL_EDITOR::kBatchEditFieldCount];
+	// Remember which staged edit owns each widget's eventual deactivation.
+	std::uint64_t g_batchFieldEpochs[GL_EDITOR::kBatchEditFieldCount][3]{};
 
 	std::string primarySelectionLabel(const GL_EDITOR::SelectionContext& selection)
 	{
@@ -58,32 +48,44 @@ namespace
 		return selection.label;
 	}
 
-	// Paints the placeholder over the widget just submitted. Must be called
-	// immediately after the widget (immediately after ImGui::IsItemActive()).
-	void paintMixedPlaceholder(bool mixed, bool itemActive)
+	// A mixed widget has no numeric starting value. A real hint leaves the
+	// text empty and lets the first keystroke be an explicit zero.
+	bool inputBatchNumber(const char* label, float& value, bool mixed)
 	{
-		if (!mixed || itemActive)
+		if (!mixed)
 		{
-			return;
+			return ImGui::InputFloat(label, &value, 0.0f, 0.0f, "%.3f");
 		}
-		ImDrawList* drawList = ImGui::GetWindowDrawList();
-		const ImVec2 itemMin = ImGui::GetItemRectMin();
-		const ImVec2 itemMax = ImGui::GetItemRectMax();
-		const ImVec2 textSize = ImGui::CalcTextSize("Mixed");
-		const ImVec2 position(
-			itemMin.x + 6.0f,
-			itemMin.y + (itemMax.y - itemMin.y - textSize.y) * 0.5f
-		);
-		drawList->AddText(position, ImGui::GetColorU32(ImGuiCol_TextDisabled), "Mixed");
+		char text[64]{};
+		if (!ImGui::InputTextWithHint(label, "Mixed", text, sizeof(text), ImGuiInputTextFlags_CharsScientific))
+		{
+			return false;
+		}
+		char* end = nullptr;
+		const float parsed = std::strtof(text, &end);
+		if (end == text || *end != '\0')
+		{
+			return false;
+		}
+		value = parsed;
+		return true;
 	}
 
-	std::string formatBatchValue(GL_EDITOR::BatchEditField field, const glm::vec3& value)
+	std::string formatBatchValue(GL_EDITOR::BatchEditField field, const glm::vec3& value, int axis)
 	{
 		char buffer[128] = {};
 		switch (GL_EDITOR::batchEditFieldKind(field))
 		{
 		case GL_EDITOR::BatchFieldKind::Vector3:
-			std::snprintf(buffer, sizeof(buffer), "(%.3f, %.3f, %.3f)", value.x, value.y, value.z);
+			if (axis >= 0)
+			{
+				const char* names = field == GL_EDITOR::BatchEditField::LightColor ? "RGB" : "XYZ";
+				std::snprintf(buffer, sizeof(buffer), "%c %.3f", names[axis], value[axis]);
+			}
+			else
+			{
+				std::snprintf(buffer, sizeof(buffer), "(%.3f, %.3f, %.3f)", value.x, value.y, value.z);
+			}
 			break;
 		case GL_EDITOR::BatchFieldKind::Bool:
 			std::snprintf(buffer, sizeof(buffer), "%s", value.x != 0.0f ? "yes" : "no");
@@ -187,7 +189,7 @@ void GL_EDITOR::drawBatchEditSection(const EditorPanelContext& context, Selectio
 				ImGui::TextDisabled(
 					"Pending: %s = %s (Enter or click away commits, Esc cancels)",
 					batchEditFieldName(pending->field),
-					formatBatchValue(pending->field, pending->requestedValue).c_str());
+					formatBatchValue(pending->field, pending->requestedValue, pending->axis).c_str());
 			}
 		}
 		else if (!pending->active && pending->lastOutcome == BatchEditOutcome::Failed && !pending->error.empty())
@@ -201,6 +203,12 @@ void GL_EDITOR::drawBatchEditSection(const EditorPanelContext& context, Selectio
 		}
 	}
 
+	// ImGui can reapply the last text on a widget's deactivation frame.
+	// A selection change must never reuse the previous selection's input ID.
+	const std::string selectionId = std::to_string(selection.documentGeneration)
+		+ "/" + std::to_string(selection.selectionVersion);
+	ImGui::PushID(selectionId.c_str());
+	const bool cancelling = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
 	for (int groupIndex = 0; groupIndex < static_cast<int>(kBatchEditGroupCount); ++groupIndex)
 	{
 		const BatchEditGroup group = static_cast<BatchEditGroup>(groupIndex);
@@ -249,117 +257,73 @@ void GL_EDITOR::drawBatchEditSection(const EditorPanelContext& context, Selectio
 			}
 			lastShownReason.clear();
 			const BatchEditField field = view.field;
-			BatchFieldBuffer& buffer = g_batchFieldBuffers[static_cast<std::size_t>(field)];
-
-			if (pendingMatchesSelection && pending->field == field)
+			const auto kind = batchEditFieldKind(field);
+			const bool vector = kind == BatchFieldKind::Vector3;
+			const float axisWidth = (ImGui::CalcItemWidth() - 2.0f * ImGui::GetStyle().ItemInnerSpacing.x) / 3.0f;
+			ImGui::PushID(static_cast<int>(field));
+			for (int i = 0; i < (vector ? 3 : 1); ++i)
 			{
-				buffer.mixed = false;
-				buffer.vector = pending->requestedValue;
-				buffer.scalar = pending->requestedValue.x;
-				buffer.boolean = pending->requestedValue.x != 0.0f;
-			}
-			else if (view.mixed)
-			{
-				// Placeholder only: zeros/false under a "Mixed" overlay. The
-				// value is not written until the user actually edits the field.
-				buffer.mixed = true;
-				buffer.vector = glm::vec3(0.0f);
-				buffer.scalar = 0.0f;
-				buffer.boolean = false;
-			}
-			else
-			{
-				buffer.mixed = false;
-				buffer.vector = view.value;
-				buffer.scalar = view.value.x;
-				buffer.boolean = view.value.x != 0.0f;
-			}
-
-			const std::uint64_t startEpoch = pending != nullptr ? pending->fieldEpoch : 0;
-			const std::string label = std::string(view.label) + "##batch";
-			bool edited = false;
-			bool deactivatedAfterEdit = false;
-			bool itemActive = false;
-
-			switch (batchEditFieldKind(field))
-			{
-			case BatchFieldKind::Vector3:
-			{
-				float values[3] = { buffer.vector.x, buffer.vector.y, buffer.vector.z };
-				edited = ImGui::InputFloat3(label.c_str(), values);
-				deactivatedAfterEdit = ImGui::IsItemDeactivatedAfterEdit();
-				itemActive = ImGui::IsItemActive();
-				buffer.vector = glm::vec3(values[0], values[1], values[2]);
-				paintMixedPlaceholder(buffer.mixed, itemActive);
-				if (edited)
+				const int axis = vector ? i : -1;
+				const bool editing = pending && pending->active && pending->field == field
+					&& pending->axis == axis && pending->selectionVersion == selection.selectionVersion
+					&& pending->documentGeneration == selection.documentGeneration;
+				const bool mixed = !editing && (vector ? view.mixedAxes[i] : view.mixed);
+				glm::vec3 value = editing ? pending->requestedValue : view.value;
+				bool edited = false;
+				if (kind == BatchFieldKind::Bool)
 				{
-					stagePendingBatchField(
-						bridge,
-						selection,
-						context.engineWorld,
-						context.engineWorldEditable,
-						field,
-						buffer.vector);
+					bool checked = !mixed && value.x != 0.0f;
+					edited = ImGui::Checkbox(view.label, &checked);
+					value.x = checked ? 1.0f : 0.0f;
 				}
-				break;
-			}
-			case BatchFieldKind::Float:
-			{
-				float value = buffer.scalar;
-				edited = ImGui::InputFloat(label.c_str(), &value, 0.0f, 0.0f, "%.3f");
-				deactivatedAfterEdit = ImGui::IsItemDeactivatedAfterEdit();
-				itemActive = ImGui::IsItemActive();
-				buffer.scalar = value;
-				paintMixedPlaceholder(buffer.mixed, itemActive);
-				if (edited)
+				else
 				{
-					stagePendingBatchField(
-						bridge,
-						selection,
-						context.engineWorld,
-						context.engineWorldEditable,
-						field,
-						glm::vec3(value, 0.0f, 0.0f));
+					if (vector)
+					{
+						if (i) ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+						ImGui::SetNextItemWidth(axisWidth);
+					}
+					static const char* const axes[] = { "##x", "##y", "##z" };
+					edited = inputBatchNumber(vector ? axes[i] : view.label, value[i], mixed);
 				}
-				break;
-			}
-			case BatchFieldKind::Bool:
-			{
-				bool value = buffer.boolean;
-				edited = ImGui::Checkbox(label.c_str(), &value);
-				deactivatedAfterEdit = ImGui::IsItemDeactivatedAfterEdit();
-				itemActive = ImGui::IsItemActive();
-				buffer.boolean = value;
-				paintMixedPlaceholder(buffer.mixed, itemActive);
-				if (edited)
-				{
-					stagePendingBatchField(
-						bridge,
-						selection,
-						context.engineWorld,
-						context.engineWorldEditable,
-						field,
-						glm::vec3(value ? 1.0f : 0.0f, 0.0f, 0.0f));
-				}
-				break;
-			}
-			default:
-				break;
-			}
 
-			if (deactivatedAfterEdit && pending != nullptr)
-			{
-				// The deactivation callback belongs to the field as it was
-				// submitted. A stale callback (the pending edit was already
-				// committed/discarded or belongs to an older selection) carries
-				// an old epoch and is rejected without reading the new target.
-				std::uint64_t callbackEpoch = startEpoch;
-				if (pending->active && pending->field == field && pending->selectionVersion == selection.selectionVersion)
+				// Escape can revert the text on this frame. The coordinator
+				// must discard the pending field before any deactivation commits.
+				if (pending && !cancelling)
 				{
-					callbackEpoch = pending->fieldEpoch;
+					auto& epoch = g_batchFieldEpochs[static_cast<std::size_t>(field)][i];
+					if (ImGui::IsItemActivated()) epoch = 0;
+					const bool deactivated = ImGui::IsItemDeactivatedAfterEdit();
+					const bool stale = deactivated && epoch != 0 && epoch != pending->fieldEpoch;
+					if (edited && !stale)
+					{
+						stagePendingBatchField(bridge, selection, context.engineWorld,
+							context.engineWorldEditable, field, value, axis);
+						if (pending->active && pending->field == field && pending->axis == axis
+							&& pending->selectionVersion == selection.selectionVersion)
+						{
+							epoch = pending->fieldEpoch;
+						}
+					}
+					if (deactivated && epoch)
+					{
+						finishPendingBatchField(bridge, epoch);
+						epoch = 0;
+					}
 				}
-				finishPendingBatchField(bridge, callbackEpoch);
+				if (kind == BatchFieldKind::Bool && mixed)
+				{
+					ImGui::SameLine();
+					ImGui::TextDisabled("(Mixed)");
+				}
 			}
+			if (vector)
+			{
+				ImGui::SameLine();
+				ImGui::TextUnformatted(view.label);
+			}
+			ImGui::PopID();
 		}
 	}
+	ImGui::PopID();
 }

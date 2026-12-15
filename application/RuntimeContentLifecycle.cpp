@@ -18,7 +18,10 @@ namespace GL_RUNTIME
 	{
 		RuntimeContentCameraLifecycle::initializeCamera(context, config.camera);
 		RuntimeContentVerificationLifecycle::loadStartupProfiles(context, config.verification);
-		RuntimeContentSceneLifecycle::prepareScene(context, engine, legacyExperiments, config.scene);
+		if (!RuntimeContentSceneLifecycle::prepareScene(context, engine, legacyExperiments, config.scene))
+		{
+			return false;
+		}
 		if (!RuntimeContentRendererBackendLifecycle::attachAfterScenePreparation(
 			context,
 			engineLifecycle,

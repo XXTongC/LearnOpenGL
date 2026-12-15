@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -9,19 +10,26 @@
 
 namespace GL_EDITOR
 {
-	// P3-1: editor-facing document wrapper. It owns the editor state the File
-	// menu and autosave work need (recent path list, autosave marker) on top of
-	// the World-decoupled SceneDocument, and links the dirty flag to the undo
-	// log: the document is clean exactly when the undo stack depth equals the
-	// depth captured at the last save point, so undoing back to that point makes
-	// the document clean again without a separate snapshot.
+	class EditCommandStack;
+
+	// File actions stage a SceneDocument before publishing a new document or
+	// moving the command and transaction save points. Headless use needs no hooks.
 	class EditorDocument
 	{
 	public:
 		static constexpr std::size_t kMaxRecentPaths = 8;
 
 		EditorDocument() = default;
-		explicit EditorDocument(EditTransactionLog* transactions);
+		explicit EditorDocument(EditTransactionLog* transactions, EditCommandStack* commands = nullptr);
+
+		using Asset = GLengine::Serialization::SceneAsset;
+		using Projection = std::function<void(Asset&)>;
+		using Adoption = std::function<bool(Asset&, std::string*)>;
+		using Saved = std::function<void(const Asset&)>;
+		void setRuntimeHooks(Projection project, Adoption adopt, std::function<bool()> preview, Saved saved = {});
+		bool previewActive() const { return mPreview && mPreview(); }
+		Asset snapshot() const;
+		bool replace(GLengine::Serialization::SceneDocument candidate, std::string* error);
 
 		void attachTransactions(EditTransactionLog* transactions);
 		EditTransactionLog* transactions() { return mTransactions; }
@@ -71,6 +79,15 @@ namespace GL_EDITOR
 
 	private:
 		void recordSavePoint();
+		// Retain only metadata dropped by a successful save. Undo can restore
+		// the live actor, but it cannot reconstruct its original asset row.
+		std::vector<GLengine::Serialization::SceneAssetObject> mRemovedObjects;
+		std::vector<GLengine::Serialization::SceneAssetLight> mRemovedLights;
+		Projection mProject{};
+		Adoption mAdopt{};
+		Saved mSaved{};
+		std::function<bool()> mPreview{};
+		EditCommandStack* mCommands{};
 		void syncDirtyFlag();
 
 		GLengine::Serialization::SceneDocument mSceneDocument{};

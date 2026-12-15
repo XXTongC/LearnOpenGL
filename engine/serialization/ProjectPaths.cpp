@@ -194,7 +194,11 @@ namespace GLengine
 						*error = "short write to " + fromPath(path);
 					}
 				}
-				std::fflush(file);
+				if (std::fflush(file) != 0)
+				{
+					ok = false;
+					if (error) *error = "flush failed for " + fromPath(path);
+				}
 #ifdef _WIN32
 				if (ok && _commit(_fileno(file)) != 0)
 				{
@@ -205,7 +209,11 @@ namespace GLengine
 					}
 				}
 #endif
-				std::fclose(file);
+				if (std::fclose(file) != 0)
+				{
+					ok = false;
+					if (error) *error = "close failed for " + fromPath(path);
+				}
 				return ok;
 			}
 
@@ -557,7 +565,7 @@ namespace GLengine
 			}
 
 			const fs::path target = toPath(absolutePath);
-			if (!ensureDirectoryPath(target.parent_path(), error))
+			if (!target.parent_path().empty() && !ensureDirectoryPath(target.parent_path(), error))
 			{
 				return false;
 			}

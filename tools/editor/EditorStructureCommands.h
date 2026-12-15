@@ -198,11 +198,13 @@ namespace GL_EDITOR
 		GLframework::Scene* renderScene = nullptr,
 		std::string* error = nullptr);
 
-	// Clears stale selection references after actors were removed (used after a
-	// delete command was applied on the UI path).
+	// Use while the actors are live. The stack path checks membership before
+	// deletion and clears affected selections only after successful commit.
 	void pruneEditorStructureSelectionForRemovedActors(
 		SelectionContext& selection,
 		const std::vector<GLengine::Actor*>& removedActors);
+
+	void pruneMissingEditorSelection(SelectionContext& selection, GLengine::World& world);
 
 	// F6-3 UI: pushes a structure command onto the shared command stack, prunes a
 	// selection that pointed at removed actors once the push succeeded, and
@@ -214,6 +216,10 @@ namespace GL_EDITOR
 		std::uint64_t stateRevision{ 0 };
 		std::string message{};
 	};
+
+	EditorStructureCommandOutcome deleteEditorSelection(
+		GLengine::World& world, bool editable, SelectionContext& selection,
+		EditCommandStack& stack, GLframework::Scene* renderScene);
 
 	EditorStructureCommandOutcome pushEditorStructureCommand(
 		EditCommandStack& stack,

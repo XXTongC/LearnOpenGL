@@ -2052,3 +2052,14 @@ Shared sidecar communication format:
 - Run verification commands.
 - Decide which agent recommendations are implemented.
 - Keep the active goal moving without redefining completion.
+
+## Editor plan continuation from 706ba10
+
+- Parent owns integration, builds, script and mode registration, RuntimeSceneGeometrySourceVerification.cpp, RuntimeVerificationArgs.cpp, RuntimeEditorPanelCoordinator.cpp, FileMenu, EditorDocument, export, save, gesture, documentation and final verification.
+- Load policy task owns RuntimeReloadTransaction, RuntimeSceneDocumentReload, RuntimeSceneAssetPreparation, config propagation except RuntimeVerificationArgs.cpp, and a separate policy verification include.
+- Box selection task owns EditorPicking, EditorInputRouter, ObjectSelectionModel, EditorSelectionOverlay, HierarchyPanel, EditorStructureCommands and a separate selection verification include. Parent applies any coordinator hooks.
+- Batch task owns EditorBatchPropertyCommands, BatchEditInspector and a separate batch verification include. Parent imports the new checks in the report.
+- Each task may write its own scratch under audit/run. No simultaneous builds, no git operations by sidecars, no changes to imgui.ini. Parent reviews the findings and runs all integrated modes.
+
+- Additional delegated hooks for box selection covered RuntimeEditorLifecycle, RuntimeWindowLifecycle, RuntimeInputController, EditorPanels, SelectionIdentity, SelectionInspectorProviders, CompositeCommand and selection sync. Parent owns revision identities in the latter shared headers. Policy also covered startup failure propagation and SceneAssetWorldBuilder.
+- Final review is read-only across the pending 706ba10 changes. Integration, GUI and documentation remain parent-owned.

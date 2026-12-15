@@ -18,6 +18,10 @@ namespace GL_RUNTIME
 	namespace
 	{
 		RuntimeWindowCallbackContext gCallbackContext{};
+		// GLFW may deliver a full drag in a single poll. A fresh cursor query
+		// inside the press callback would already see the release position.
+		double gCursorX{};
+		double gCursorY{};
 		// F5-4b: click completions from the router wait here for the editor
 		// frame callback (same thread, consumed in the next renderUi call).
 		std::vector<GL_EDITOR::EditorPointerEvent> gPendingEditorClicks{};
@@ -52,6 +56,8 @@ namespace GL_RUNTIME
 
 		void onResize(int newWidth, int newHeight)
 		{
+			if (gCallbackContext.editorInputRouter != nullptr)
+				gCallbackContext.editorInputRouter->invalidatePickFrame("resize");
 			if (gCallbackContext.runtime == nullptr)
 			{
 				return;
@@ -76,6 +82,13 @@ namespace GL_RUNTIME
 
 		void onKeyboard(int key, int action, int mods)
 		{
+			if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS && gCallbackContext.editorInputRouter != nullptr
+				&& (gCallbackContext.editorInputRouter->state() == GL_EDITOR::EditorInputRouterState::BoxDrag
+					|| gCallbackContext.editorInputRouter->state() == GL_EDITOR::EditorInputRouterState::PendingClick))
+			{
+				gCallbackContext.editorInputRouter->cancel("escape");
+				return;
+			}
 			if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS
 				&& gCallbackContext.editorInputRouter != nullptr
 				&& gCallbackContext.editorInputRouter->state() == GL_EDITOR::EditorInputRouterState::GizmoDrag)
@@ -93,9 +106,8 @@ namespace GL_RUNTIME
 
 		void onMouse(int button, int action, int mods)
 		{
-			double x = 0.0;
-			double y = 0.0;
-			GL_APP->getCursorPosition(&x, &y);
+			const double x = gCursorX;
+			const double y = gCursorY;
 #ifdef _DEBUG
 			std::cout << "OnMouseCallback : " << button << " " << action << " " << mods << std::endl;
 #endif
@@ -141,7 +153,8 @@ namespace GL_RUNTIME
 						);
 					for (const GL_EDITOR::EditorPointerEvent& event : routing.events)
 					{
-						if (event.action == GL_EDITOR::EditorPointerAction::ClickCompleted)
+						if (event.action == GL_EDITOR::EditorPointerAction::ClickCompleted
+							|| event.action == GL_EDITOR::EditorPointerAction::BoxCompleted)
 						{
 							gPendingEditorClicks.push_back(event);
 						}
@@ -157,6 +170,8 @@ namespace GL_RUNTIME
 
 		void onCursor(double xpos, double ypos)
 		{
+			gCursorX = xpos;
+			gCursorY = ypos;
 			if (gCallbackContext.editorInputRouter != nullptr)
 			{
 				if (gCallbackContext.editorInputRouter->state() == GL_EDITOR::EditorInputRouterState::GizmoDrag)
@@ -206,6 +221,7 @@ namespace GL_RUNTIME
 		}
 
 		gCallbackContext = callbackContext;
+		GL_APP->getCursorPosition(&gCursorX, &gCursorY);
 		GL_APP->setResizeCallback(onResize);
 		GL_APP->setKeyboardCallback(onKeyboard);
 		GL_APP->setMouseCallback(onMouse);

@@ -1,4 +1,5 @@
 #include "SceneAsset.h"
+#include "ProjectPaths.h"
 
 #include "engine/PersistentIdPolicy.h"
 
@@ -1808,26 +1809,7 @@ namespace GLengine
 
 		bool SceneAsset::write(const std::string& path, std::string* error) const
 		{
-			std::ofstream stream(path, std::ios::binary | std::ios::trunc);
-			if (!stream)
-			{
-				if (error != nullptr)
-				{
-					*error = "cannot open " + path + " for writing";
-				}
-				return false;
-			}
-			const std::string text = toText();
-			stream.write(text.data(), static_cast<std::streamsize>(text.size()));
-			if (!stream)
-			{
-				if (error != nullptr)
-				{
-					*error = "write failed for " + path;
-				}
-				return false;
-			}
-			return true;
+			return ProjectPaths::writeTextAtomically(path, toText(), false, error);
 		}
 
 		bool SceneAsset::read(const std::string& path, SceneAsset& out, std::string* error)

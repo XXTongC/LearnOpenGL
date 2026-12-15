@@ -72,6 +72,7 @@ namespace GL_EDITOR
 	// secondary = blue, 1.0 logical px. Empty lists and non-finite endpoints are
 	// skipped without touching ImGui, so the call is safe without a UI context.
 	void drawSelectionOverlay(const std::vector<EditorOverlaySegment>& segments);
+	void drawSelectionRect(const EditorRect& rect);
 
 	// Pure-data self check for buildSelectionOverlaySegments (no GL, no ImGui
 	// context needed: drawSelectionOverlay is only exercised with an empty

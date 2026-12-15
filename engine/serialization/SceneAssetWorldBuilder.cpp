@@ -56,6 +56,32 @@ namespace
 		return false;
 	}
 
+	// The text reader enforces positive, unique ids. Editor reload can also
+	// receive in-memory rows, including rows that never passed through it.
+	bool validateStrictIds(const SceneAsset& asset, std::string* error)
+	{
+		const auto check = [error](const auto& rows, auto idField, const char* kind)
+		{
+			std::set<int> ids;
+			for (const auto& row : rows)
+			{
+				const int id = row.*idField;
+				if (id <= 0 || !ids.insert(id).second)
+				{
+					return fail(error, std::string("invalid or duplicate ") + kind + " id " + std::to_string(id));
+				}
+			}
+			return true;
+		};
+		return check(asset.objects, &SceneAssetObject::id, "object")
+			&& check(asset.lights, &SceneAssetLight::id, "light")
+			&& check(asset.cameras, &SceneAssetCamera::id, "camera")
+			&& check(asset.geometries, &SceneAssetGeometry::id, "geometry")
+			&& check(asset.materials, &SceneAssetMaterial::id, "material")
+			&& check(asset.assets, &GLengine::Serialization::SceneAssetAssetManifest::id, "asset")
+			&& check(asset.components, &GLengine::Serialization::SceneAssetComponent::index, "component");
+	}
+
 	glm::vec3 toGlm(const Vector3& value)
 	{
 		return glm::vec3(value.x, value.y, value.z);
@@ -408,6 +434,7 @@ namespace
 			const std::string point = "manifest asset id=" + std::to_string(entry.id);
 			if (entry.handle.empty() || entry.path.empty())
 			{
+				++stats.assetErrors;
 				stats.assetDiagnostics.push_back(point + " has an empty handle/path");
 				continue;
 			}
@@ -419,6 +446,7 @@ namespace
 			else if (entry.kind == "material") { kind = GLengine::AssetKind::Material; }
 			else
 			{
+				++stats.assetErrors;
 				stats.assetDiagnostics.push_back(point + " has unknown kind=" + entry.kind);
 				continue;
 			}
@@ -444,6 +472,7 @@ namespace
 				}
 				else
 				{
+					++stats.assetErrors;
 					stats.assetDiagnostics.push_back("register rejected: " + point + " handle=" + entry.handle);
 				}
 			}
@@ -692,6 +721,35 @@ namespace GLengine
 {
 	namespace Serialization
 	{
+		std::string SceneAssetBuildStats::degradationSummary() const
+		{
+			std::string result;
+			const auto add = [&result](const char* name, int count)
+			{
+				if (count > 0)
+				{
+					if (!result.empty()) result += ", ";
+					result += name;
+					result += "=" + std::to_string(count);
+				}
+			};
+			add("skippedMeshes", skippedMeshes);
+			add("unsupportedObjects", unsupportedObjects);
+			add("unsupportedLights", unsupportedLights);
+			add("unsupportedCameras", unsupportedCameras);
+			add("unsupportedMaterials", unsupportedMaterials);
+			add("materialErrors", materialErrors);
+			add("missingTextures", missingTextures);
+			add("unresolvedRefs", unresolvedRefs);
+			add("assetMissingFiles", assetMissingFiles);
+			add("assetErrors", assetErrors);
+			if (!unresolvedDetails.empty()) result += " (" + unresolvedDetails.front() + ")";
+			else if (!unsupportedClasses.empty()) result += " (" + unsupportedClasses.front() + ")";
+			else if ((assetMissingFiles || assetErrors) && !assetDiagnostics.empty())
+				result += " (" + assetDiagnostics.front() + ")";
+			return result;
+		}
+
 		bool SceneAssetBuildStats::operator==(const SceneAssetBuildStats& other) const
 		{
 			return actorsCreated == other.actorsCreated
@@ -720,6 +778,7 @@ namespace GLengine
 				&& assetsRegistered == other.assetsRegistered
 				&& assetHashMismatches == other.assetHashMismatches
 				&& assetMissingFiles == other.assetMissingFiles
+				&& assetErrors == other.assetErrors
 				&& assetDiagnostics == other.assetDiagnostics
 				&& unsupportedClasses == other.unsupportedClasses
 				&& idAssigned == other.idAssigned
@@ -744,6 +803,11 @@ namespace GLengine
 			std::string* error)
 		{
 			SceneAssetBuildStats local;
+			const bool strict = context.loadPolicy == LoadPolicy::EditorStrict;
+			if (strict && !validateStrictIds(asset, error))
+			{
+				return false;
+			}
 			// Replacing the persistent level is the only clear the engine offers
 			// today (Level has no removeActor); it drops the previous scene with
 			// all of its actors before the new one is spawned.
@@ -779,6 +843,10 @@ namespace GLengine
 				if (!materialTypeFromClassName(source.className, &type))
 				{
 					++local.unsupportedMaterials;
+					if (strict)
+					{
+						local.unsupportedClasses.push_back("material:" + source.className);
+					}
 					continue;
 				}
 				local.textureSlots += static_cast<int>(
@@ -804,6 +872,10 @@ namespace GLengine
 			};
 			const auto resolveNextId = [&](const char* name, const char* label, int declared, int maximum, int* outNext)
 			{
+				if (strict && declared < 0)
+				{
+					return fail(error, std::string("invalid ") + name);
+				}
 				if (declared > 0)
 				{
 					if (declared <= maximum)
@@ -1030,6 +1102,31 @@ namespace GLengine
 			{
 				ownerRoots["camera#" + std::to_string(entry.first)] = entry.second;
 			}
+			if (strict)
+			{
+				// Editor write-back resolves rows by these identities across all
+				// three namespaces. Check the effective ids, including derived ones.
+				std::set<std::string> actorIds;
+				std::set<std::string> rootIds;
+				for (const auto& entry : ownerRoots)
+				{
+					const SceneComponent* root = entry.second;
+					const Actor* actor = root->getOwner();
+					if (actor && !actorIds.insert(actor->getPersistentId()).second)
+					{
+						return fail(error, "duplicate actor persistentId " + actor->getPersistentId());
+					}
+					if (!rootIds.insert(root->getPersistentId()).second)
+					{
+						return fail(error, "duplicate root persistentId " + root->getPersistentId());
+					}
+				}
+				for (const auto& component : asset.components)
+				{
+					if (!rootIds.insert(component.persistentId).second)
+						return fail(error, "duplicate component persistentId " + component.persistentId);
+				}
+			}
 			const auto ownerKeyOf = [](const SceneAssetComponent& source)
 			{
 				return source.ownerKind + "#" + std::to_string(source.ownerId);
@@ -1186,11 +1283,12 @@ namespace GLengine
 				++local.parentLinks;
 			}
 
+			const std::string degradation = strict ? local.degradationSummary() : std::string{};
 			if (stats != nullptr)
 			{
 				*stats = std::move(local);
 			}
-			return true;
+			return degradation.empty() || fail(error, "strict reload rejected the document: " + degradation);
 		}
 
 		SceneAssetPrepareResult prepareSceneFromAsset(

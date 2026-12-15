@@ -297,50 +297,10 @@ namespace
 			);
 			return;
 		}
-		GL_EDITOR::EditorStructureTarget target{};
-		std::string error{};
-		if (!GL_EDITOR::resolveEditableEditorStructureTarget(
-				selection,
-				*panelContext.engineWorld,
-				panelContext.engineWorldEditable,
-				&target,
-				&error
-			) || target.actor == nullptr)
-		{
-			reportInspectorStructureRejection(
-				panelContext,
-				"Actor delete",
-				error.empty() ? std::string("no-selection") : error,
-				status
-			);
-			return;
-		}
-		const std::vector<GLengine::Actor*> removed = GL_EDITOR::collectEditorActorSubtree(
-			*panelContext.engineWorld,
-			*target.actor
-		);
-		std::unique_ptr<GL_EDITOR::EditCommand> command = GL_EDITOR::makeDeleteEditorActorCommand(
-			*panelContext.engineWorld,
-			GL_EDITOR::sharedDocumentGeneration(),
-			*target.actor,
-			panelContext.sceneOffScreen.get(),
-			&error
-		);
-		if (!command)
-		{
-			reportInspectorStructureRejection(panelContext, "Actor delete", error, status);
-			return;
-		}
 		finishInspectorStructureOutcome(
-			panelContext,
-			status,
-			GL_EDITOR::pushEditorStructureCommand(
-				*panelContext.editCommands,
-				std::move(command),
-				"Actor delete",
-				&selection,
-				&removed
-			)
+			panelContext, status,
+			GL_EDITOR::deleteEditorSelection(*panelContext.engineWorld, panelContext.engineWorldEditable,
+				selection, *panelContext.editCommands, panelContext.sceneOffScreen.get())
 		);
 	}
 

@@ -127,7 +127,7 @@ namespace GL_EDITOR
 			record.beforeValue = beforeValue;
 			record.afterValue = afterValue;
 			record.stateRevisionBefore = mStateRevision;
-			record.stateRevisionAfter = mStateRevision + 1;
+			record.stateRevisionAfter = ++mLastIssuedRevision;
 			mStateRevision = record.stateRevisionAfter;
 			record.operationSerial = mOperationSerial++;
 			record.writeback = std::move(writeback);
@@ -164,7 +164,7 @@ namespace GL_EDITOR
 			record.targetAddress = targetAddress;
 			record.field = std::move(field);
 			record.stateRevisionBefore = mStateRevision;
-			record.stateRevisionAfter = mStateRevision + 1;
+			record.stateRevisionAfter = ++mLastIssuedRevision;
 			mStateRevision = record.stateRevisionAfter;
 			record.operationSerial = mOperationSerial++;
 			mRedoRecords.clear();
@@ -204,7 +204,7 @@ namespace GL_EDITOR
 				return false;
 			}
 			record.afterValue = afterValue;
-			record.stateRevisionAfter = mStateRevision + 1;
+			record.stateRevisionAfter = ++mLastIssuedRevision;
 			mStateRevision = record.stateRevisionAfter;
 			record.operationSerial = mOperationSerial++;
 			mDirty = true;
@@ -255,7 +255,7 @@ namespace GL_EDITOR
 			record.beforeValue = mBatchEntries.front().beforeValue;
 			record.afterValue = mBatchEntries.back().afterValue;
 			record.stateRevisionBefore = mStateRevision;
-			record.stateRevisionAfter = mStateRevision + 1;
+			record.stateRevisionAfter = ++mLastIssuedRevision;
 			mStateRevision = record.stateRevisionAfter;
 			record.operationSerial = mOperationSerial++;
 			record.batchEntries = std::move(mBatchEntries);
@@ -407,7 +407,7 @@ namespace GL_EDITOR
 		void markDirty()
 		{
 			mDirty = true;
-			mStateRevision += 1;
+			mStateRevision = ++mLastIssuedRevision;
 		}
 
 		// F1: saving only captures the current state identity as the clean
@@ -426,7 +426,7 @@ namespace GL_EDITOR
 			mBatchEntries.clear();
 			mBatchDepth = 0;
 			mDirty = false;
-			mStateRevision = 1;
+			mStateRevision = mLastIssuedRevision = 1;
 			mSavedStateRevision = 1;
 		}
 
@@ -458,6 +458,7 @@ namespace GL_EDITOR
 		std::vector<EditTransactionRecord> mRedoRecords{};
 		std::uint64_t mNextSequence{ 1 };
 		std::uint64_t mStateRevision{ 1 };
+		std::uint64_t mLastIssuedRevision{ 1 };
 		std::uint64_t mSavedStateRevision{ 1 };
 		std::uint64_t mOperationSerial{ 1 };
 		bool mDirty{ false };
@@ -799,6 +800,10 @@ namespace GL_EDITOR
 	const std::string& getSelectedAssetHandle(const SelectionContext& selection);
 
 	void selectObject(SelectionContext& selection, const std::shared_ptr<GLframework::Object>& object);
+	struct EditorBoxPickResult;
+	void syncObjectSelection(SelectionContext& selection);
+	bool applyViewportBox(SelectionContext& selection, const EditorBoxPickResult& result, bool toggle);
+	bool navigateObjectSelection(SelectionContext& selection, bool forward);
 	// F5-2: Ctrl+click toggles one object in the ordered object selection.
 	void toggleObjectSelection(SelectionContext& selection, const std::shared_ptr<GLframework::Object>& object);
 	bool isObjectSelected(const SelectionContext& selection, const std::shared_ptr<GLframework::Object>& object);

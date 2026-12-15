@@ -1,10 +1,12 @@
 #include "RuntimeEditorLifecycleState.h"
 #include "../tools/editor/EditorInputRouter.h"
 
+#include <algorithm>
 #include <string>
 #include <utility>
 
 #include "../tools/editor/EditCommand.h"
+#include "../tools/editor/EditGesture.h"
 #include "../tools/editor/EditorSelectionState.h"
 #include "../tools/editor/EditorAutosave.h"
 #include "../tools/editor/EditorDocument.h"
@@ -75,7 +77,8 @@ namespace GL_RUNTIME
 		GL_EDITOR::EditTransactionLog editTransactions{};
 		GL_EDITOR::EditCommandStack editCommands{};
 		GL_EDITOR::EditorGizmoController editorGizmo{ editCommands };
-		GL_EDITOR::EditorDocument editorDocument{ &editTransactions };
+		GL_EDITOR::EditGesture cameraGesture{ editCommands };
+		GL_EDITOR::EditorDocument editorDocument{ &editTransactions, &editCommands };
 		GL_EDITOR::EditorInputRouter editorInputRouter{};
 		GL_EDITOR::EditorRecentFiles editorRecentFiles{};
 		GL_EDITOR::EditorAutosave editorAutosave{};
@@ -140,6 +143,11 @@ namespace GL_RUNTIME
 		return mImpl->editCommands;
 	}
 
+	GL_EDITOR::EditGesture& RuntimeEditorLifecycleState::cameraGesture()
+	{
+		return mImpl->cameraGesture;
+	}
+
 	GL_EDITOR::EditorGizmoController& RuntimeEditorLifecycleState::editorGizmo()
 	{
 		return mImpl->editorGizmo;
@@ -171,11 +179,15 @@ namespace GL_RUNTIME
 	{
 		GL_EDITOR::EditorDocument& document = mImpl->editorDocument;
 		GL_EDITOR::EditTransactionLog& transactions = mImpl->editTransactions;
-		// Clean means: the command stack is back at its save point *and* no
-		// transaction record was added since the last save (those belong to the
-		// paths that still record into the log and must keep the document dirty).
+		// Batch records describe commands already replayed by the command stack.
+		// Only independent edits in the legacy log can keep a saved command state dirty.
 		const bool commandsClean = !mImpl->editCommands.isDirty();
-		const bool noPendingRecords = transactions.getDepth() == document.savedDepth();
+		const auto& records = transactions.getRecords();
+		const bool noPendingRecords = records.size() >= document.savedDepth()
+			&& std::all_of(records.begin() + document.savedDepth(), records.end(), [](const auto& record)
+			{
+				return record.kind == GL_EDITOR::EditTransactionRecordKind::Batch;
+			});
 		if (commandsClean && noPendingRecords)
 		{
 			if (transactions.isDirty())

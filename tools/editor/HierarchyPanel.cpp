@@ -663,6 +663,20 @@ void GL_EDITOR::drawHierarchyPanel(const EditorPanelContext& context, SelectionC
 	const bool structureEditable =
 		context.engineWorld != nullptr && context.engineWorldEditable && context.editCommands != nullptr;
 
+	ImGui::BeginDisabled(!selection.objectSelection.canNavigate(false));
+	if (ImGui::Button("Back##object-selection")) navigateObjectSelection(selection, false);
+	ImGui::EndDisabled();
+	ImGui::SameLine();
+	ImGui::BeginDisabled(!selection.objectSelection.canNavigate(true));
+	if (ImGui::Button("Forward##object-selection")) navigateObjectSelection(selection, true);
+	ImGui::EndDisabled();
+	ImGui::SameLine();
+	const std::size_t count = selection.kind == SelectionKind::Component ? selection.selectedComponents.size()
+		: selection.kind == SelectionKind::Object ? selection.objectSelection.selectionCount()
+		: selection.kind == SelectionKind::None ? 0u : 1u;
+	ImGui::TextDisabled("%zu selected", count);
+	ImGui::TextDisabled("Shift + drag to select. Ctrl to toggle.");
+
 	if (ImGui::CollapsingHeader("Scenes", ImGuiTreeNodeFlags_DefaultOpen))
 	{
 		renderObjectHierarchyNode(context.sceneOffScreen, selection);
@@ -707,6 +721,14 @@ void GL_EDITOR::drawHierarchyPanel(const EditorPanelContext& context, SelectionC
 	{
 		requestCreateActor();
 	}
+	const bool multi = selection.objectSelection.selectionCount() > 1 || selection.selectedComponents.size() > 1;
+	bool deleteSelection = false;
+	if (multi)
+	{
+		ImGui::BeginDisabled(gRenameState.actor != nullptr);
+		deleteSelection = ImGui::Button("Delete selected actors##hierarchy");
+		ImGui::EndDisabled();
+	}
 	ImGui::EndDisabled();
 	if (!structureEditable && context.engineWorld != nullptr)
 	{
@@ -725,7 +747,7 @@ void GL_EDITOR::drawHierarchyPanel(const EditorPanelContext& context, SelectionC
 		{
 			if (ImGui::IsKeyPressed(ImGuiKey_Delete, false))
 			{
-				requestDeleteActor(*target.actor);
+				deleteSelection = true;
 			}
 			else if (ImGui::IsKeyPressed(ImGuiKey_D, false) && ImGui::GetIO().KeyCtrl)
 			{
@@ -739,5 +761,10 @@ void GL_EDITOR::drawHierarchyPanel(const EditorPanelContext& context, SelectionC
 	}
 
 	ImGui::End();
+	if (structureEditable && deleteSelection && gPendingStructureAction.kind == HierarchyStructureAction::None)
+	{
+		finishStructureAction(context, deleteEditorSelection(*context.engineWorld, context.engineWorldEditable,
+			selection, *context.editCommands, context.sceneOffScreen.get()));
+	}
 	flushPendingHierarchyAction(context, selection);
 }

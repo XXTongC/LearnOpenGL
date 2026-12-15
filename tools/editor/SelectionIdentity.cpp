@@ -218,6 +218,11 @@ namespace GL_EDITOR
 			break;
 		}
 
+		return commitKeys(std::move(next), intent.source);
+	}
+
+	bool SelectionSetModel::commitKeys(std::vector<SelectionKey> next, SelectionSource source)
+	{
 		if (sameSequenceIdentity(next, mOrdered))
 		{
 			// Identity set unchanged. Only display labels may have changed; that
@@ -232,7 +237,7 @@ namespace GL_EDITOR
 		if (!mPendingChange)
 		{
 			mPendingBefore = mOrdered;
-			mPendingSource = intent.source;
+			mPendingSource = source;
 		}
 		mOrdered = std::move(next);
 		mSelectionVersion += 1;

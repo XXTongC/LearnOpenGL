@@ -343,6 +343,16 @@ namespace GL_EDITOR
 		return segments;
 	}
 
+	void drawSelectionRect(const EditorRect& rect)
+	{
+		if (!(rect.width > 0 && rect.height > 0)) return;
+		const ImVec2 minPoint(static_cast<float>(rect.x), static_cast<float>(rect.y));
+		const ImVec2 maxPoint(static_cast<float>(rect.x + rect.width), static_cast<float>(rect.y + rect.height));
+		auto* draw = ImGui::GetBackgroundDrawList();
+		draw->AddRectFilled(minPoint, maxPoint, IM_COL32(87, 184, 255, 36));
+		draw->AddRect(minPoint, maxPoint, IM_COL32(87, 184, 255, 255));
+	}
+
 	void drawSelectionOverlay(const std::vector<EditorOverlaySegment>& segments)
 	{
 		if (segments.empty())

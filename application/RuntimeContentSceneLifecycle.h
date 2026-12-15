@@ -22,7 +22,7 @@ namespace GL_RUNTIME
 	class RuntimeContentSceneLifecycle
 	{
 	public:
-		static void prepareScene(
+		static bool prepareScene(
 			GLframework::AppRuntimeContext& context,
 			GLengine::Engine& engine,
 			GL_EXPERIMENTS::LegacyExperimentRunner& legacyExperiments,

@@ -1,5 +1,7 @@
 #include "EditorInputRouter.h"
+#include "../../third_party/GLFW/glfw3.h"
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -16,6 +18,8 @@ namespace GL_EDITOR
 		mPressY = 0.0;
 		mLastX = 0.0;
 		mLastY = 0.0;
+		mBoxArmed = false;
+		mNextBox = false;
 		mSwallowNextRelease = false;
 		mSerialCounter = 0;
 		mClickCount = 0;
@@ -28,9 +32,10 @@ namespace GL_EDITOR
 		const bool capturedNow = capture.uiCaptured || !capture.windowFocused || !capture.contentValid;
 		const bool capturedBefore = mCapture.uiCaptured || !mCapture.windowFocused || !mCapture.contentValid;
 		mCapture = capture;
+		if (!capture.allowBoxSelection && mBoxArmed) cancel("box-selection-disabled");
 		if (capturedNow && !capturedBefore)
 		{
-			if (mState == EditorInputRouterState::PendingClick)
+			if (mState == EditorInputRouterState::PendingClick || mState == EditorInputRouterState::BoxDrag)
 			{
 				cancel(capture.uiCaptured ? "ui-captured" : "capture-lost");
 			}
@@ -44,12 +49,22 @@ namespace GL_EDITOR
 
 	void EditorInputRouter::capturePickFrame(const PickFrame& frame)
 	{
+		const EditorRect& rect = mPickFrame.contentRect;
+		if (mBoxArmed && (!frame.valid || frame.documentGeneration != mPickFrame.documentGeneration
+			|| frame.contentKey != mPickFrame.contentKey || frame.dpiScale != mPickFrame.dpiScale
+			|| frame.contentRect.x != rect.x || frame.contentRect.y != rect.y
+			|| frame.contentRect.width != rect.width || frame.contentRect.height != rect.height))
+		{
+			cancel("box-layout-changed");
+		}
 		mPickFrame = frame;
 		mPickFrameInvalidReason.clear();
 	}
 
 	void EditorInputRouter::invalidatePickFrame(const std::string& reason)
 	{
+		if (mState == EditorInputRouterState::PendingClick || mState == EditorInputRouterState::BoxDrag)
+			cancel(reason);
 		mPickFrame.valid = false;
 		mPickFrameInvalidReason = reason;
 	}
@@ -70,6 +85,15 @@ namespace GL_EDITOR
 	EditorInputRouterState EditorInputRouter::state() const
 	{
 		return mState;
+	}
+
+	EditorRect EditorInputRouter::boxRect() const
+	{
+		if (mState != EditorInputRouterState::BoxDrag) return {};
+		const auto& content = mPickFrame.contentRect;
+		const double x = std::clamp(mLastX, content.x, content.x + content.width);
+		const double y = std::clamp(mLastY, content.y, content.y + content.height);
+		return { std::min(mPressX, x), std::min(mPressY, y), std::abs(x - mPressX), std::abs(y - mPressY) };
 	}
 
 	std::uint64_t EditorInputRouter::nextSerial()
@@ -106,7 +130,6 @@ namespace GL_EDITOR
 
 	EditorMouseRouting EditorInputRouter::onPointerDown(EditorPointerButton button, double x, double y, int mods)
 	{
-		(void)mods;
 		EditorMouseRouting routing;
 		if (button != EditorPointerButton::Left)
 		{
@@ -130,6 +153,9 @@ namespace GL_EDITOR
 		}
 
 		enterPendingClick(button, x, y);
+		mSwallowNextRelease = false;
+		mBoxArmed = mCapture.allowBoxSelection && mPickFrame.valid && (mNextBox || (mods & GLFW_MOD_SHIFT) != 0);
+		mNextBox = false;
 		EditorPointerEvent event;
 		event.action = EditorPointerAction::PendingClickStarted;
 		event.serial = nextSerial();
@@ -159,6 +185,28 @@ namespace GL_EDITOR
 			return routing;
 		}
 
+		if (mBoxArmed && (mState == EditorInputRouterState::BoxDrag
+			|| (mState == EditorInputRouterState::PendingClick && std::hypot(x - mPressX, y - mPressY) >= thresholdPixels())))
+		{
+			mState = EditorInputRouterState::BoxDrag;
+			mLastX = x;
+			mLastY = y;
+			EditorPointerEvent box;
+			box.action = EditorPointerAction::BoxCompleted;
+			box.serial = nextSerial();
+			box.startX = mPressX;
+			box.startY = mPressY;
+			box.x = x;
+			box.y = y;
+			box.frameId = mPickFrame.frameId;
+			box.mods = mods;
+			box.box = boxRect();
+			routing.events.push_back(std::move(box));
+			mState = EditorInputRouterState::Idle;
+			mBoxArmed = false;
+			return routing;
+		}
+		mBoxArmed = false;
 		if (mState == EditorInputRouterState::PendingClick)
 		{
 			const double dx = x - mPressX;
@@ -228,12 +276,18 @@ namespace GL_EDITOR
 		mLastX = x;
 		mLastY = y;
 
+		if (mState == EditorInputRouterState::BoxDrag) return routing;
 		if (mState == EditorInputRouterState::PendingClick)
 		{
 			const double dx = x - mPressX;
 			const double dy = y - mPressY;
 			if (std::sqrt(dx * dx + dy * dy) >= thresholdPixels())
 			{
+				if (mBoxArmed)
+				{
+					mState = EditorInputRouterState::BoxDrag;
+					return routing;
+				}
 				mState = EditorInputRouterState::CameraDrag;
 				++mDragStartCount;
 				EditorPointerEvent start;
@@ -282,7 +336,7 @@ namespace GL_EDITOR
 
 	void EditorInputRouter::cancel(const std::string& reason)
 	{
-		const bool hadPending = mState == EditorInputRouterState::PendingClick;
+		const bool hadPending = mState == EditorInputRouterState::PendingClick || mState == EditorInputRouterState::BoxDrag;
 		const bool hadDrag = mState == EditorInputRouterState::CameraDrag;
 		if (!hadPending && !hadDrag)
 		{
@@ -290,6 +344,7 @@ namespace GL_EDITOR
 		}
 
 		++mCancelCount;
+		mBoxArmed = false;
 		mState = EditorInputRouterState::Idle;
 		if (hadPending)
 		{
@@ -302,7 +357,7 @@ namespace GL_EDITOR
 			mSwallowNextRelease = true;
 		}
 		(void)reason;
-		nextSerial();
+		(void)nextSerial();
 	}
 
 	bool EditorInputRouter::consumeSwallowedRelease()

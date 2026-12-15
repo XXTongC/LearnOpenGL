@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include <sstream>
+#include <unordered_set>
 #include <cstdio>
 
 #include "../../framework/object.h"
@@ -1184,6 +1185,52 @@ namespace GL_EDITOR
 			}
 		}
 		return true;
+	}
+
+	EditorBoxPickResult pickBox(const PickFrame& frame, const EditorRect& rect,
+		const std::vector<EditorPickCandidate>& candidates)
+	{
+		const auto& viewport = frame.contentRect;
+		if (!frame.valid || frame.contentWidth <= 0 || frame.contentHeight <= 0
+			|| !(rect.width > 0 && rect.height > 0)
+			|| !viewport.contains(rect.x, rect.y)
+			|| !viewport.contains(rect.x + rect.width, rect.y + rect.height))
+			return {};
+
+		// Remap the rectangle to [-1,1]^2 in clip space. The original z and
+		// w survive, so near/far clipping also works for perspective views.
+		glm::mat4 crop(1.0f);
+		crop[0][0] = static_cast<float>(viewport.width / rect.width);
+		crop[1][1] = static_cast<float>(viewport.height / rect.height);
+		crop[3][0] = static_cast<float>((viewport.width - 2 * (rect.x - viewport.x)) / rect.width - 1);
+		crop[3][1] = static_cast<float>(1 - (viewport.height - 2 * (rect.y - viewport.y)) / rect.height);
+		const glm::mat4 view = glm::transpose(glm::make_mat4(frame.viewMatrix.data()));
+		const glm::mat4 projection = glm::transpose(glm::make_mat4(frame.projectionMatrix.data()));
+		const glm::mat4 clip = crop * projection * view;
+		glm::mat4 inverse{};
+		if (!isFiniteMatrix(clip) || isSingular(clip, inverse)) return {};
+
+		EditorBoxPickResult result{};
+		result.generation = frame.documentGeneration;
+		std::unordered_set<GLframework::Object*> seen;
+		for (const auto& candidate : candidates)
+		{
+			if (candidate.key.documentGeneration != frame.documentGeneration)
+				return { ResolveStatus::Stale };
+			if (!candidate.object || isSingular(candidate.worldMatrix, inverse)) return {};
+			for (int axis = 0; axis < 3; ++axis)
+			{
+				const float low = candidate.localBoundsMin[axis], high = candidate.localBoundsMax[axis];
+				if (!std::isfinite(low) || !std::isfinite(high) || low > high) return {};
+			}
+			const glm::mat4 localClip = clip * candidate.worldMatrix;
+			if (!isFiniteMatrix(localClip)) return {};
+			if (worldAabbInsideFrustum(localClip, candidate.localBoundsMin, candidate.localBoundsMax)
+				&& seen.insert(candidate.object.get()).second)
+				result.objects.push_back(candidate.object);
+		}
+		result.status = result.objects.empty() ? ResolveStatus::Miss : ResolveStatus::Hit;
+		return result;
 	}
 
 	EditorPickResult pickNearest(

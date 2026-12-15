@@ -21,6 +21,15 @@ namespace GLengine
 
 	namespace Serialization
 	{
+		// EditorStrict requires a staging world and registry. Both compatibility
+		// modes keep the legacy downgrades and report them in the build stats.
+		enum class LoadPolicy
+		{
+			EditorStrict,
+			RuntimeCompat,
+			VerificationCompat
+		};
+
 		// Everything the builder cannot derive from the document itself. The
 		// renderer is needed for the GL resources a mesh owns (shader/geometry);
 		// lights and cameras are owned by their actors, so nothing else has to be
@@ -30,6 +39,7 @@ namespace GLengine
 		{
 			GLframework::Renderer* renderer{ nullptr };
 			GLengine::AssetRegistry* assets{ nullptr };
+			LoadPolicy loadPolicy{ LoadPolicy::RuntimeCompat };
 		};
 
 		// Per-run counters. Every "skipped" number is an explicit downgrade: the
@@ -93,6 +103,7 @@ namespace GLengine
 			int assetsRegistered{ 0 };
 			int assetHashMismatches{ 0 };
 			int assetMissingFiles{ 0 };
+			int assetErrors{ 0 };
 			std::vector<std::string> assetDiagnostics;
 			std::vector<std::string> unsupportedClasses;
 			// F2-5 / ADR-E015: stable ids. idAssigned counts the engine objects
@@ -106,6 +117,8 @@ namespace GLengine
 			int idRemapped{ 0 };
 			std::string idsNextAvailable;
 
+			// Empty for a lossless build. Hash drift remains diagnostic only.
+			std::string degradationSummary() const;
 			bool operator==(const SceneAssetBuildStats& other) const;
 		};
 

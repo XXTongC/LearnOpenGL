@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/Actor.h"
+
 #include <memory>
 #include <string>
 #include <type_traits>

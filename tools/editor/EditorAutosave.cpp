@@ -288,7 +288,7 @@ bool GL_EDITOR::EditorAutosave::writeAutosave(
 	}
 
 	const std::string scenePath = autosavePathFor(document);
-	if (!document.sceneAsset().write(scenePath, error))
+	if (document.previewActive() || !document.snapshot().write(scenePath, error))
 	{
 		return false;
 	}
@@ -433,22 +433,15 @@ bool GL_EDITOR::EditorAutosave::recover(EditorDocument& document, std::string* e
 		return false;
 	}
 
-	if (!info.sourcePath.empty() && std::filesystem::is_regular_file(info.sourcePath))
+	GLengine::Serialization::SceneDocument candidate;
+	// A corrupt source must not prevent recovery of a valid autosave.
+	// Require Save As in that case so the original is available for inspection.
+	if (info.sourcePath.empty() || !candidate.open(info.sourcePath))
 	{
-		if (!document.open(info.sourcePath, error))
-		{
-			return false;
-		}
+		if (!candidate.newDocument(info.name.empty() ? "Recovered" : info.name, error)) return false;
 	}
-	else
-	{
-		if (!document.newDocument(info.name.empty() ? "Recovered" : info.name, error))
-		{
-			return false;
-		}
-	}
-
-	document.sceneAsset() = asset;
+	candidate.asset() = std::move(asset);
+	if (!document.replace(std::move(candidate), error)) return false;
 	// Recovered content is an unsaved edit on top of the source file: record a
 	// synthetic history entry so the depth-based dirty check reports dirty.
 	if (EditTransactionLog* transactions = document.transactions())
@@ -493,6 +486,7 @@ void GL_EDITOR::EditorAutosave::tick(
 	std::string* error
 )
 {
+	if (document.previewActive()) return;
 	const std::size_t depth = transactions.getDepth();
 	if (!mHasLastDepth)
 	{

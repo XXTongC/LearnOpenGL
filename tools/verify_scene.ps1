@@ -4,8 +4,12 @@
     Runs the scene-serialization verification modes and fails on any non-passing line.
 
 .DESCRIPTION
-verify_pbr.ps1 keeps owning the 34 rendering modes. This script covers all 30 save-system
+verify_pbr.ps1 keeps owning the 34 rendering modes. This script covers all 34 scene and editor
     modes that live in the executable but not in that table:
+        --verify-editor-commands         state identity, save failure/retry, preview and recovery guards
+        --verify-editor-box-selection    marquee routing, history, atomic multi-delete and rollback
+        --verify-scene-asset-export       canonical output, section/key handling and edited roundtrip
+        --verify-scene-asset-load-policy  strict editor/CLI rejection and compatible loads
         --verify-scene-geometry-source   geometry recipe / bounds / archive roundtrip / negative cases
         --verify-scene-path-layer        project root, game:/ paths, atomic write, backups, assets hash
         --verify-scene-asset-roundtrip   SceneAsset v2 text/file roundtrip + unknown section preservation
@@ -90,6 +94,7 @@ function Invoke-SceneMode {
         $ErrorActionPreference = $previousErrorAction
         Set-Location $previous
     }
+    if ($LASTEXITCODE -ne 0) { throw "$Mode exited with code $LASTEXITCODE" }
     $output -split "`r?`n" | Where-Object { $_ -match "stats:" } | ForEach-Object { Write-Host "  $_" }
     return $output
 }
@@ -125,6 +130,10 @@ $checks = @(
     @{ Mode = "--verify-editor-transform-edit"; Expect = @("Editor transform edit stats:.*passed=yes") },
     @{ Mode = "--verify-editor-structure"; Expect = @("Editor structure stats:.*passed=yes") },
     @{ Mode = "--verify-editor-properties"; Expect = @("Editor properties stats:.*passed=yes") },
+    @{ Mode = "--verify-scene-asset-export"; Expect = @("Scene asset export stats:.*passed=yes") },
+    @{ Mode = "--verify-scene-asset-load-policy"; Expect = @("Scene asset load policy stats:.*passed=yes") },
+    @{ Mode = "--verify-editor-box-selection"; Expect = @("Editor box selection stats:.*passed=yes") },
+    @{ Mode = "--verify-editor-commands"; Expect = @("Editor commands stats:.*passed=yes") },
     @{ Mode = "--verify-editor-batch-edit"; Expect = @("Editor batch edit stats:.*passed=yes") }
 )
 

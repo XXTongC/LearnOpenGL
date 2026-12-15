@@ -30,6 +30,7 @@ namespace GL_RUNTIME
 		// Set by --scene=<path>: a .scene document loaded into the engine world
 		// once the scene setup pipeline has finished (P1-6).
 		std::string sceneAssetPath{};
+		bool strictSceneLoad{ false }; // --strict-scene-load
 		// Set by --use-world-scene-builder (P2-4): map that engine world to the
 		// render Scene through WorldSceneBuilder instead of keeping the scene the
 		// setup pipeline assembled by hand. Off by default: the runtime content

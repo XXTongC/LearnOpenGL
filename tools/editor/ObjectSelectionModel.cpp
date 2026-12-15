@@ -3,6 +3,7 @@
 #include "EditorPicking.h"
 
 #include <algorithm>
+#include <unordered_set>
 
 #include "../framework/object.h"
 
@@ -10,7 +11,7 @@ namespace
 {
 	std::uint64_t objectSerial(const std::shared_ptr<GLframework::Object>& object)
 	{
-		return object ? static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(object.get())) : 0u;
+		return object ? object->getSerialId() : 0u;
 	}
 }
 
@@ -23,20 +24,10 @@ namespace GL_EDITOR
 
 	bool ObjectSelectionModel::setGeneration(std::uint64_t generation, SelectionSource source)
 	{
-		const bool changed = mSet.setGeneration(generation, source);
-		// Objects selected in the old document are dropped with the keys.
-		for (auto it = mObjects.begin(); it != mObjects.end();)
-		{
-			if (it->second.expired())
-			{
-				it = mObjects.erase(it);
-			}
-			else
-			{
-				++it;
-			}
-		}
-		return changed;
+		if ((generation == 0 ? 1 : generation) == mSet.generation()) return false;
+		clearHistory();
+		mObjects.clear();
+		return mSet.setGeneration(generation, source);
 	}
 
 	SelectionKey ObjectSelectionModel::makeKey(const Object& object) const
@@ -95,6 +86,87 @@ namespace GL_EDITOR
 		return result;
 	}
 
+	ObjectSelectionModel::HistoryEntry ObjectSelectionModel::captureHistory() const
+	{
+		HistoryEntry entry;
+		entry.reserve(selectionCount());
+		for (const auto& key : snapshot().orderedKeys)
+		{
+			const auto object = resolveKey(key);
+			entry.push_back({ object, object && object->getParent() });
+		}
+		return entry;
+	}
+
+	void ObjectSelectionModel::clearHistory()
+	{
+		mBack.clear();
+		mForward.clear();
+	}
+
+	void ObjectSelectionModel::remember(HistoryEntry before)
+	{
+		constexpr std::size_t maxHistory = 32;
+		if (mBack.size() >= maxHistory) mBack.erase(mBack.begin());
+		mBack.push_back(std::move(before));
+		mForward.clear();
+	}
+
+	bool ObjectSelectionModel::applyIntent(const SelectionIntent& intent)
+	{
+		auto before = captureHistory();
+		if (!mSet.apply(intent, mResolver)) return false;
+		remember(std::move(before));
+		return true;
+	}
+
+	bool ObjectSelectionModel::selectObjects(const std::vector<Object>& objects, bool toggle, SelectionSource source)
+	{
+		std::vector<SelectionKey> keys;
+		std::unordered_set<std::uint64_t> hit;
+		for (const auto& object : objects)
+		{
+			if (!object) return false;
+			hit.insert(objectSerial(object));
+		}
+		if (toggle)
+		{
+			for (const auto& key : snapshot().orderedKeys)
+				if (!hit.erase(key.serialId) && resolveKey(key)) keys.push_back(key);
+		}
+		for (const auto& object : objects)
+			if (hit.erase(objectSerial(object))) keys.push_back(makeKey(makeObject(object)));
+
+		auto before = captureHistory();
+		if (!mSet.commitKeys(std::move(keys), source)) return false;
+		remember(std::move(before));
+		return true;
+	}
+
+	bool ObjectSelectionModel::navigate(bool forward)
+	{
+		auto& from = forward ? mForward : mBack;
+		auto& to = forward ? mBack : mForward;
+		while (!from.empty())
+		{
+			auto entry = std::move(from.back());
+			from.pop_back();
+			std::vector<SelectionKey> keys;
+			for (const auto& target : entry)
+			{
+				const auto object = target.object.lock();
+				if (object && (!target.attached || object->getParent()))
+					keys.push_back(makeKey(makeObject(object)));
+			}
+			if (keys.empty() && !entry.empty()) continue;
+			auto before = captureHistory();
+			if (!mSet.commitKeys(std::move(keys), SelectionSource::Hierarchy)) continue;
+			to.push_back(std::move(before));
+			return true;
+		}
+		return false;
+	}
+
 	bool ObjectSelectionModel::selectObject(const Object& object, SelectionSource source)
 	{
 		if (!object)
@@ -107,7 +179,7 @@ namespace GL_EDITOR
 		intent.source = source;
 		intent.generation = mSet.generation();
 		intent.key = makeKey(object);
-		return mSet.apply(intent, mResolver);
+		return applyIntent(intent);
 	}
 
 	bool ObjectSelectionModel::toggleObject(const Object& object, SelectionSource source)
@@ -122,7 +194,7 @@ namespace GL_EDITOR
 		intent.source = source;
 		intent.generation = mSet.generation();
 		intent.key = makeKey(object);
-		return mSet.apply(intent, mResolver);
+		return applyIntent(intent);
 	}
 
 	bool ObjectSelectionModel::removeObject(const Object& object, SelectionSource source)
@@ -190,7 +262,7 @@ namespace GL_EDITOR
 		intent.operation = SelectionOperation::Clear;
 		intent.source = source;
 		intent.generation = mSet.generation();
-		return mSet.apply(intent, mResolver);
+		return applyIntent(intent);
 	}
 
 	bool ObjectSelectionModel::contains(const Object& object) const
