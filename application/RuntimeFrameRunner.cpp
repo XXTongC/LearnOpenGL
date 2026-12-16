@@ -1,18 +1,146 @@
 #include "RuntimeFrameRunner.h"
 
 #include "AppRuntimeContext.h"
+#include "../camera/camera.h"
 #include "../camera/cameracontrol.h"
+#include "../camera/perspectivecamera.h"
 #include "../engine/Engine.h"
 #include "../engine/RendererBackendFrameTypes.h"
 #include "../engine/RendererSubsystem.h"
+#include "../framework/object.h"
+#include "../framework/scene.h"
+#include "../tools/sceneSetup/WorldSceneBuilder.h"
 #include "RuntimeFrameCallbacks.h"
 #include "RuntimeLegacyExperimentLifecycle.h"
 #include "RuntimeFrameRunnerTypes.h"
 #include "RuntimeRendererFrameBridgeAdapter.h"
 #include "RuntimeRendererStateResourceAdapter.h"
 
+#include <algorithm>
+#include <vector>
+
 namespace GL_RUNTIME
 {
+	namespace
+	{
+		RuntimeFrameDisplaySnapshot gDisplaySnapshot{};
+		std::uint64_t gNextDisplayFrameId{ 1 };
+
+		void mixDisplayBytes(std::uint64_t& checksum, const void* data, std::size_t size)
+		{
+			const auto* bytes = static_cast<const unsigned char*>(data);
+			for (std::size_t i = 0; i < size; ++i)
+			{
+				checksum ^= static_cast<std::uint64_t>(bytes[i]);
+				checksum *= 1099511628211ull;
+			}
+		}
+
+		// Order is the scene's child order, parent before children: the same
+		// scene graph always yields the same checksum, and any change to a
+		// matrix, a parent link, a serial id or a child slot changes it.
+		std::uint64_t checksumSceneGraph(
+			const std::shared_ptr<GLframework::Scene>& scene,
+			std::size_t& nodeCount)
+		{
+			nodeCount = 0;
+			std::uint64_t checksum = 1469598103934665603ull;
+			if (!scene)
+			{
+				return checksum;
+			}
+
+			std::vector<std::shared_ptr<GLframework::Object>> stack{};
+			const auto pushChildren = [&stack](const std::shared_ptr<GLframework::Object>& parent)
+			{
+				if (!parent)
+				{
+					return;
+				}
+				const std::vector<std::shared_ptr<GLframework::Object>> children = parent->getChildren();
+				for (auto it = children.rbegin(); it != children.rend(); ++it)
+				{
+					if (*it)
+					{
+						stack.push_back(*it);
+					}
+				}
+			};
+
+			pushChildren(scene);
+			while (!stack.empty())
+			{
+				const std::shared_ptr<GLframework::Object> object = stack.back();
+				stack.pop_back();
+				++nodeCount;
+
+				const std::uint64_t serial = object->getSerialId();
+				const std::uint64_t parentSerial = object->getParent() ? object->getParent()->getSerialId() : 0ull;
+				const int type = static_cast<int>(object->getType());
+				const glm::mat4 matrix = object->getModelMatrix();
+				mixDisplayBytes(checksum, &serial, sizeof(serial));
+				mixDisplayBytes(checksum, &parentSerial, sizeof(parentSerial));
+				mixDisplayBytes(checksum, &type, sizeof(type));
+				mixDisplayBytes(checksum, &matrix[0][0], sizeof(float) * 16);
+				pushChildren(object);
+			}
+			return checksum;
+		}
+	}
+
+	void RuntimeFrameDisplayRecorder::reset()
+	{
+		gDisplaySnapshot = RuntimeFrameDisplaySnapshot{};
+		gNextDisplayFrameId = 1;
+	}
+
+	RuntimeFrameDisplaySnapshot RuntimeFrameDisplayRecorder::snapshot()
+	{
+		return gDisplaySnapshot;
+	}
+
+	void RuntimeFrameDisplayRecorder::record(
+		GLframework::AppRuntimeContext& context,
+		int framebufferWidth,
+		int framebufferHeight)
+	{
+		RuntimeFrameDisplaySnapshot snapshot{};
+		snapshot.valid = true;
+		snapshot.frameId = gNextDisplayFrameId++;
+		snapshot.projectionVersion = GL_SCENE::worldProjectionVersion();
+		snapshot.framebufferWidth = framebufferWidth;
+		snapshot.framebufferHeight = framebufferHeight;
+
+		if (const Camera* camera = context.cameraLights.camera)
+		{
+			snapshot.cameraPosition = camera->mPosition;
+			snapshot.cameraUp = camera->mUp;
+			snapshot.cameraRight = camera->mRight;
+			if (const auto* perspective = dynamic_cast<const PerspectiveCamera*>(camera))
+			{
+				snapshot.cameraAspect = perspective->getAspect();
+			}
+		}
+
+		const RuntimeCameraLightState& lights = context.cameraLights;
+		snapshot.hasAmbientLight = lights.ambientLight != nullptr;
+		snapshot.hasDirectionalLight = lights.dirLight != nullptr;
+		snapshot.hasSpotLight = lights.spotLight != nullptr;
+		snapshot.pointLightCount = static_cast<std::size_t>(std::count_if(
+			lights.pointLights.begin(),
+			lights.pointLights.end(),
+			[](const std::shared_ptr<GLframework::PointLight>& light)
+			{
+				return light != nullptr;
+			}));
+
+		snapshot.matrixChecksum = checksumSceneGraph(
+			context.renderResources.sceneOffScreen(),
+			snapshot.sceneNodeCount);
+
+		gDisplaySnapshot = snapshot;
+	}
+
 	void RuntimeFrameRunner::run(
 		GLframework::AppRuntimeContext& context,
 		GL_EXPERIMENTS::LegacyExperimentRunner& legacyExperiments,
@@ -37,6 +165,13 @@ namespace GL_RUNTIME
 		{
 			config.engine->tick(config.deltaSeconds);
 		}
+
+		// W3: remember what this frame is about to show (post-tick, pre-submit).
+		RuntimeFrameDisplayRecorder::record(
+			context,
+			config.framebufferWidth,
+			config.framebufferHeight);
+
 		if (config.engine && config.rendererSubsystem && config.rendererSubsystem->hasRendererBackend())
 		{
 			const GLengine::RendererFrameIntent rendererFrameIntent{

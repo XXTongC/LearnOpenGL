@@ -1,5 +1,6 @@
 #include "EditorSelectionState.h"
 #include "EditorPicking.h"
+#include "WorldAuthority.h"
 
 #include "../../engine/ActorAdapters.h"
 
@@ -313,4 +314,69 @@ std::vector<GLengine::ActorComponent*> GL_EDITOR::getSelectedComponents(const Se
 		return { selection.selectedComponent };
 	}
 	return {};
+}
+
+// W1 (task-22): hierarchy tree / panel selection goes through the displayed
+// frame's WorldIndex. Only a row that resolves (Hit/ReadOnly) to the very same
+// persistent entity may touch the selection; a Miss/Invalid/Stale row leaves
+// the selection and the command history completely untouched.
+GL_EDITOR::HierarchySelectionApplyResult GL_EDITOR::applyHierarchyActorSelection(
+	const WorldIndex& index,
+	const WorldCommitStamp& currentCommit,
+	GLengine::Actor& rowActor,
+	SelectionContext& selection,
+	const std::string& label
+)
+{
+	HierarchySelectionApplyResult result{};
+	const HierarchySelectionResult resolved = resolveHierarchyActorSelection(index, currentCommit, rowActor);
+	result.outcome = resolved.outcome;
+	result.reason = resolved.reason;
+	if (!resolved.selectable() || resolved.target.actor == nullptr)
+	{
+		if (result.reason.empty())
+		{
+			result.reason = "hierarchy actor row is not selectable";
+		}
+		return result;
+	}
+	selectActor(selection, resolved.target.actor, label);
+	result.selected = true;
+	result.readOnly = resolved.readOnly();
+	return result;
+}
+
+GL_EDITOR::HierarchySelectionApplyResult GL_EDITOR::applyHierarchyComponentSelection(
+	const WorldIndex& index,
+	const WorldCommitStamp& currentCommit,
+	GLengine::ActorComponent& rowComponent,
+	SelectionContext& selection,
+	const std::string& label,
+	bool toggle
+)
+{
+	HierarchySelectionApplyResult result{};
+	const HierarchySelectionResult resolved = resolveHierarchyComponentSelection(index, currentCommit, rowComponent);
+	result.outcome = resolved.outcome;
+	result.reason = resolved.reason;
+	if (!resolved.selectable() || resolved.target.component == nullptr)
+	{
+		if (result.reason.empty())
+		{
+			result.reason = "hierarchy component row is not selectable";
+		}
+		return result;
+	}
+	GLengine::ActorComponent* component = static_cast<GLengine::ActorComponent*>(resolved.target.component);
+	if (toggle)
+	{
+		toggleComponentSelection(selection, component, label);
+	}
+	else
+	{
+		selectComponent(selection, component, label);
+	}
+	result.selected = true;
+	result.readOnly = resolved.readOnly();
+	return result;
 }

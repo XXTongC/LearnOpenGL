@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <cmath>
 #include <map>
 #include <memory>
 #include <sstream>
@@ -20,6 +21,9 @@
 #include "../../framework/object.h"
 #include "../../light/light.h"
 #include "../../mesh/mesh.h"
+#include "DocumentGeneration.h"
+#include "EditCommand.h"
+#include "EditorPropertyCommands.h"
 
 namespace
 {
@@ -605,6 +609,16 @@ GL_EDITOR::SceneTransformSnapshotApplyResult GL_EDITOR::applySceneTransformSnaps
 	const std::string& path
 )
 {
+	return GL_EDITOR::applySceneTransformSnapshot(world, path, nullptr, GL_EDITOR::sharedDocumentGeneration());
+}
+
+GL_EDITOR::SceneTransformSnapshotApplyResult GL_EDITOR::applySceneTransformSnapshot(
+	GLengine::World& world,
+	const std::string& path,
+	GL_EDITOR::EditCommandStack* commands,
+	GL_EDITOR::DocumentGeneration generation
+)
+{
 	SceneTransformSnapshotApplyResult result{};
 	result.path = path;
 	if (path.empty())
@@ -655,6 +669,14 @@ GL_EDITOR::SceneTransformSnapshotApplyResult GL_EDITOR::applySceneTransformSnaps
 		sceneComponentsById,
 		sceneComponentsByStablePath
 	);
+	struct PendingSnapshotTransform
+	{
+		GLengine::SceneComponent* component{ nullptr };
+		GLengine::Transform before{};
+		GLengine::Transform after{};
+	};
+	std::vector<PendingSnapshotTransform> pendingTransforms{};
+	bool invalidTransformValue = false;
 
 	for (int actorIndex = 0; actorIndex < result.snapshotActorCount; ++actorIndex)
 	{
@@ -681,6 +703,13 @@ GL_EDITOR::SceneTransformSnapshotApplyResult GL_EDITOR::applySceneTransformSnaps
 			if (!getTransformValue(values, componentPrefix, transform))
 			{
 				continue;
+			}
+			if (!std::isfinite(transform.location.x) || !std::isfinite(transform.location.y) || !std::isfinite(transform.location.z)
+				|| !std::isfinite(transform.rotation.x) || !std::isfinite(transform.rotation.y) || !std::isfinite(transform.rotation.z)
+				|| !std::isfinite(transform.scale.x) || !std::isfinite(transform.scale.y) || !std::isfinite(transform.scale.z))
+			{
+				invalidTransformValue = true;
+				break;
 			}
 
 			const auto match = findSceneComponentTarget(
@@ -721,16 +750,95 @@ GL_EDITOR::SceneTransformSnapshotApplyResult GL_EDITOR::applySceneTransformSnaps
 				++result.changedSceneComponentCount;
 			}
 
-			match.target->setRelativeTransform(transform);
-			syncLegacyObjectTransform(*match.target, transform);
+			if (commands != nullptr)
+			{
+				bool alreadyPending = false;
+				for (auto& pending : pendingTransforms)
+				{
+					if (pending.component == match.target)
+					{
+						pending.after = transform;
+						alreadyPending = true;
+						break;
+					}
+				}
+				if (!alreadyPending)
+				{
+					pendingTransforms.push_back(PendingSnapshotTransform{
+						match.target,
+						match.target->getRelativeTransform(),
+						transform
+					});
+				}
+			}
+			else
+			{
+				match.target->setRelativeTransform(transform);
+				syncLegacyObjectTransform(*match.target, transform);
+			}
 			++result.appliedSceneComponentCount;
+		}
+		if (invalidTransformValue)
+		{
+			break;
 		}
 	}
 
-	result.applied = result.appliedSceneComponentCount > 0;
-	if (!result.applied)
+	if (invalidTransformValue)
 	{
-		result.error = "no SceneComponent transforms were applied";
+		result.applied = false;
+		result.appliedSceneComponentCount = 0;
+		result.changedSceneComponentCount = 0;
+		result.error = "non-finite transform value rejected";
+		return result;
 	}
+	if (commands == nullptr)
+	{
+		result.applied = result.appliedSceneComponentCount > 0;
+		if (!result.applied)
+		{
+			result.error = "no SceneComponent transforms were applied";
+		}
+		return result;
+	}
+	if (result.matchedSceneComponentCount <= 0)
+	{
+		result.applied = false;
+		result.error = "no SceneComponent transforms were applied";
+		return result;
+	}
+
+	std::vector<PendingSnapshotTransform> changedTransforms{};
+	for (const auto& pending : pendingTransforms)
+	{
+		if (!areTransformsClose(pending.before, pending.after))
+		{
+			changedTransforms.push_back(pending);
+		}
+	}
+	if (!changedTransforms.empty())
+	{
+		auto composite = std::make_unique<CompositeCommand>();
+		for (const auto& pending : changedTransforms)
+		{
+			composite->add(makeSetRelativeTransformCommand(
+				*pending.component,
+				generation,
+				RelativeTransformField::Location,
+				pending.before,
+				pending.after
+			));
+		}
+		const CommandApplyResult pushResult = commands->push(std::move(composite));
+		if (!pushResult.ok)
+		{
+			result.applied = false;
+			result.appliedSceneComponentCount = 0;
+			result.changedSceneComponentCount = 0;
+			result.error = pushResult.reason.empty() ? "transform snapshot command rejected" : pushResult.reason;
+			return result;
+		}
+	}
+	result.applied = true;
 	return result;
 }

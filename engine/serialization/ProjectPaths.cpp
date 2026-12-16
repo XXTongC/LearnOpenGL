@@ -548,6 +548,104 @@ namespace GLengine
 			return writeBinaryAtomically(absolutePath, text.data(), text.size(), keepBackups, error);
 		}
 
+		FileStamp ProjectPaths::fileStamp(const std::string& absolutePath)
+		{
+			FileStamp stamp{};
+			if (absolutePath.empty())
+			{
+				return stamp;
+			}
+			const fs::path target = toPath(absolutePath);
+			std::error_code errorCode;
+			const fs::file_status status = fs::status(target, errorCode);
+			if (errorCode || !fs::exists(status) || !fs::is_regular_file(status))
+			{
+				return stamp;
+			}
+			stamp.exists = true;
+			stamp.size = fs::file_size(target, errorCode);
+			if (errorCode)
+			{
+				stamp.size = 0;
+			}
+			const fs::file_time_type writeTime = fs::last_write_time(target, errorCode);
+			if (!errorCode)
+			{
+				stamp.writeTimeTicks = static_cast<std::int64_t>(writeTime.time_since_epoch().count());
+			}
+			return stamp;
+		}
+
+		bool ProjectPaths::writeTextAtomicallyIfUnchanged(
+			const std::string& absolutePath,
+			const std::string& text,
+			bool keepBackups,
+			const FileStamp& expectedStamp,
+			std::string* error)
+		{
+			if (absolutePath.empty())
+			{
+				if (error != nullptr)
+				{
+					*error = "empty target path";
+				}
+				return false;
+			}
+
+			const auto staleError = [&](std::string* out)
+			{
+				if (out != nullptr)
+				{
+					*out = "stale-target: '" + absolutePath + "' changed after the export candidate was produced";
+				}
+			};
+			if (fileStamp(absolutePath) != expectedStamp)
+			{
+				staleError(error);
+				return false;
+			}
+
+			const fs::path target = toPath(absolutePath);
+			if (!target.parent_path().empty() && !ensureDirectoryPath(target.parent_path(), error))
+			{
+				return false;
+			}
+
+			if (keepBackups)
+			{
+				std::error_code errorCode;
+				if (fs::exists(target, errorCode))
+				{
+					if (!rotateBackup(absolutePath, 5, error))
+					{
+						return false;
+					}
+				}
+			}
+
+			const fs::path temporary = target.string() + ".tmp";
+			if (!writeFileSync(temporary, text.data(), text.size(), error))
+			{
+				return false;
+			}
+			// Re-check right before publishing: another writer may have touched
+			// the target while the temporary file was being flushed.
+			if (fileStamp(absolutePath) != expectedStamp)
+			{
+				std::error_code errorCode;
+				fs::remove(temporary, errorCode);
+				staleError(error);
+				return false;
+			}
+			if (!replaceFile(temporary, target, error))
+			{
+				std::error_code errorCode;
+				fs::remove(temporary, errorCode);
+				return false;
+			}
+			return true;
+		}
+
 		bool ProjectPaths::writeBinaryAtomically(
 			const std::string& absolutePath,
 			const void* data,

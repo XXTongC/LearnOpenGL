@@ -23,6 +23,7 @@
 #include "../../mesh/mesh.h"
 #include "../editor/EditorWorldActions.h"
 #include "../editor/SceneTransformSnapshot.h"
+#include "../editor/WorldAuthority.h"
 #include "AssetInspector.h"
 #include "EngineWorldInspector.h"
 #include "MaterialInspector.h"
@@ -310,6 +311,8 @@ namespace
 	)
 	{
 		GL_EDITOR::EditTransactionLog* editTransactions = panelContext.editTransactions;
+		GL_EDITOR::EditCommandStack* editCommands = panelContext.editCommands;
+		const bool commandSession = editCommands != nullptr;
 		GLengine::World* engineWorld = panelContext.engineWorld;
 		const bool engineWorldEditable = panelContext.engineWorldEditable;
 		if (!editTransactions)
@@ -324,15 +327,30 @@ namespace
 		ImGui::TextUnformatted("Edit Transactions");
 		ImGui::Text("Dirty: %s", editTransactions->isDirty() ? "yes" : "no");
 		ImGui::Text("Records: %d", static_cast<int>(editTransactions->getRecords().size()));
-		if (ImGui::Button("Mark Saved"))
+		if (commandSession)
 		{
-			editTransactions->markSaved();
+			// W2: the command stack is the single history and save baseline.
+			// The legacy transaction log buttons (mark saved / clear history /
+			// direct undo) must not bypass it.
+			ImGui::Text(
+				"Commands: %d  Revision: %llu  Saved: %llu",
+				static_cast<int>(editCommands->getDepth()),
+				static_cast<unsigned long long>(editCommands->getStateRevision()),
+				static_cast<unsigned long long>(editCommands->getSavedStateRevision())
+			);
 		}
-		ImGui::SameLine();
-		if (ImGui::Button("Clear Transactions"))
+		else
 		{
-			editTransactions->clear();
-			return;
+			if (ImGui::Button("Mark Saved"))
+			{
+				editTransactions->markSaved();
+			}
+			ImGui::SameLine();
+			if (ImGui::Button("Clear Transactions"))
+			{
+				editTransactions->clear();
+				return;
+			}
 		}
 		if (engineWorld && engineWorldEditable)
 		{
@@ -359,7 +377,12 @@ namespace
 				);
 				if (result.saved)
 				{
-					editTransactions->markSaved();
+					// W2: exporting a debug snapshot is not a save; the dirty
+					// star must survive it (command session keeps its baseline).
+					if (!commandSession)
+					{
+						editTransactions->markSaved();
+					}
 					lastSnapshotStatus =
 						"Snapshot saved: " + result.path
 						+ " actors=" + std::to_string(result.actorCount)
@@ -373,13 +396,25 @@ namespace
 			ImGui::SameLine();
 			if (ImGui::Button("Apply Transform Snapshot"))
 			{
-				const auto result = GL_EDITOR::applySceneTransformSnapshot(
-					*engineWorld,
-					GL_EDITOR::defaultSceneTransformSnapshotPath()
-				);
+				const auto result = commandSession
+					? GL_EDITOR::applySceneTransformSnapshot(
+						*engineWorld,
+						GL_EDITOR::defaultSceneTransformSnapshotPath(),
+						editCommands,
+						GL_EDITOR::sharedDocumentGeneration()
+					)
+					: GL_EDITOR::applySceneTransformSnapshot(
+						*engineWorld,
+						GL_EDITOR::defaultSceneTransformSnapshotPath()
+					);
 				if (result.applied)
 				{
-					editTransactions->markSaved();
+					// W2: applying a snapshot is one undoable edit (one composite
+					// command), never a save; the dirty star stays.
+					if (!commandSession)
+					{
+						editTransactions->markSaved();
+					}
 					lastSnapshotStatus =
 						"Snapshot applied: " + result.path
 						+ " matched=" + std::to_string(result.matchedSceneComponentCount)
@@ -431,7 +466,17 @@ namespace
 				&& latest->sceneComponent
 				&& ImGui::Button("Undo Latest Transform"))
 			{
-				GL_EDITOR::undoLatestSceneComponentVec3Edit(*editTransactions);
+				if (commandSession)
+				{
+					if (editCommands->canUndo())
+					{
+						editCommands->undo();
+					}
+				}
+				else
+				{
+					GL_EDITOR::undoLatestSceneComponentVec3Edit(*editTransactions);
+				}
 			}
 		}
 	}
@@ -551,8 +596,21 @@ namespace
 		ImGui::Text("Children: %d", static_cast<int>(selectedObject->getChildren().size()));
 		ImGui::Separator();
 
-		const auto transformProperties = GL_EDITOR::buildObjectTransformPropertySchema(selectedObject);
+		// W2: the Inspector edits the owning World SceneComponent through the
+		// command history; the render Object is a read-only projection.
+		GL_EDITOR::WorldObjectTransformRoute transformRoute = GL_EDITOR::makeWorldObjectTransformRoute(
+			context.panelContext.engineWorld,
+			selectedObject,
+			context.panelContext.editCommands,
+			GL_EDITOR::sharedDocumentGeneration(),
+			context.panelContext.engineWorldEditable
+		);
+		const auto transformProperties = GL_EDITOR::buildWorldObjectTransformPropertySchema(selectedObject, transformRoute);
 		GL_EDITOR::drawProperties(transformProperties);
+		if (transformRoute.editable && !transformRoute.lastWrite.ok)
+		{
+			ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "Edit rejected: %s", transformRoute.lastWrite.reason.c_str());
+		}
 
 		if (auto selectedLight = std::dynamic_pointer_cast<GLframework::Light>(selectedObject))
 		{

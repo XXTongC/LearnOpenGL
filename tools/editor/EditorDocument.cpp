@@ -1,11 +1,93 @@
 #include "EditorDocument.h"
 
 #include <algorithm>
+#include <cmath>
 #include <unordered_set>
+#include <utility>
 #include "EditCommand.h"
 
 namespace GL_EDITOR
 {
+	namespace
+	{
+		using GLengine::Serialization::SceneAsset;
+		using GLengine::Serialization::SceneAssetCamera;
+		using GLengine::Serialization::SceneAssetLight;
+		using GLengine::Serialization::SceneAssetObject;
+
+		bool finiteFloat(float value)
+		{
+			return std::isfinite(value);
+		}
+
+		bool finiteVec3(const GLengine::Vector3& value)
+		{
+			return finiteFloat(value.x) && finiteFloat(value.y) && finiteFloat(value.z);
+		}
+
+		// ISS-W05: only rows this build can recreate from the live World are
+		// tracked as deleted rows. Verbatim rows of unknown classes stay in the
+		// asset and are never recorded or moved.
+		bool isSupportedObjectRow(const SceneAssetObject& row)
+		{
+			return row.className == "Object" || row.className == "Actor"
+				|| row.className == "Mesh" || row.className == "MeshActor";
+		}
+
+		bool isSupportedLightRow(const SceneAssetLight& row)
+		{
+			return row.className == "PointLight" || row.className == "DirectionalLight";
+		}
+
+		template <typename Row>
+		bool containsRowId(const std::vector<Row>& rows, int id)
+		{
+			for (const Row& row : rows)
+			{
+				if (row.id == id)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		template <typename Row>
+		std::size_t indexOfRowId(const std::vector<Row>& rows, int id)
+		{
+			for (std::size_t index = 0; index < rows.size(); ++index)
+			{
+				if (rows[index].id == id)
+				{
+					return index;
+				}
+			}
+			return rows.size();
+		}
+
+		// Moves the row at `from` so it ends up at `to` (clamped to the last
+		// slot). `to` is an index in the post-move array.
+		template <typename Row>
+		void moveRow(std::vector<Row>& rows, std::size_t from, std::size_t to)
+		{
+			if (from >= rows.size())
+			{
+				return;
+			}
+			if (to >= rows.size())
+			{
+				to = rows.size() - 1;
+			}
+			if (from == to)
+			{
+				return;
+			}
+			Row row = std::move(rows[from]);
+			rows.erase(rows.begin() + static_cast<std::ptrdiff_t>(from));
+			rows.insert(rows.begin() + static_cast<std::ptrdiff_t>(to), std::move(row));
+		}
+	}
+
 	EditorDocument::EditorDocument(EditTransactionLog* transactions, EditCommandStack* commands)
 		: mCommands(commands), mTransactions(transactions)
 	{
@@ -29,24 +111,473 @@ namespace GL_EDITOR
 		mSaved = std::move(saved);
 	}
 
-	EditorDocument::Asset EditorDocument::snapshot() const
+	std::uint64_t EditorDocument::exportStateToken() const
 	{
-		Asset result = sceneAsset();
+		const std::uint64_t commandRevision = mCommands != nullptr ? mCommands->getStateRevision() : 0;
+		const std::uint64_t transactionRevision = mTransactions != nullptr ? mTransactions->getStateRevision() : 0;
+		std::uint64_t token = commandRevision * 0x9E3779B97F4A7C15ULL;
+		token ^= (transactionRevision + 0x7F4A7C159E3779B9ULL) * 0xC2B2AE3D27D4EB4FULL;
+		token ^= mSceneDocument.isDirty() ? 0x94D049BB133111EBULL : 0ULL;
+		return token;
+	}
+
+	void EditorDocument::clearRemovedRows() const
+	{
+		mRemovedObjectRows.clear();
+		mRemovedLightRows.clear();
+	}
+
+	bool EditorDocument::buildProjectedAsset(Asset& out, std::string* error) const
+	{
+		(void)error;
+		out = sceneAsset();
+
+		// Rows that are present in the document asset again (a restored or
+		// re-imported row) are no longer deleted rows.
+		std::erase_if(mRemovedObjectRows, [&](const RemovedObjectRow& entry)
+		{
+			return containsRowId(out.objects, entry.row.id);
+		});
+		std::erase_if(mRemovedLightRows, [&](const RemovedLightRow& entry)
+		{
+			return containsRowId(out.lights, entry.row.id);
+		});
+
+		// ISS-W05: pre-insert the recorded rows in their original index order
+		// before projecting. captureWorldTransformsIntoDocument matches existing
+		// rows by root persistent id, so a live actor reuses its recorded row
+		// (no duplicate row is appended) and the [scene.ids] high-water mark is
+		// computed over the recorded ids as well, so a freshly allocated actor
+		// can never reuse a deleted id.
+		{
+			std::vector<const RemovedObjectRow*> ordered;
+			ordered.reserve(mRemovedObjectRows.size());
+			for (const RemovedObjectRow& entry : mRemovedObjectRows)
+			{
+				ordered.push_back(&entry);
+			}
+			std::stable_sort(ordered.begin(), ordered.end(), [](const RemovedObjectRow* left, const RemovedObjectRow* right)
+			{
+				return left->index < right->index;
+			});
+			for (const RemovedObjectRow* entry : ordered)
+			{
+				if (!containsRowId(out.objects, entry->row.id))
+				{
+					out.objects.push_back(entry->row);
+				}
+			}
+		}
+		{
+			std::vector<const RemovedLightRow*> ordered;
+			ordered.reserve(mRemovedLightRows.size());
+			for (const RemovedLightRow& entry : mRemovedLightRows)
+			{
+				ordered.push_back(&entry);
+			}
+			std::stable_sort(ordered.begin(), ordered.end(), [](const RemovedLightRow* left, const RemovedLightRow* right)
+			{
+				return left->index < right->index;
+			});
+			for (const RemovedLightRow* entry : ordered)
+			{
+				if (!containsRowId(out.lights, entry->row.id))
+				{
+					out.lights.push_back(entry->row);
+				}
+			}
+		}
+
 		if (mProject)
 		{
-			result.objects.insert(result.objects.end(), mRemovedObjects.begin(), mRemovedObjects.end());
-			result.lights.insert(result.lights.end(), mRemovedLights.begin(), mRemovedLights.end());
-			mProject(result);
+			mProject(out);
 		}
+
+		// Record supported baseline rows the projection no longer produced from
+		// the live World (the actor was deleted). The baseline is the document's
+		// own asset, so verbatim rows are left alone.
+		const Asset& baseline = sceneAsset();
+		for (std::size_t index = 0; index < baseline.objects.size(); ++index)
+		{
+			const SceneAssetObject& row = baseline.objects[index];
+			if (!isSupportedObjectRow(row) || containsRowId(out.objects, row.id))
+			{
+				continue;
+			}
+			const bool recorded = std::any_of(mRemovedObjectRows.begin(), mRemovedObjectRows.end(),
+				[&](const RemovedObjectRow& entry) { return entry.row.id == row.id; });
+			if (!recorded)
+			{
+				mRemovedObjectRows.push_back(RemovedObjectRow{ index, row });
+			}
+		}
+		for (std::size_t index = 0; index < baseline.lights.size(); ++index)
+		{
+			const SceneAssetLight& row = baseline.lights[index];
+			if (!isSupportedLightRow(row) || containsRowId(out.lights, row.id))
+			{
+				continue;
+			}
+			const bool recorded = std::any_of(mRemovedLightRows.begin(), mRemovedLightRows.end(),
+				[&](const RemovedLightRow& entry) { return entry.row.id == row.id; });
+			if (!recorded)
+			{
+				mRemovedLightRows.push_back(RemovedLightRow{ index, row });
+			}
+		}
+
+		// Put every recorded row that the projection kept back at its recorded
+		// index (clamped to the last slot when the array shrank).
+		{
+			std::vector<RemovedObjectRow> ordered = mRemovedObjectRows;
+			std::stable_sort(ordered.begin(), ordered.end(), [](const RemovedObjectRow& left, const RemovedObjectRow& right)
+			{
+				return left.index < right.index;
+			});
+			for (const RemovedObjectRow& entry : ordered)
+			{
+				const std::size_t current = indexOfRowId(out.objects, entry.row.id);
+				if (current < out.objects.size())
+				{
+					moveRow(out.objects, current, entry.index);
+				}
+			}
+		}
+		{
+			std::vector<RemovedLightRow> ordered = mRemovedLightRows;
+			std::stable_sort(ordered.begin(), ordered.end(), [](const RemovedLightRow& left, const RemovedLightRow& right)
+			{
+				return left.index < right.index;
+			});
+			for (const RemovedLightRow& entry : ordered)
+			{
+				const std::size_t current = indexOfRowId(out.lights, entry.row.id);
+				if (current < out.lights.size())
+				{
+					moveRow(out.lights, current, entry.index);
+				}
+			}
+		}
+		return true;
+	}
+
+	bool EditorDocument::validateExportAsset(const Asset& asset, std::string* error) const
+	{
+		const auto fail = [&](const std::string& message)
+		{
+			if (error != nullptr)
+			{
+				*error = message;
+			}
+			return false;
+		};
+
+		std::unordered_set<int> objectIds;
+		std::unordered_set<int> lightIds;
+		std::unordered_set<int> cameraIds;
+		std::unordered_set<int> geometryIds;
+		std::unordered_set<int> materialIds;
+		for (const auto& row : asset.geometries)
+		{
+			if (row.id <= 0 || !geometryIds.insert(row.id).second)
+			{
+				return fail("export-invalid: geometry row id " + std::to_string(row.id) + " is invalid or duplicated");
+			}
+		}
+		for (const auto& row : asset.materials)
+		{
+			if (row.id <= 0 || !materialIds.insert(row.id).second)
+			{
+				return fail("export-invalid: material row id " + std::to_string(row.id) + " is invalid or duplicated");
+			}
+		}
+		for (const auto& row : asset.objects)
+		{
+			if (row.id <= 0 || !objectIds.insert(row.id).second)
+			{
+				return fail("export-invalid: object row id " + std::to_string(row.id) + " is invalid or duplicated");
+			}
+		}
+		for (const auto& row : asset.lights)
+		{
+			if (row.id <= 0 || !lightIds.insert(row.id).second)
+			{
+				return fail("export-invalid: light row id " + std::to_string(row.id) + " is invalid or duplicated");
+			}
+		}
+		for (const auto& row : asset.cameras)
+		{
+			if (row.id <= 0 || !cameraIds.insert(row.id).second)
+			{
+				return fail("export-invalid: camera row id " + std::to_string(row.id) + " is invalid or duplicated");
+			}
+		}
+
+		std::unordered_set<std::string> actorPersistentIds;
+		std::unordered_set<std::string> rootPersistentIds;
+		const auto checkIds = [&](const std::string& actorId, const std::string& rootId, const char* kind, int id)
+		{
+			if (!actorId.empty() && !actorPersistentIds.insert(actorId).second)
+			{
+				return fail(std::string("export-invalid: duplicate ") + kind + " actor persistent id '" + actorId + "'");
+			}
+			if (!rootId.empty() && !rootPersistentIds.insert(rootId).second)
+			{
+				return fail(std::string("export-invalid: duplicate ") + kind + " root persistent id '" + rootId + "'");
+			}
+			(void)id;
+			return true;
+		};
+
+		for (const auto& row : asset.objects)
+		{
+			if (row.parent != 0 && !objectIds.contains(row.parent))
+			{
+				return fail("export-invalid: object row " + std::to_string(row.id) + " references missing parent " + std::to_string(row.parent));
+			}
+			if (row.geometry != 0 && !geometryIds.contains(row.geometry))
+			{
+				return fail("export-invalid: object row " + std::to_string(row.id) + " references missing geometry " + std::to_string(row.geometry));
+			}
+			if (row.material != 0 && !materialIds.contains(row.material))
+			{
+				return fail("export-invalid: object row " + std::to_string(row.id) + " references missing material " + std::to_string(row.material));
+			}
+			if (!finiteVec3(row.position) || !finiteVec3(row.rotation) || !finiteVec3(row.scale))
+			{
+				return fail("export-invalid: object row " + std::to_string(row.id) + " has a non-finite transform");
+			}
+			if (!checkIds(row.actorPersistentId, row.rootPersistentId, "object", row.id))
+			{
+				return false;
+			}
+		}
+		for (const auto& row : asset.lights)
+		{
+			if (row.parent != 0 && !objectIds.contains(row.parent))
+			{
+				return fail("export-invalid: light row " + std::to_string(row.id) + " references missing parent " + std::to_string(row.parent));
+			}
+			if (!finiteVec3(row.position) || !finiteVec3(row.rotation) || !finiteVec3(row.color)
+				|| !finiteFloat(row.intensity) || !finiteFloat(row.specularIntensity)
+				|| !finiteFloat(row.k0) || !finiteFloat(row.k1) || !finiteFloat(row.k2))
+			{
+				return fail("export-invalid: light row " + std::to_string(row.id) + " has a non-finite field");
+			}
+			if (!checkIds(row.actorPersistentId, row.rootPersistentId, "light", row.id))
+			{
+				return false;
+			}
+		}
+		for (const auto& row : asset.cameras)
+		{
+			if (row.parent != 0 && !objectIds.contains(row.parent))
+			{
+				return fail("export-invalid: camera row " + std::to_string(row.id) + " references missing parent " + std::to_string(row.parent));
+			}
+			if (!finiteVec3(row.position) || !finiteVec3(row.up) || !finiteVec3(row.right)
+				|| !finiteFloat(row.fov) || !finiteFloat(row.aspect)
+				|| !finiteFloat(row.nearClip) || !finiteFloat(row.farClip))
+			{
+				return fail("export-invalid: camera row " + std::to_string(row.id) + " has a non-finite field");
+			}
+			if (!checkIds(row.actorPersistentId, row.rootPersistentId, "camera", row.id))
+			{
+				return false;
+			}
+		}
+		for (const auto& row : asset.components)
+		{
+			bool ownerFound = false;
+			if (row.ownerKind == "object")
+			{
+				ownerFound = objectIds.contains(row.ownerId);
+			}
+			else if (row.ownerKind == "light")
+			{
+				ownerFound = lightIds.contains(row.ownerId);
+			}
+			else if (row.ownerKind == "camera")
+			{
+				ownerFound = cameraIds.contains(row.ownerId);
+			}
+			else
+			{
+				return fail("export-invalid: component row " + std::to_string(row.index) + " has unknown owner kind '" + row.ownerKind + "'");
+			}
+			if (!ownerFound)
+			{
+				return fail("export-invalid: component row " + std::to_string(row.index) + " references missing owner " + row.ownerKind + " " + std::to_string(row.ownerId));
+			}
+		}
+
+		// [scene.ids] must keep moving forward: a next* mark at or below the
+		// largest existing row id would hand out an id that is already in use.
+		if (asset.hasIds)
+		{
+			int maxObjectId = 0;
+			int maxLightId = 0;
+			int maxCameraId = 0;
+			for (const auto& row : asset.objects) maxObjectId = std::max(maxObjectId, row.id);
+			for (const auto& row : asset.lights) maxLightId = std::max(maxLightId, row.id);
+			for (const auto& row : asset.cameras) maxCameraId = std::max(maxCameraId, row.id);
+			const auto checkMark = [&](int declared, int maximum, const char* name)
+			{
+				if (declared > 0 && maximum > 0 && declared <= maximum)
+				{
+					return fail(std::string("export-invalid: [scene.ids] ") + name + "=" + std::to_string(declared)
+						+ " does not move past the largest existing row id " + std::to_string(maximum));
+				}
+				return true;
+			};
+			if (!checkMark(asset.ids.nextObject, maxObjectId, "nextObject")) return false;
+			if (!checkMark(asset.ids.nextLight, maxLightId, "nextLight")) return false;
+			if (!checkMark(asset.ids.nextCamera, maxCameraId, "nextCamera")) return false;
+		}
+		return true;
+	}
+
+	EditorDocument::Asset EditorDocument::snapshot() const
+	{
+		Asset result;
+		std::string error;
+		buildProjectedAsset(result, &error);
 		return result;
+	}
+
+	bool EditorDocument::exportCommitted(const std::string& targetPath, EditorExportCandidate* out, std::string* error)
+	{
+		if (error) error->clear();
+		if (out == nullptr)
+		{
+			if (error) *error = "export candidate output is null";
+			return false;
+		}
+		*out = EditorExportCandidate{};
+		if (previewActive())
+		{
+			if (error) *error = "PreviewActive: finish or cancel the active edit before saving";
+			return false;
+		}
+		Asset projected;
+		std::string buildError;
+		if (!buildProjectedAsset(projected, &buildError))
+		{
+			if (error) *error = buildError.empty() ? "export failed" : buildError;
+			return false;
+		}
+		if (!validateExportAsset(projected, error))
+		{
+			return false;
+		}
+		EditorExportCandidate candidate;
+		candidate.asset = std::move(projected);
+		candidate.targetPath = targetPath;
+		candidate.stateToken = exportStateToken();
+		candidate.serial = ++mNextCandidateSerial;
+		candidate.targetStamp = GLengine::Serialization::ProjectPaths::fileStamp(targetPath);
+		candidate.valid = true;
+		mLastExportedSerial = candidate.serial;
+		*out = std::move(candidate);
+		return true;
+	}
+
+	EditorSaveReceipt EditorDocument::commitCandidate(
+		const EditorExportCandidate& candidate,
+		const std::string& path,
+		EditorSaveMode mode,
+		std::string* error)
+	{
+		EditorSaveReceipt receipt{};
+		const auto fail = [&](const std::string& message)
+		{
+			receipt.ok = false;
+			receipt.error = message;
+			receipt.path = mSceneDocument.path();
+			if (error != nullptr)
+			{
+				*error = message;
+			}
+			return receipt;
+		};
+		if (error) error->clear();
+		if (!candidate.valid || candidate.serial == 0 || candidate.serial != mLastExportedSerial)
+		{
+			return fail("invalid-candidate: export the document again before committing");
+		}
+		if (path.empty())
+		{
+			return fail("save path is empty");
+		}
+		if (path != candidate.targetPath)
+		{
+			return fail("candidate-target-mismatch: candidate was exported for '" + candidate.targetPath + "'");
+		}
+		if (previewActive())
+		{
+			return fail("PreviewActive: finish or cancel the active edit before saving");
+		}
+		if (candidate.stateToken != exportStateToken())
+		{
+			return fail("stale-state: document changed after the export candidate was produced");
+		}
+
+		// ISS-W05: the file is published first (tmp + replace, refusing when the
+		// target stamp moved). Until that succeeds the document keeps its path,
+		// save point, dirty flag and asset.
+		std::string writeError;
+		if (!GLengine::Serialization::ProjectPaths::writeTextAtomicallyIfUnchanged(
+			path, candidate.asset.toText(), false, candidate.targetStamp, &writeError))
+		{
+			return fail(writeError.empty() ? "cannot write '" + path + "'" : writeError);
+		}
+
+		if (mode == EditorSaveMode::Autosave)
+		{
+			// Autosave publishes a copy only: no path adoption, no save point, no
+			// dirty change, no recent list, no save hook.
+			receipt.ok = true;
+			receipt.path = path;
+			if (error) error->clear();
+			return receipt;
+		}
+
+		// Re-open the written text so the published asset is exactly what a new
+		// instance reads back; a failure here leaves the old document state (and
+		// its dirty flag) intact while the file on disk already holds the new
+		// text, so the next save simply retries.
+		GLengine::Serialization::SceneDocument loaded;
+		std::string openError;
+		if (!loaded.open(path, &openError))
+		{
+			return fail("save verification failed: " + openError);
+		}
+		mSceneDocument = std::move(loaded);
+		std::erase_if(mRemovedObjectRows, [&](const RemovedObjectRow& entry)
+		{
+			return containsRowId(mSceneDocument.asset().objects, entry.row.id);
+		});
+		std::erase_if(mRemovedLightRows, [&](const RemovedLightRow& entry)
+		{
+			return containsRowId(mSceneDocument.asset().lights, entry.row.id);
+		});
+		mLastExportedSerial = 0;
+		if (mCommands) mCommands->markSaved();
+		recordSavePoint();
+		addRecentPath(mSceneDocument.path());
+		if (mSaved) mSaved(sceneAsset());
+		receipt.ok = true;
+		receipt.path = mSceneDocument.path();
+		if (error) error->clear();
+		return receipt;
 	}
 
 	bool EditorDocument::replace(GLengine::Serialization::SceneDocument candidate, std::string* error)
 	{
 		if (mAdopt && !mAdopt(candidate.asset(), error)) return false;
 		mSceneDocument = std::move(candidate);
-		mRemovedObjects.clear();
-		mRemovedLights.clear();
+		clearRemovedRows();
+		mLastExportedSerial = 0;
 		if (mTransactions) mTransactions->clear();
 		if (mCommands) mCommands->clear();
 		mSavedDepth = 0;
@@ -74,33 +605,20 @@ namespace GL_EDITOR
 			if (error) *error = "Finish or cancel the active edit before saving";
 			return false;
 		}
-		auto candidate = mSceneDocument;
-		if (mProject) candidate.asset() = snapshot();
-		if (!candidate.save(path, error)) return false;
-		if (mProject)
-		{
-			const auto updateRemoved = [](auto& removed, const auto& previous, const auto& saved)
-			{
-				std::unordered_set<int> present;
-				for (const auto& row : saved) present.insert(row.id);
-				std::erase_if(removed, [&](const auto& row) { return present.contains(row.id); });
-				for (const auto& row : previous)
-					if (!present.contains(row.id)) removed.push_back(row);
-			};
-			updateRemoved(mRemovedObjects, sceneAsset().objects, candidate.asset().objects);
-			updateRemoved(mRemovedLights, sceneAsset().lights, candidate.asset().lights);
-		}
-		mSceneDocument = std::move(candidate);
-		if (mCommands) mCommands->markSaved();
-		recordSavePoint();
-		addRecentPath(mSceneDocument.path());
-		if (mSaved) mSaved(sceneAsset());
-		return true;
+		EditorExportCandidate candidate;
+		if (!exportCommitted(path, &candidate, error)) return false;
+		const EditorSaveMode mode = (hasPath() && path == this->path()) ? EditorSaveMode::Save : EditorSaveMode::SaveAs;
+		const EditorSaveReceipt receipt = commitCandidate(candidate, path, mode, error);
+		return receipt.ok;
 	}
 
 	bool EditorDocument::save(std::string* error)
 	{
-		if (!hasPath()) return mSceneDocument.save(error);
+		if (!hasPath())
+		{
+			if (error) *error = "document has no path; use save(path) or open a document first";
+			return false;
+		}
 		return save(path(), error);
 	}
 

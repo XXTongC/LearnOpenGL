@@ -27,6 +27,7 @@
 #include "../tools/editor/EditorSelectionOverlay.h"
 #include "../tools/editor/EditorSelectionState.h"
 #include "../tools/editor/ObjectSelectionModel.h"
+#include "../tools/editor/WorldAuthority.h"
 
 #include <cstring>
 
@@ -38,15 +39,21 @@ namespace
 	// without threading the whole context through GLFW callbacks.
 	GL_RUNTIME::RuntimeEditorLifecycleState* gGizmoState = nullptr;
 	GLframework::AppRuntimeContext* gGizmoContext = nullptr;
+	// W1: the world mapping captured for the frame being displayed. A click in
+	// the next frames is validated against this exact commit, so a pick that
+	// raced a command/undo is dropped instead of being applied to a new world.
+	GL_EDITOR::WorldIndex gDisplayedWorldIndex{};
 
 	void captureDisplayedPickFrame(
 		GLframework::AppRuntimeContext& context,
+		GL_RUNTIME::RuntimeEditorLifecycleState& state,
 		GL_EDITOR::EditorInputRouter& router,
 		GLFWwindow* window
 	)
 	{
 		if (window == nullptr || context.cameraLights.camera == nullptr)
 		{
+			gDisplayedWorldIndex = GL_EDITOR::WorldIndex{};
 			router.invalidatePickFrame("no-camera");
 			return;
 		}
@@ -59,6 +66,7 @@ namespace
 		glfwGetFramebufferSize(window, &framebufferWidth, &framebufferHeight);
 		if (windowWidth <= 0 || windowHeight <= 0)
 		{
+			gDisplayedWorldIndex = GL_EDITOR::WorldIndex{};
 			router.invalidatePickFrame("invalid-content-size");
 			return;
 		}
@@ -93,6 +101,22 @@ namespace
 			}
 		}
 		frame.contentKey = "editor-scene";
+		if (const GLengine::World* world = context.engineAttachments.engineWorld)
+		{
+			gDisplayedWorldIndex = GL_EDITOR::WorldIndex::build(
+				*world,
+				GL_EDITOR::makeWorldCommitStamp(frame.documentGeneration, &state.editCommands()),
+				GL_EDITOR::makeWorldSessionAccess(
+					context.engineAttachments.engineWorldEditable,
+					GL_EDITOR::WorldSceneOrigin::Document,
+					true
+				)
+			);
+		}
+		else
+		{
+			gDisplayedWorldIndex = GL_EDITOR::WorldIndex{};
+		}
 		router.capturePickFrame(frame);
 		// FIX-3 / selection-design §6.4: warm geometry bounds here on the frame
 		// path (resource-ready) instead of lazily inside a click. The first click
@@ -136,11 +160,19 @@ namespace
 				state.setEditStatus("Pick ignored (stale frame)");
 				continue;
 			}
+			const GL_EDITOR::WorldCommitStamp currentWorldCommit = GL_EDITOR::makeWorldCommitStamp(
+				frame.documentGeneration, &state.editCommands());
+			const bool worldIndexBuilt = gDisplayedWorldIndex.built();
 			const auto scene = context.renderResources.sceneOffScreen();
 			if (click.action == GL_EDITOR::EditorPointerAction::BoxCompleted)
 			{
 				const auto capture = router.captureState();
 				if (capture.uiCaptured || !capture.windowFocused || !capture.contentValid) continue;
+				if (worldIndexBuilt && !gDisplayedWorldIndex.matchesCommit(currentWorldCommit))
+				{
+					state.setEditStatus("Box selection ignored (stale world mapping)");
+					continue;
+				}
 				std::vector<GL_EDITOR::EditorPickCandidate> candidates;
 				std::string error;
 				if (!GL_EDITOR::collectScenePickCandidates(scene, frame.documentGeneration, candidates, &error))
@@ -155,6 +187,29 @@ namespace
 				continue;
 			}
 			const auto outcome = GL_EDITOR::pickSceneAt(frame, click.x, click.y, scene);
+			if (outcome.result.status == GL_EDITOR::ResolveStatus::Hit && outcome.object && worldIndexBuilt)
+			{
+				if (!gDisplayedWorldIndex.matchesCommit(currentWorldCommit))
+				{
+					state.setEditStatus("Pick ignored (stale world mapping)");
+					continue;
+				}
+				GL_EDITOR::WorldResolvedTarget mapped{};
+				const GL_EDITOR::WorldPickStamp pickStamp = GL_EDITOR::makeWorldPickStamp(
+					currentWorldCommit, frame.frameId, frame.contentKey);
+				const GL_EDITOR::WorldResolveOutcome mappedOutcome = gDisplayedWorldIndex.fromPick(
+					outcome.object.get(), pickStamp, &mapped);
+				if (mappedOutcome == GL_EDITOR::WorldResolveOutcome::Stale)
+				{
+					state.setEditStatus("Pick ignored (stale world mapping)");
+					continue;
+				}
+				if (mappedOutcome == GL_EDITOR::WorldResolveOutcome::Invalid)
+				{
+					state.setEditStatus("Pick ignored (" + mapped.reason + ")");
+					continue;
+				}
+			}
 			const GL_EDITOR::ViewportPickEffect effect = selection.objectSelection.applyViewportPick(
 				outcome.result,
 				outcome.object,
@@ -333,12 +388,34 @@ namespace
 		{
 			return false;
 		}
-		return GL_EDITOR::resolveEditorGizmoTarget(
+		if (!GL_EDITOR::resolveEditorGizmoTarget(
 			context.engineAttachments.engineWorld,
 			context.engineAttachments.engineWorldEditable,
 			primary,
 			&target
-		);
+		))
+		{
+			return false;
+		}
+		if (target.writable)
+		{
+			const GL_EDITOR::WorldCommitStamp currentWorldCommit = GL_EDITOR::makeWorldCommitStamp(
+				GL_EDITOR::sharedDocumentGeneration(), &state.editCommands());
+			if (!gDisplayedWorldIndex.built() || !gDisplayedWorldIndex.matchesCommit(currentWorldCommit))
+			{
+				target.writable = false;
+			}
+			else
+			{
+				const GL_EDITOR::WorldPickStamp pickStamp = GL_EDITOR::makeWorldPickStamp(
+					currentWorldCommit, frame.frameId, frame.contentKey);
+				if (gDisplayedWorldIndex.fromPick(primary.get(), pickStamp, nullptr) != GL_EDITOR::WorldResolveOutcome::Hit)
+				{
+					target.writable = false;
+				}
+			}
+		}
+		return true;
 	}
 
 	void drawEditorGizmoOverlay(
@@ -358,6 +435,16 @@ namespace
 			? gizmo.activeHandle()
 			: GL_EDITOR::EditorGizmoHandle::None;
 		GL_EDITOR::drawEditorGizmo(view, gizmo.mode(), target.worldPosition, activeHandle);
+	}
+}
+
+namespace GL_EDITOR
+{
+	// W1 (task-22): read-only access to the WorldIndex captured for the frame
+	// currently displayed; the hierarchy tree resolves row clicks against it.
+	const WorldIndex& displayedWorldIndex()
+	{
+		return gDisplayedWorldIndex;
 	}
 }
 
@@ -504,7 +591,7 @@ namespace GL_RUNTIME
 
 					// Snapshot the frame that is being displayed so a click in
 					// the next frames picks against exactly these matrices.
-					captureDisplayedPickFrame(context, inputRouter, config.window);
+					captureDisplayedPickFrame(context, state, inputRouter, config.window);
 				}
 			});
 		};
@@ -569,6 +656,17 @@ namespace GL_RUNTIME
 		if (!controller.active())
 		{
 			return;
+		}
+		{
+			const GL_EDITOR::WorldCommitStamp currentWorldCommit = GL_EDITOR::makeWorldCommitStamp(
+				GL_EDITOR::sharedDocumentGeneration(), &gGizmoState->editCommands());
+			if (gDisplayedWorldIndex.built() && !gDisplayedWorldIndex.matchesCommit(currentWorldCommit))
+			{
+				controller.cancelDrag("world-mapping-changed");
+				gGizmoState->editorInputRouter().endGizmoDrag();
+				gGizmoState->setEditStatus("Gizmo drag cancelled: world mapping changed");
+				return;
+			}
 		}
 		if (controller.onDocumentGeneration(GL_EDITOR::sharedDocumentGeneration()))
 		{

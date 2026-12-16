@@ -4,6 +4,7 @@
 #include "EditorPanelFacades.h"
 #include "EditorSelectionState.h"
 #include "EditorStructureCommands.h"
+#include "WorldAuthority.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -381,7 +382,24 @@ namespace
 		);
 		if (ImGui::IsItemClicked())
 		{
-			GL_EDITOR::selectActor(selection, &actor, actorName);
+			// W1 (task-22): tree selection shares the displayed-frame
+			// WorldIndex resolver with viewport picking; a raw row pointer is
+			// never selected without a current-frame identity hit.
+			const GL_EDITOR::WorldCommitStamp treeCommit = GL_EDITOR::makeWorldCommitStamp(
+				GL_EDITOR::sharedDocumentGeneration(),
+				context.editCommands
+			);
+			const GL_EDITOR::HierarchySelectionApplyResult applied = GL_EDITOR::applyHierarchyActorSelection(
+				GL_EDITOR::displayedWorldIndex(),
+				treeCommit,
+				actor,
+				selection,
+				actorName
+			);
+			if (!applied.selected && context.setEditStatus)
+			{
+				context.setEditStatus("Tree selection ignored (" + applied.reason + ")");
+			}
 		}
 
 		if (ImGui::BeginPopupContextItem("actor-structure-menu"))
@@ -506,13 +524,24 @@ namespace
 				);
 				if (ImGui::IsItemClicked())
 				{
-					if (ImGui::GetIO().KeyCtrl)
+					// W1 (task-22): component rows resolve through the same
+					// displayed-frame WorldIndex; the row must still be the
+					// live selection target bound to its owning actor.
+					const GL_EDITOR::WorldCommitStamp treeCommit = GL_EDITOR::makeWorldCommitStamp(
+						GL_EDITOR::sharedDocumentGeneration(),
+						context.editCommands
+					);
+					const GL_EDITOR::HierarchySelectionApplyResult applied = GL_EDITOR::applyHierarchyComponentSelection(
+						GL_EDITOR::displayedWorldIndex(),
+						treeCommit,
+						*component,
+						selection,
+						componentName,
+						ImGui::GetIO().KeyCtrl
+					);
+					if (!applied.selected && context.setEditStatus)
 					{
-						GL_EDITOR::toggleComponentSelection(selection, component.get(), componentName);
-					}
-					else
-					{
-						GL_EDITOR::selectComponent(selection, component.get(), componentName);
+						context.setEditStatus("Tree selection ignored (" + applied.reason + ")");
 					}
 				}
 				ImGui::PopID();

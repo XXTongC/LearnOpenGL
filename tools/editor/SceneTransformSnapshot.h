@@ -2,6 +2,8 @@
 
 #include <string>
 
+#include "DocumentGeneration.h"
+
 namespace GLengine
 {
 	class World;
@@ -9,6 +11,8 @@ namespace GLengine
 
 namespace GL_EDITOR
 {
+	class EditCommandStack;
+
 	struct SceneTransformSnapshotResult
 	{
 		bool saved{ false };
@@ -42,5 +46,15 @@ namespace GL_EDITOR
 	SceneTransformSnapshotApplyResult applySceneTransformSnapshot(
 		GLengine::World& world,
 		const std::string& path
+	);
+	// W2/V04: command-aware application. All changed transforms are applied as
+	// one undoable composite command (one history record), the dirty baseline
+	// is never moved, and a non-finite value rejects the whole snapshot before
+	// any write. commands == nullptr keeps the legacy direct-apply behavior.
+	SceneTransformSnapshotApplyResult applySceneTransformSnapshot(
+		GLengine::World& world,
+		const std::string& path,
+		EditCommandStack* commands,
+		DocumentGeneration generation
 	);
 }

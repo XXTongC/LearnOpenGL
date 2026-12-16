@@ -288,7 +288,25 @@ bool GL_EDITOR::EditorAutosave::writeAutosave(
 	}
 
 	const std::string scenePath = autosavePathFor(document);
-	if (document.previewActive() || !document.snapshot().write(scenePath, error))
+	// ISS-W05: the autosave copy comes from the same export -> commit pipeline
+	// as a manual save (projection of the committed World only, validated and
+	// published atomically). A preview, a transaction or a write failure leaves
+	// the previous copy and every document stamp untouched.
+	if (document.previewActive())
+	{
+		if (error != nullptr)
+		{
+			*error = "PreviewActive: finish or cancel the active edit before autosaving";
+		}
+		return false;
+	}
+	GL_EDITOR::EditorExportCandidate candidate{};
+	if (!document.exportCommitted(scenePath, &candidate, error))
+	{
+		return false;
+	}
+	const GL_EDITOR::EditorSaveReceipt receipt = document.commitCandidate(candidate, scenePath, GL_EDITOR::EditorSaveMode::Autosave, error);
+	if (!receipt.ok)
 	{
 		return false;
 	}

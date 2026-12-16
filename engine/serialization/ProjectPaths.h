@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -22,6 +24,23 @@ namespace GLengine
 			// e.g. "game:/Content/Scenes/solar.scene".
 			std::string normalized;
 			std::string error;
+		};
+
+		// ISS-W07 / W5: identity of a target file on disk at the moment an export
+		// candidate was produced. A save compares it again right before the
+		// temporary file replaces the target so a stale candidate can never
+		// overwrite a file another writer changed in between.
+		struct FileStamp
+		{
+			bool exists{ false };
+			std::uintmax_t size{ 0 };
+			std::int64_t writeTimeTicks{ 0 };
+
+			bool operator==(const FileStamp& other) const
+			{
+				return exists == other.exists && size == other.size && writeTimeTicks == other.writeTimeTicks;
+			}
+			bool operator!=(const FileStamp& other) const { return !(*this == other); }
 		};
 
 		// Project root discovery and virtual path handling for the save system.
@@ -95,6 +114,22 @@ namespace GLengine
 				const void* data,
 				size_t size,
 				bool keepBackups,
+				std::string* error = nullptr);
+
+			// W5: reads the on-disk stamp of absolutePath (missing file =
+			// exists:false). Never throws.
+			static FileStamp fileStamp(const std::string& absolutePath);
+
+			// W5: same tmp+replace write as writeTextAtomically, but refuses to
+			// publish when the target no longer matches expectedStamp: the check
+			// runs before the temporary file is written and again immediately
+			// before the replace. On a mismatch the target file is untouched,
+			// the temporary file is removed and *error becomes "stale-target: ...".
+			static bool writeTextAtomicallyIfUnchanged(
+				const std::string& absolutePath,
+				const std::string& text,
+				bool keepBackups,
+				const FileStamp& expectedStamp,
 				std::string* error = nullptr);
 
 			static bool readTextFile(const std::string& absolutePath, std::string* text, std::string* error = nullptr);

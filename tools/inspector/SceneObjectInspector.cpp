@@ -12,6 +12,7 @@
 #include "../../light/shadow/shadow.h"
 #include "../../light/spotLight.h"
 #include "../../framework/object.h"
+#include "../editor/WorldAuthority.h"
 
 namespace
 {
@@ -220,6 +221,68 @@ namespace GL_EDITOR
 			"Scale",
 			[object]() { return object->getScale(); },
 			[object](glm::vec3 value) { object->setScale(value); }
+		);
+
+		return builder;
+	}
+
+	PropertyBuilder buildWorldObjectTransformPropertySchema(
+		const std::shared_ptr<GLframework::Object>& object,
+		WorldObjectTransformRoute& route)
+	{
+		PropertyBuilder builder{};
+		if (!object)
+		{
+			return builder;
+		}
+
+		builder.addSection("Transform");
+		if (!route.editable)
+		{
+			builder.addReadOnlyVec3(
+				"Position",
+				[&route]() { return readWorldObjectTransformField(route, WorldObjectField::Location); }
+			);
+			builder.addReadOnlyVec3(
+				"Rotation",
+				[&route]() { return readWorldObjectTransformField(route, WorldObjectField::Rotation); }
+			);
+			builder.addReadOnlyVec3(
+				"Scale",
+				[&route]() { return readWorldObjectTransformField(route, WorldObjectField::Scale); }
+			);
+			builder.addReadOnlyString(
+				"Edit",
+				route.readOnlyReason.empty() ? std::string("read-only") : route.readOnlyReason
+			);
+			return builder;
+		}
+
+		builder.addVec3(
+			"Position",
+			[&route]() { return readWorldObjectTransformField(route, WorldObjectField::Location); },
+			[&route](glm::vec3 value)
+			{
+				(void)writeWorldObjectTransformField(route, WorldObjectField::Location, value);
+			}
+		);
+		builder.addSliderVec3(
+			"Rotation",
+			[&route]() { return readWorldObjectTransformField(route, WorldObjectField::Rotation); },
+			[&route](glm::vec3 value)
+			{
+				(void)writeWorldObjectTransformField(route, WorldObjectField::Rotation, value);
+			},
+			-360.0f,
+			360.0f
+		);
+		builder.addVec3(
+			"Scale",
+			[&route]() { return readWorldObjectTransformField(route, WorldObjectField::Scale); },
+			[&route](glm::vec3 value)
+			{
+				(void)writeWorldObjectTransformField(route, WorldObjectField::Scale, value);
+			}
 		);
 
 		return builder;

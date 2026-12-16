@@ -1,16 +1,50 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
 
+#include "../../engine/serialization/ProjectPaths.h"
 #include "../../engine/serialization/SceneDocument.h"
 #include "EditorSelectionState.h"
 
 namespace GL_EDITOR
 {
 	class EditCommandStack;
+
+	// ISS-W05: which document-level state a committed candidate is published as.
+	// Save keeps the path, SaveAs adopts the new path, Autosave only publishes a
+	// copy and never moves the path, the save point or the dirty flag.
+	enum class EditorSaveMode
+	{
+		Save,
+		SaveAs,
+		Autosave
+	};
+
+	// ISS-W05: one immutable export candidate produced from the committed
+	// document plus the live World projection. Producing it has no side effects
+	// on the document; it only reserves the [scene.ids] high-water marks that the
+	// next export of the same state will reuse identically.
+	struct EditorExportCandidate
+	{
+		GLengine::Serialization::SceneAsset asset{};
+		std::string targetPath{};
+		std::uint64_t stateToken{ 0 };
+		std::uint64_t serial{ 0 };
+		GLengine::Serialization::FileStamp targetStamp{};
+		bool valid{ false };
+	};
+
+	struct EditorSaveReceipt
+	{
+		bool ok{ false };
+		std::string error{};
+		std::string path{};
+		std::vector<std::string> warnings{};
+	};
 
 	// File actions stage a SceneDocument before publishing a new document or
 	// moving the command and transaction save points. Headless use needs no hooks.
@@ -48,6 +82,21 @@ namespace GL_EDITOR
 		bool save(const std::string& path, std::string* error = nullptr);
 		bool save(std::string* error = nullptr);
 
+		// ISS-W05: export and commit are separate steps. exportCommitted builds
+		// the candidate for targetPath (recording any row the projection drops so
+		// a later undo can restore it at its original index) and validates that
+		// it can be reopened. commitCandidate publishes it at targetPath only when
+		// the document state and the target stamp are still the ones recorded in
+		// the candidate. commitCandidate copies the candidate asset into the
+		// document only after the new file was written and re-read.
+		bool exportCommitted(const std::string& targetPath, EditorExportCandidate* out, std::string* error = nullptr);
+		EditorSaveReceipt commitCandidate(
+			const EditorExportCandidate& candidate,
+			const std::string& path,
+			EditorSaveMode mode,
+			std::string* error = nullptr);
+		std::uint64_t exportStateToken() const;
+
 		GLengine::Serialization::SceneDocument& sceneDocument() { return mSceneDocument; }
 		const GLengine::Serialization::SceneDocument& sceneDocument() const { return mSceneDocument; }
 
@@ -79,10 +128,27 @@ namespace GL_EDITOR
 
 	private:
 		void recordSavePoint();
-		// Retain only metadata dropped by a successful save. Undo can restore
-		// the live actor, but it cannot reconstruct its original asset row.
-		std::vector<GLengine::Serialization::SceneAssetObject> mRemovedObjects;
-		std::vector<GLengine::Serialization::SceneAssetLight> mRemovedLights;
+		struct RemovedObjectRow
+		{
+			std::size_t index{ 0 };
+			GLengine::Serialization::SceneAssetObject row{};
+		};
+		struct RemovedLightRow
+		{
+			std::size_t index{ 0 };
+			GLengine::Serialization::SceneAssetLight row{};
+		};
+		// ISS-W05: recorded asset rows of actors deleted from the live World. The
+		// ledger is filled when an export sees a supported baseline row disappear
+		// from the projection; the stored index is where the row sat in the asset
+		// at that moment. Mutated only by the const export path, so it is mutable.
+		void clearRemovedRows() const;
+		bool buildProjectedAsset(Asset& out, std::string* error) const;
+		bool validateExportAsset(const Asset& asset, std::string* error) const;
+		mutable std::vector<RemovedObjectRow> mRemovedObjectRows;
+		mutable std::vector<RemovedLightRow> mRemovedLightRows;
+		mutable std::uint64_t mNextCandidateSerial{ 0 };
+		mutable std::uint64_t mLastExportedSerial{ 0 };
 		Projection mProject{};
 		Adoption mAdopt{};
 		Saved mSaved{};
