@@ -683,6 +683,21 @@ namespace GL_RUNTIME
 				}
 				GL_EDITOR::setSelectionGeneration(editorState.selection(), reload.generation);
 				editorState.editorInputRouter().setDocumentGeneration(reload.generation);
+				if (reload.committedWithWarning)
+				{
+					// W6: the new document is live but the commit had a
+					// post-commit warning (projection apply / hook failure).
+					// Quarantine input until the next clean commit so edits
+					// cannot stack on an uncertain session.
+					editorState.editorInputRouter().setInputQuarantined(reload.quarantineRequired, reload.warning);
+					editorState.setEditStatus("Reload committed with warnings: " + reload.warning
+						+ (reload.quarantineRequired ? " (input quarantined)" : ""));
+					LogError("Editor scene reload committed with warnings: " + reload.warning);
+				}
+				else
+				{
+					editorState.editorInputRouter().clearInputQuarantine();
+				}
 				return true;
 			},
 			[&editorState]()
@@ -714,7 +729,12 @@ namespace GL_RUNTIME
 				discardPendingRelativeTransformEdit(editorState);
 				discardPendingLightAndCameraEdits(editorState);
 				discardPendingBatchEdit(editorState);
-				editorState.setEditStatus("Document replaced: history cleared");
+				// W6: a committed-with-warning session keeps its warning in the
+				// status line; the generic "replaced" text must not hide it.
+				if (!editorState.editorInputRouter().inputQuarantined())
+				{
+					editorState.setEditStatus("Document replaced: history cleared");
+				}
 			},
 			[&editorState]()
 			{

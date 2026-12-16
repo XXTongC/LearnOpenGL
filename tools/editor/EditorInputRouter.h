@@ -144,6 +144,16 @@ namespace GL_EDITOR
 		// not survive it.
 		void setDocumentGeneration(std::uint64_t generation);
 
+		// W6: after a commit with warnings the session quarantines input until
+		// the next successful reload/commit or an explicit clear. While set,
+		// pointer/wheel input is dropped and counted; nothing is routed.
+		void setInputQuarantined(bool quarantined, const std::string& reason = {});
+		bool inputQuarantined() const { return mInputQuarantined; }
+		const std::string& inputQuarantineReason() const { return mInputQuarantineReason; }
+		void noteQuarantinedInput();
+		std::uint64_t quarantinedInputCount() const { return mQuarantinedInputCount; }
+		void clearInputQuarantine();
+
 		EditorInputRouterState state() const;
 		EditorRect boxRect() const;
 		void armNextBox() { mNextBox = true; }
@@ -195,5 +205,9 @@ namespace GL_EDITOR
 		std::uint64_t mClickCount{ 0 };
 		std::uint64_t mDragStartCount{ 0 };
 		std::uint64_t mCancelCount{ 0 };
+		std::uint64_t mDocumentGeneration{ 0 };
+		bool mInputQuarantined{ false };
+		std::string mInputQuarantineReason;
+		std::uint64_t mQuarantinedInputCount{ 0 };
 	};
 }

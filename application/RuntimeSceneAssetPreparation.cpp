@@ -116,8 +116,10 @@ namespace GL_RUNTIME
 			}
 			if (config.useWorldSceneBuilder)
 			{
-				applyDocumentCamera(document, context);
-				applyDocumentLights(document, context);
+				// W6: the camera/light projection is planned in prepare() and
+				// applied once by ReloadTransaction::commit() after the swap.
+				// Re-applying it here would run the projection twice on strict
+				// startup (and bypass the commit receipt's warning/quarantine).
 				if (config.openedDocument) *config.openedDocument = std::move(opened);
 			}
 			LogInfo("Scene asset prepared: path=" + resolvedScenePath

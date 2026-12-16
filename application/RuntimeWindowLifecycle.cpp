@@ -43,6 +43,13 @@ namespace GL_RUNTIME
 		{
 			if (gCallbackContext.editorInputRouter != nullptr)
 			{
+				if (gCallbackContext.editorInputRouter->inputQuarantined())
+				{
+					// W6: a committed-with-warning session drops input until a
+					// successful reload/commit or an explicit clear.
+					gCallbackContext.editorInputRouter->noteQuarantinedInput();
+					return;
+				}
 				// F5-3: wheel input always cancels a pending click first.
 				gCallbackContext.editorInputRouter->onWheel();
 				if (gCallbackContext.editorInputRouter->state() == GL_EDITOR::EditorInputRouterState::GizmoDrag)
@@ -82,6 +89,12 @@ namespace GL_RUNTIME
 
 		void onKeyboard(int key, int action, int mods)
 		{
+			if (gCallbackContext.editorInputRouter != nullptr
+				&& gCallbackContext.editorInputRouter->inputQuarantined())
+			{
+				gCallbackContext.editorInputRouter->noteQuarantinedInput();
+				return;
+			}
 			if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS && gCallbackContext.editorInputRouter != nullptr
 				&& (gCallbackContext.editorInputRouter->state() == GL_EDITOR::EditorInputRouterState::BoxDrag
 					|| gCallbackContext.editorInputRouter->state() == GL_EDITOR::EditorInputRouterState::PendingClick))
@@ -108,6 +121,12 @@ namespace GL_RUNTIME
 		{
 			const double x = gCursorX;
 			const double y = gCursorY;
+			if (gCallbackContext.editorInputRouter != nullptr
+				&& gCallbackContext.editorInputRouter->inputQuarantined())
+			{
+				gCallbackContext.editorInputRouter->noteQuarantinedInput();
+				return;
+			}
 #ifdef _DEBUG
 			std::cout << "OnMouseCallback : " << button << " " << action << " " << mods << std::endl;
 #endif
@@ -172,6 +191,12 @@ namespace GL_RUNTIME
 		{
 			gCursorX = xpos;
 			gCursorY = ypos;
+			if (gCallbackContext.editorInputRouter != nullptr
+				&& gCallbackContext.editorInputRouter->inputQuarantined())
+			{
+				gCallbackContext.editorInputRouter->noteQuarantinedInput();
+				return;
+			}
 			if (gCallbackContext.editorInputRouter != nullptr)
 			{
 				if (gCallbackContext.editorInputRouter->state() == GL_EDITOR::EditorInputRouterState::GizmoDrag)

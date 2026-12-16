@@ -540,12 +540,20 @@ GL_RUNTIME::SceneDocumentReloadStats GL_RUNTIME::reloadSceneFromDocument(
 	stats.engineInitialized = transactionStats.engineInitialized;
 	stats.previousWorldPresent = transactionStats.previousWorldPresent;
 	stats.generation = transactionStats.generation;
-
-	stats.cameraApplied = applyDocumentCamera(asset, context);
-	DocumentLightProjectionStats lightStats{};
-	stats.lightsApplied = applyDocumentLights(asset, context, nullptr, &lightStats);
-	stats.activeDirectionalId = lightStats.activeDirectionalId;
-	stats.activePointIds = lightStats.activePointIds;
+	// W6: the camera/light projection is planned and applied by the transaction
+	// itself (after the swap, inside the same commit); the reload no longer
+	// applies it a second time on top of the committed state.
+	stats.cameraPlanned = transactionStats.cameraPlanned;
+	stats.lightsPlanned = transactionStats.lightsPlanned;
+	stats.cameraApplied = transactionStats.cameraApplied;
+	stats.lightsApplied = transactionStats.lightsApplied;
+	stats.activeDirectionalId = transactionStats.activeDirectionalId;
+	stats.activePointIds = transactionStats.activePointIds;
+	stats.committedWithWarning = transactionStats.committedWithWarning;
+	stats.quarantineRequired = transactionStats.quarantineRequired;
+	stats.staleRejected = transactionStats.staleRejected;
+	stats.duplicateCommit = transactionStats.duplicateCommit;
+	stats.warning = transactionStats.warning;
 	stats.ok = true;
 	return stats;
 }

@@ -25,6 +25,10 @@ namespace GL_EDITOR
 		mClickCount = 0;
 		mDragStartCount = 0;
 		mCancelCount = 0;
+		mDocumentGeneration = 0;
+		mInputQuarantined = false;
+		mInputQuarantineReason.clear();
+		mQuarantinedInputCount = 0;
 	}
 
 	void EditorInputRouter::setCaptureState(const EditorInputCaptureState& capture)
@@ -76,10 +80,56 @@ namespace GL_EDITOR
 
 	void EditorInputRouter::setDocumentGeneration(std::uint64_t generation)
 	{
-		if (mPickFrame.valid && mPickFrame.documentGeneration != generation)
+		const bool generationChanged = mDocumentGeneration != generation;
+		mDocumentGeneration = generation;
+		if (generationChanged)
 		{
-			invalidatePickFrame("document-generation-changed");
+			// W6: a session swap invalidates the displayed-frame snapshot and
+			// cancels every gesture that still refers to the old document
+			// (pending click, camera drag, box drag). The matching release is
+			// swallowed so an old press can never land on the new document.
+			// A gizmo drag is owned by the gizmo controller, which has its own
+			// onDocumentGeneration path; its release is swallowed the same way
+			// by cancel()'s hadDrag handling when the router owns the state.
+			if (mState == EditorInputRouterState::PendingClick
+				|| mState == EditorInputRouterState::CameraDrag
+				|| mState == EditorInputRouterState::BoxDrag)
+			{
+				cancel("document-generation-changed");
+			}
+			const bool hadGizmoDrag = mState == EditorInputRouterState::GizmoDrag;
+			if (hadGizmoDrag)
+			{
+				mState = EditorInputRouterState::Idle;
+				mSwallowNextRelease = true;
+				++mCancelCount;
+			}
+			// A frame captured for the new generation (the coordinator sets
+			// the generation after the swap, while the router may already hold
+			// such a frame) stays valid; only a frame of an older generation
+			// is invalidated.
+			if (mPickFrame.valid && mPickFrame.documentGeneration != generation)
+			{
+				invalidatePickFrame("document-generation-changed");
+			}
 		}
+	}
+
+	void EditorInputRouter::setInputQuarantined(bool quarantined, const std::string& reason)
+	{
+		mInputQuarantined = quarantined;
+		mInputQuarantineReason = quarantined ? reason : std::string();
+	}
+
+	void EditorInputRouter::clearInputQuarantine()
+	{
+		mInputQuarantined = false;
+		mInputQuarantineReason.clear();
+	}
+
+	void EditorInputRouter::noteQuarantinedInput()
+	{
+		++mQuarantinedInputCount;
 	}
 
 	EditorInputRouterState EditorInputRouter::state() const
@@ -131,6 +181,12 @@ namespace GL_EDITOR
 	EditorMouseRouting EditorInputRouter::onPointerDown(EditorPointerButton button, double x, double y, int mods)
 	{
 		EditorMouseRouting routing;
+		if (mInputQuarantined)
+		{
+			noteQuarantinedInput();
+			routing.swallowed = true;
+			return routing;
+		}
 		if (button != EditorPointerButton::Left)
 		{
 			routing.forwardToCamera = true;
@@ -172,6 +228,15 @@ namespace GL_EDITOR
 	EditorMouseRouting EditorInputRouter::onPointerUp(EditorPointerButton button, double x, double y, int mods)
 	{
 		EditorMouseRouting routing;
+		if (mInputQuarantined)
+		{
+			noteQuarantinedInput();
+			mSwallowNextRelease = false;
+			mState = EditorInputRouterState::Idle;
+			mBoxArmed = false;
+			routing.swallowed = true;
+			return routing;
+		}
 		if (button != EditorPointerButton::Left)
 		{
 			routing.forwardToCamera = true;
@@ -273,6 +338,11 @@ namespace GL_EDITOR
 	EditorCursorRouting EditorInputRouter::onPointerMove(double x, double y)
 	{
 		EditorCursorRouting routing;
+		if (mInputQuarantined)
+		{
+			noteQuarantinedInput();
+			return routing;
+		}
 		mLastX = x;
 		mLastY = y;
 
@@ -329,6 +399,12 @@ namespace GL_EDITOR
 	EditorMouseRouting EditorInputRouter::onWheel()
 	{
 		EditorMouseRouting routing;
+		if (mInputQuarantined)
+		{
+			noteQuarantinedInput();
+			routing.swallowed = true;
+			return routing;
+		}
 		cancel("wheel");
 		routing.forwardToCamera = true;
 		return routing;

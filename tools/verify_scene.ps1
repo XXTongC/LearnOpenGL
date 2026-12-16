@@ -137,7 +137,7 @@ $checks = @(
     @{ Mode = "--verify-editor-box-selection"; Expect = @("Editor box selection stats:.*passed=yes") },
     @{ Mode = "--verify-editor-commands"; Expect = @("Editor commands stats:.*passed=yes") },
     @{ Mode = "--verify-editor-batch-edit"; Expect = @("Editor batch edit stats:.*passed=yes") }
-    @{ Mode = "--verify-world-authority"; Expect = @("World authority editor stats:.*passed=yes", "World authority render stats:.*passed=yes", "World authority document stats:.*passed=yes", "World authority integration stats:.*passed=yes", "World authority stats:.*passed=yes") }
+    @{ Mode = "--verify-world-authority"; Expect = @("World authority editor stats:.*passed=yes", "World authority render stats:.*passed=yes", "World authority document stats:.*passed=yes", "World authority integration stats:.*passed=yes", "World authority session stats:.*passed=yes", "World authority stats:.*session=yes", "World authority stats:.*passed=yes") }
 )
 
 foreach ($check in $checks) {

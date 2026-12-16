@@ -69,6 +69,17 @@ namespace GL_RUNTIME
 		std::vector<int> activePointIds{};
 		std::uint64_t generation{ 0 };
 		std::string error{};
+		// W6 (world-authority V09/V12): session receipt carried over from the
+		// reload transaction. `committedWithWarning` / `quarantineRequired` mean
+		// the swap happened but the post-commit phase threw; `staleRejected` /
+		// `duplicateCommit` mean the candidate was not exchanged at all.
+		bool cameraPlanned{ false };
+		bool lightsPlanned{ false };
+		bool committedWithWarning{ false };
+		bool quarantineRequired{ false };
+		bool staleRejected{ false };
+		bool duplicateCommit{ false };
+		std::string warning{};
 		int documentObjects{ 0 };
 		int documentLights{ 0 };
 		int documentCameras{ 0 };
