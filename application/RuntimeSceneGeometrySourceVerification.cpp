@@ -41,6 +41,8 @@
 #include "../mesh/mesh.h"
 #include "../mesh/instancedMesh.h"
 #include "../renderer/Renderer.h"
+#include "../renderer/PBRDeferredLightBuffer.h"
+#include "../light/shadow/pointLightShadow/pointLightShadow.h"
 #include "../scene/solar/SolarSceneAdapter.h"
 #include "../scene/solar/SolarSystemScene.h"
 #include "../tools/editor/EditCommand.h"

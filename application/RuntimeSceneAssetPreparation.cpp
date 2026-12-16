@@ -117,6 +117,7 @@ namespace GL_RUNTIME
 			if (config.useWorldSceneBuilder)
 			{
 				applyDocumentCamera(document, context);
+				applyDocumentLights(document, context);
 				if (config.openedDocument) *config.openedDocument = std::move(opened);
 			}
 			LogInfo("Scene asset prepared: path=" + resolvedScenePath
@@ -182,6 +183,7 @@ namespace GL_RUNTIME
 		// section. Only this opt-in path touches the camera rig, so the default
 		// setup pipeline and the 34 verification modes keep their camera.
 		applyDocumentCamera(document, context);
+		applyDocumentLights(document, context);
 		if (config.openedDocument && degradation.empty()) *config.openedDocument = std::move(opened);
 		return true;
 	}

@@ -601,12 +601,667 @@ bool reportWARender(GLframework::AppRuntimeContext& context)
 			&& matricesNear(objB->getModelMatrix(), expectedB);
 	}
 
+	// W4: document light/camera fields are the render input.
+	bool lightInputFromWorldOk = false;
+	bool lightEditUndoOk = false;
+	bool lightCapacityOk = false;
+	bool lightSlotHandoverOk = false;
+	bool lightDefaultRestoreOk = false;
+	bool lightSlotsReportedOk = false;
+	bool lightSaveReopenOk = false;
+	bool cameraBoundCaptureOk = false;
+	bool cameraAspectDisplayOnlyOk = false;
+	bool cameraUnboundBrowseOk = false;
+	bool cameraInactiveEditOk = false;
+	bool cameraParentedRowOk = false;
+	bool cameraInvalidRejectedOk = false;
+	bool cameraRepeatedReloadOk = false;
+
+	// ==================================================================
+	// W4 (V07/V08): document light/camera rows are the render input, World
+	// light/camera fields flow through the existing commands and write-back,
+	// and camera capture only writes the row the viewport is bound to.
+	// ==================================================================
+	{
+		const GL_RUNTIME::RuntimeCameraLightState savedCameraLights = context.cameraLights;
+		const auto nearV3 = [&near](const GLengine::Vector3& left, const GLengine::Vector3& right) -> bool
+		{
+			return near(left.x, right.x) && near(left.y, right.y) && near(left.z, right.z);
+		};
+		const auto nearGlm = [&near](const glm::vec3& left, const glm::vec3& right) -> bool
+		{
+			return near(left.x, right.x) && near(left.y, right.y) && near(left.z, right.z);
+		};
+		const auto lightComponentAt = [](GLengine::World& world, int id) -> GLengine::LightComponent*
+		{
+			GLengine::Level* level = world.getPersistentLevel();
+			if (level == nullptr)
+			{
+				return nullptr;
+			}
+			const std::string persistentId = GLengine::Serialization::defaultSceneAssetRootPersistentId("light", id);
+			for (const std::unique_ptr<GLengine::Actor>& actor : level->getActors())
+			{
+				if (!actor)
+				{
+					continue;
+				}
+				GLengine::SceneComponent* root = actor->getRootComponent();
+				if (root != nullptr && root->getPersistentId() == persistentId)
+				{
+					return dynamic_cast<GLengine::LightComponent*>(root);
+				}
+			}
+			return nullptr;
+		};
+		const auto cameraComponentAt = [](GLengine::World& world, int id) -> GLengine::CameraComponent*
+		{
+			GLengine::Level* level = world.getPersistentLevel();
+			if (level == nullptr)
+			{
+				return nullptr;
+			}
+			const std::string persistentId = GLengine::Serialization::defaultSceneAssetRootPersistentId("camera", id);
+			for (const std::unique_ptr<GLengine::Actor>& actor : level->getActors())
+			{
+				if (!actor)
+				{
+					continue;
+				}
+				GLengine::SceneComponent* root = actor->getRootComponent();
+				if (root != nullptr && root->getPersistentId() == persistentId)
+				{
+					return dynamic_cast<GLengine::CameraComponent*>(root);
+				}
+			}
+			return nullptr;
+		};
+		const auto slotReason = [](const GL_RUNTIME::DocumentLightProjectionStats& stats, int id, const std::string& kind) -> std::string
+		{
+			for (const GL_RUNTIME::DocumentLightSlot& slot : stats.slots)
+			{
+				if (slot.id == id && slot.kind == kind)
+				{
+					return slot.reason;
+				}
+			}
+			return std::string("<missing>");
+		};
+		const auto slotActive = [](const GL_RUNTIME::DocumentLightProjectionStats& stats, int id, const std::string& kind) -> bool
+		{
+			for (const GL_RUNTIME::DocumentLightSlot& slot : stats.slots)
+			{
+				if (slot.id == id && slot.kind == kind)
+				{
+					return slot.active;
+				}
+			}
+			return false;
+		};
+
+		// ---------------- lights: document rows -> render inputs ----------------
+		const int forwardCapacity = std::min(4, std::max(0, GLframework::PointLightShadow::getMAX_POINT_LIGHT()));
+		const int deferredCapacity = GLframework::PBRDeferredLightBuffer::maxPointLights();
+		const int pointCapacity = std::min(forwardCapacity, deferredCapacity);
+
+		const auto makeLightRow = [](int id, const std::string& className, const std::string& name,
+			const GLengine::Vector3& position, float intensity) -> GLengine::Serialization::SceneAssetLight
+		{
+			GLengine::Serialization::SceneAssetLight row{};
+			row.id = id;
+			row.className = className;
+			row.name = name;
+			row.position = position;
+			row.color = GLengine::Vector3{ 1.0f, 0.9f, 0.8f };
+			row.intensity = intensity;
+			row.specularIntensity = 0.4f;
+			// k is a point-light attenuation; directional rows keep the default (0, 0, 1),
+			// which is what the text format carries for them.
+			row.k0 = className == "PointLight" ? 0.2f : 0.0f;
+			row.k1 = className == "PointLight" ? 0.1f : 0.0f;
+			row.k2 = className == "PointLight" ? 1.5f : 1.0f;
+			row.castShadow = false;
+			return row;
+		};
+
+		GLengine::Serialization::SceneAsset lightAsset{};
+		// Deliberately NOT in id order: the projection has to sort by row id.
+		lightAsset.lights.push_back(makeLightRow(13, "DirectionalLight", "Sun High Id", GLengine::Vector3{ 0.0f, 5.0f, 0.0f }, 7.0f));
+		lightAsset.lights.push_back(makeLightRow(20 + pointCapacity - 1, "PointLight", "Point Last", GLengine::Vector3{ 4.0f, 1.0f, 3.0f }, 9.5f));
+		lightAsset.lights.push_back(makeLightRow(11, "DirectionalLight", "Sun Low Id", GLengine::Vector3{ 1.0f, 5.0f, 0.0f }, 1.25f));
+		lightAsset.lights.push_back(makeLightRow(10, "PointLight", "Point Ten", GLengine::Vector3{ 0.0f, 1.0f, 1.0f }, 2.0f));
+		lightAsset.lights.push_back(makeLightRow(12, "PointLight", "Point Twelve", GLengine::Vector3{ 1.0f, 1.0f, 0.0f }, 4.5f));
+		for (int i = 0; i + 1 < pointCapacity; ++i)
+		{
+			lightAsset.lights.push_back(makeLightRow(20 + i, "PointLight", "Point " + std::to_string(20 + i),
+				GLengine::Vector3{ static_cast<float>(i), 1.0f, -1.0f }, 0.75f + static_cast<float>(i)));
+		}
+		const int totalPointRows = pointCapacity + 2;
+		std::vector<int> allPointIds{};
+		for (const GLengine::Serialization::SceneAssetLight& row : lightAsset.lights)
+		{
+			if (row.className == "PointLight")
+			{
+				allPointIds.push_back(row.id);
+			}
+		}
+		std::sort(allPointIds.begin(), allPointIds.end());
+		const std::vector<int> expectedActivePointIds(allPointIds.begin(),
+			allPointIds.begin() + std::min<std::size_t>(static_cast<std::size_t>(pointCapacity), allPointIds.size()));
+		std::vector<int> expectedOverCapacityIds(allPointIds.begin() + expectedActivePointIds.size(), allPointIds.end());
+		const auto rowIntensity = [](const GLengine::Serialization::SceneAsset& asset, int id) -> float
+		{
+			for (const GLengine::Serialization::SceneAssetLight& row : asset.lights)
+			{
+				if (row.id == id)
+				{
+					return row.intensity;
+				}
+			}
+			return -1.0f;
+		};
+
+		GLengine::World lightWorld("WA W4 Light Probe World");
+		GLengine::Serialization::SceneAssetBuildStats lightBuildStats{};
+		std::string lightBuildError{};
+		const bool lightBuilt = GLengine::Serialization::SceneAssetWorldBuilder::build(lightAsset, lightWorld, &lightBuildStats, &lightBuildError);
+		const GLengine::Level* lightLevel = lightWorld.getPersistentLevel();
+		const bool lightWorldCreated = lightBuilt
+			&& lightBuildStats.lightsCreated == static_cast<int>(lightAsset.lights.size())
+			&& lightBuildStats.actorsCreated == static_cast<int>(lightAsset.lights.size())
+			&& lightLevel != nullptr
+			&& static_cast<int>(lightLevel->getActors().size()) == static_cast<int>(lightAsset.lights.size());
+
+		// Sentinels standing in for the original rig: a document light must
+		// replace them, and deleting every document light must restore them.
+		const auto sentinelDir = std::make_shared<GLframework::DirectionalLight>();
+		sentinelDir->setIntensity(0.33f);
+		const auto sentinelPointA = std::make_shared<GLframework::PointLight>();
+		sentinelPointA->setIntensity(0.25f);
+		const auto sentinelPointB = std::make_shared<GLframework::PointLight>();
+		sentinelPointB->setIntensity(0.5f);
+		const std::vector<std::shared_ptr<GLframework::PointLight>> sentinelPoints{ sentinelPointA, sentinelPointB };
+		const std::shared_ptr<GLframework::AmbientLight> sentinelAmbient = context.cameraLights.ambientLight;
+		const std::shared_ptr<GLframework::SpotLight> sentinelSpot = context.cameraLights.spotLight;
+		context.cameraLights.dirLight = sentinelDir;
+		context.cameraLights.pointLights = sentinelPoints;
+		context.cameraLights.defaultDirLight = nullptr;
+		context.cameraLights.defaultPointLights.clear();
+		context.cameraLights.lightDefaultsCaptured = false;
+
+		GL_RUNTIME::DocumentLightProjectionStats projection{};
+		const bool projected = lightWorldCreated && GL_RUNTIME::applyDocumentLights(lightAsset, context, &lightWorld, &projection);
+
+		bool lightInputOk = projected && projection.defaultsCaptured && projection.directionalRowCount == 2
+			&& projection.activeDirectionalId == 11 && projection.directionalFromDocument
+			&& projection.pointRowCount == totalPointRows
+			&& projection.activePointIds == expectedActivePointIds
+			&& projection.pointLightsFromDocument
+			&& context.cameraLights.ambientLight == sentinelAmbient && context.cameraLights.spotLight == sentinelSpot
+			&& context.cameraLights.defaultDirLight == sentinelDir && context.cameraLights.defaultPointLights == sentinelPoints;
+		if (lightInputOk)
+		{
+			GLengine::LightComponent* lowSun = lightComponentAt(lightWorld, 11);
+			lightInputOk = lowSun != nullptr && lowSun->getLight() != nullptr
+				&& context.cameraLights.dirLight == lowSun->getLight()
+				&& near(context.cameraLights.dirLight->getIntensity(), 1.25f)
+				&& context.cameraLights.pointLights.size() == expectedActivePointIds.size();
+			for (std::size_t i = 0; i < expectedActivePointIds.size() && lightInputOk; ++i)
+			{
+				GLengine::LightComponent* component = lightComponentAt(lightWorld, expectedActivePointIds[i]);
+				lightInputOk = component != nullptr && component->getLight() != nullptr
+					&& context.cameraLights.pointLights[i] == component->getLight()
+					&& near(context.cameraLights.pointLights[i]->getIntensity(), rowIntensity(lightAsset, expectedActivePointIds[i]));
+			}
+		}
+		lightInputFromWorldOk = lightInputOk;
+
+		// Capacity: every row is still counted, over-capacity rows stay in the
+		// document but are reported, and the lowest ids occupy the slots.
+		lightCapacityOk = projected && projection.pointCapacity == pointCapacity
+			&& projection.forwardPointCapacity == forwardCapacity && projection.deferredPointCapacity == deferredCapacity
+			&& projection.pointRowCount == static_cast<int>(allPointIds.size())
+			&& static_cast<int>(context.cameraLights.pointLights.size()) == pointCapacity
+			&& slotReason(projection, 13, "DirectionalLight") == "occupied-by-11"
+			&& slotActive(projection, 11, "DirectionalLight") && !slotActive(projection, 13, "DirectionalLight");
+		if (lightCapacityOk)
+		{
+			for (const int id : expectedActivePointIds)
+			{
+				lightCapacityOk = lightCapacityOk && slotActive(projection, id, "PointLight")
+					&& slotReason(projection, id, "PointLight").empty();
+			}
+			for (const int id : expectedOverCapacityIds)
+			{
+				lightCapacityOk = lightCapacityOk && !slotActive(projection, id, "PointLight")
+					&& slotReason(projection, id, "PointLight") == "capacity-exceeded";
+			}
+			lightCapacityOk = lightCapacityOk && expectedOverCapacityIds.size() == 2u;
+		}
+		lightSlotsReportedOk = lightInputOk && projection.diagnostic.find("active=11") != std::string::npos
+			&& projection.diagnostic.find("13:occupied-by-11") != std::string::npos
+			&& projection.diagnostic.find("capacity=" + std::to_string(pointCapacity)
+				+ "(forward=" + std::to_string(forwardCapacity) + ",deferred=" + std::to_string(deferredCapacity) + ")") != std::string::npos
+			&& projection.diagnostic.find("rows=" + std::to_string(totalPointRows)) != std::string::npos;
+		for (const int id : expectedOverCapacityIds)
+		{
+			if (lightSlotsReportedOk)
+			{
+				lightSlotsReportedOk = projection.diagnostic.find(std::to_string(id) + ":capacity-exceeded") != std::string::npos;
+			}
+		}
+
+		// One World field edit through the existing light command: the render
+		// input is the very same World light object, so the new value is live
+		// immediately; undo/redo restore and reapply it.
+		GLengine::LightComponent* pointTen = lightComponentAt(lightWorld, 10);
+		GL_EDITOR::LightFieldSnapshot beforeLight{};
+		GL_EDITOR::LightFieldSnapshot afterLight{};
+		bool lightEditOk = false;
+		if (pointTen != nullptr && pointTen->getLight() != nullptr && pointCapacity > 0)
+		{
+			GL_EDITOR::EditCommandStack lightStack{};
+			beforeLight = GL_EDITOR::readLightFieldSnapshot(*pointTen);
+			afterLight = beforeLight;
+			afterLight.intensity = beforeLight.intensity + 3.25f;
+			const GL_EDITOR::CommandApplyResult pushed = lightStack.push(
+				GL_EDITOR::makeSetLightFieldCommand(*pointTen, GL_EDITOR::sharedDocumentGeneration(), beforeLight, afterLight));
+			const std::shared_ptr<GLframework::PointLight> input = context.cameraLights.pointLights.empty()
+				? nullptr : context.cameraLights.pointLights[0];
+			const bool edited = pushed.ok && lightStack.getDepth() == 1u && input != nullptr
+				&& input == pointTen->getLight() && near(input->getIntensity(), afterLight.intensity)
+				&& near(pointTen->getLight()->getIntensity(), afterLight.intensity);
+			const bool undone = lightStack.undo() && lightStack.getDepth() == 0u && input != nullptr
+				&& near(input->getIntensity(), beforeLight.intensity)
+				&& GL_EDITOR::lightFieldSnapshotsEqual(GL_EDITOR::readLightFieldSnapshot(*pointTen), beforeLight);
+			const bool redone = lightStack.redo() && lightStack.getDepth() == 1u && input != nullptr
+				&& near(input->getIntensity(), afterLight.intensity)
+				&& GL_EDITOR::lightFieldSnapshotsEqual(GL_EDITOR::readLightFieldSnapshot(*pointTen), afterLight);
+			lightEditOk = edited && undone && redone;
+		}
+		lightEditUndoOk = lightEditOk;
+
+		// Write-back/save/reopen: the edited World value is captured into the
+		// candidate document, over-capacity rows stay in the document, and a
+		// rebuilt World feeds the render inputs from the reopened rows.
+		GLengine::Serialization::SceneAsset candidate = lightAsset;
+		GL_EDITOR::WorldPropertyWriteBackStats lightWriteBack{};
+		GLengine::Serialization::SceneAsset expectedDoc = lightAsset;
+		if (lightEditOk)
+		{
+			lightWriteBack = GL_EDITOR::captureLightAndCameraFieldsIntoDocument(lightWorld, candidate);
+			for (GLengine::Serialization::SceneAssetLight& row : expectedDoc.lights)
+			{
+				if (row.id == 10)
+				{
+					row.intensity = afterLight.intensity;
+				}
+			}
+		}
+		const bool lightWriteBackOk = lightEditOk
+			&& lightWriteBack.lightsSynced == static_cast<int>(lightAsset.lights.size()) && lightWriteBack.lightsMissing == 0
+			&& candidate == expectedDoc && candidate.lights.size() == lightAsset.lights.size();
+
+		// toText canonicalizes row order (ascending light id) and turns an empty id
+		// into "0"; compare the re-read document against that canonical expectation.
+		GLengine::Serialization::SceneAsset expectedReopened = expectedDoc;
+		expectedReopened.id = "0";
+		std::stable_sort(expectedReopened.lights.begin(), expectedReopened.lights.end(),
+			[](const GLengine::Serialization::SceneAssetLight& left, const GLengine::Serialization::SceneAssetLight& right)
+			{
+				return left.id < right.id;
+			});
+		GLengine::Serialization::SceneAsset reopened{};
+		std::string reopenTextError{};
+		const std::string candidateText = candidate.toText();
+		const bool reopenedOk = lightWriteBackOk
+			&& GLengine::Serialization::SceneAsset::fromText(candidateText, reopened, &reopenTextError)
+			&& reopened.toText() == candidateText
+			&& reopened == expectedReopened && reopened.lights.size() == lightAsset.lights.size()
+			&& !reopened.lights.empty() && reopened.lights.front().id == 10
+			&& near(reopened.lights.front().intensity, afterLight.intensity);
+		GLengine::World reopenWorld("WA W4 Reopen Probe World");
+		GLengine::Serialization::SceneAssetBuildStats reopenBuildStats{};
+		std::string reopenBuildError{};
+		const bool reopenBuilt = reopenedOk
+			&& GLengine::Serialization::SceneAssetWorldBuilder::build(reopened, reopenWorld, &reopenBuildStats, &reopenBuildError);
+		GL_RUNTIME::DocumentLightProjectionStats reopenProjection{};
+		const bool reopenProjected = reopenBuilt && GL_RUNTIME::applyDocumentLights(reopened, context, &reopenWorld, &reopenProjection);
+		bool reopenInputsOk = reopenProjected && reopenProjection.activeDirectionalId == 11
+			&& reopenProjection.activePointIds == expectedActivePointIds
+			&& reopenProjection.pointRowCount == totalPointRows
+			&& context.cameraLights.pointLights.size() == expectedActivePointIds.size();
+		if (reopenInputsOk)
+		{
+			GLengine::LightComponent* dirComponent = lightComponentAt(reopenWorld, 11);
+			reopenInputsOk = dirComponent != nullptr && context.cameraLights.dirLight == dirComponent->getLight()
+				&& near(context.cameraLights.dirLight->getIntensity(), 1.25f);
+			for (std::size_t i = 0; i < expectedActivePointIds.size() && reopenInputsOk; ++i)
+			{
+				GLengine::LightComponent* component = lightComponentAt(reopenWorld, expectedActivePointIds[i]);
+				const float expectedIntensity = expectedActivePointIds[i] == 10 ? afterLight.intensity : rowIntensity(reopened, expectedActivePointIds[i]);
+				reopenInputsOk = component != nullptr && component->getLight() != nullptr
+					&& context.cameraLights.pointLights[i] == component->getLight()
+					&& near(context.cameraLights.pointLights[i]->getIntensity(), expectedIntensity);
+			}
+		}
+		lightSaveReopenOk = lightWriteBackOk && reopenedOk && reopenBuilt && reopenInputsOk;
+
+		// Deleting the active point row hands its slot to the next smallest
+		// row; the deleted row's World component still exists but is no longer
+		// an input.
+		bool lightHandoverOk = false;
+		if (reopenProjected)
+		{
+			GLengine::Serialization::SceneAsset afterDelete = reopened;
+			afterDelete.lights.erase(std::remove_if(afterDelete.lights.begin(), afterDelete.lights.end(),
+				[](const GLengine::Serialization::SceneAssetLight& row) { return row.id == 10; }), afterDelete.lights.end());
+			std::vector<int> remainingIds{};
+			for (const int id : allPointIds)
+			{
+				if (id != 10)
+				{
+					remainingIds.push_back(id);
+				}
+			}
+			const std::vector<int> expectedAfterDelete(remainingIds.begin(),
+				remainingIds.begin() + std::min<std::size_t>(static_cast<std::size_t>(pointCapacity), remainingIds.size()));
+			GL_RUNTIME::DocumentLightProjectionStats deleteProjection{};
+			const bool deleteProjected = GL_RUNTIME::applyDocumentLights(afterDelete, context, &reopenWorld, &deleteProjection);
+			lightHandoverOk = deleteProjected && deleteProjection.activePointIds == expectedAfterDelete
+				&& deleteProjection.pointCapacity == pointCapacity
+				&& deleteProjection.pointRowCount == static_cast<int>(remainingIds.size())
+				&& context.cameraLights.pointLights.size() == expectedAfterDelete.size();
+			GLengine::LightComponent* removed = lightComponentAt(reopenWorld, 10);
+			const bool removedStillInWorld = removed != nullptr && removed->getLight() != nullptr;
+			bool removedIsInput = false;
+			for (const std::shared_ptr<GLframework::PointLight>& light : context.cameraLights.pointLights)
+			{
+				if (removed != nullptr && light == removed->getLight())
+				{
+					removedIsInput = true;
+				}
+			}
+			lightHandoverOk = lightHandoverOk && removedStillInWorld && !removedIsInput
+				&& slotReason(deleteProjection, 10, "PointLight") == "<missing>";
+			for (std::size_t i = 0; i < expectedAfterDelete.size() && lightHandoverOk; ++i)
+			{
+				GLengine::LightComponent* component = lightComponentAt(reopenWorld, expectedAfterDelete[i]);
+				lightHandoverOk = component != nullptr && context.cameraLights.pointLights[i] == component->getLight();
+			}
+			for (const int id : remainingIds)
+			{
+				const bool isActive = std::find(expectedAfterDelete.begin(), expectedAfterDelete.end(), id) != expectedAfterDelete.end();
+				if (lightHandoverOk)
+				{
+					lightHandoverOk = slotActive(deleteProjection, id, "PointLight") == isActive;
+				}
+			}
+		}
+		lightSlotHandoverOk = lightHandoverOk;
+
+		// Deleting every document light restores the original rig (captured
+		// once before the first document light replaced it).
+		{
+			GLengine::Serialization::SceneAsset noLightsAsset = reopened;
+			noLightsAsset.lights.clear();
+			GL_RUNTIME::DocumentLightProjectionStats noneProjection{};
+			const bool noneProjected = reopenProjected && GL_RUNTIME::applyDocumentLights(noLightsAsset, context, &reopenWorld, &noneProjection);
+			lightDefaultRestoreOk = noneProjected && !noneProjection.directionalFromDocument && noneProjection.activeDirectionalId == 0
+				&& !noneProjection.pointLightsFromDocument && noneProjection.activePointIds.empty()
+				&& noneProjection.directionalRowCount == 0 && noneProjection.pointRowCount == 0
+				&& context.cameraLights.dirLight == sentinelDir && context.cameraLights.pointLights == sentinelPoints
+				&& context.cameraLights.ambientLight == sentinelAmbient && context.cameraLights.spotLight == sentinelSpot;
+		}
+
+		// ---------------- camera: bound row drives the viewport ----------------
+		PerspectiveCamera probeCamera(60.0f, 1.5f, 0.1f, 1000.0f);
+		context.cameraLights.camera = &probeCamera;
+		context.cameraLights.boundCameraId = 0;
+		context.cameraLights.boundCameraRootPersistentId.clear();
+
+		GLengine::Serialization::SceneAsset camAsset{};
+		{
+			GLengine::Serialization::SceneAssetObject parent{};
+			parent.id = 1;
+			parent.className = "Actor";
+			parent.name = "Camera Parent";
+			parent.position = GLengine::Vector3{ 2.0f, 0.0f, 0.0f };
+			camAsset.objects.push_back(parent);
+		}
+		GLengine::Serialization::SceneAssetCamera boundRow{};
+		boundRow.id = 2;
+		boundRow.className = "PerspectiveCamera";
+		boundRow.name = "Viewport Camera";
+		boundRow.position = GLengine::Vector3{ 4.0f, 2.0f, 8.0f };
+		boundRow.up = GLengine::Vector3{ 0.0f, 1.0f, 0.0f };
+		boundRow.right = GLengine::Vector3{ 1.0f, 0.0f, 0.0f };
+		boundRow.fov = 50.0f;
+		boundRow.aspect = 1.5f;
+		boundRow.nearClip = 0.2f;
+		boundRow.farClip = 500.0f;
+		GLengine::Serialization::SceneAssetCamera inactiveRow = boundRow;
+		inactiveRow.id = 5;
+		inactiveRow.name = "Second Camera";
+		inactiveRow.position = GLengine::Vector3{ -1.0f, 2.0f, 3.0f };
+		inactiveRow.fov = 66.0f;
+		inactiveRow.aspect = 1.25f;
+		GLengine::Serialization::SceneAssetCamera parentedRow = boundRow;
+		parentedRow.id = 7;
+		parentedRow.name = "Child Camera";
+		parentedRow.parent = 1;
+		parentedRow.position = GLengine::Vector3{ 1.0f, 1.5f, 2.5f };
+		parentedRow.fov = 58.0f;
+		camAsset.cameras.push_back(boundRow);
+		camAsset.cameras.push_back(inactiveRow);
+		camAsset.cameras.push_back(parentedRow);
+
+		GLengine::World camWorld("WA W4 Camera World");
+		GLengine::Serialization::SceneAssetBuildStats camBuildStats{};
+		std::string camBuildError{};
+		const bool camBuilt = GLengine::Serialization::SceneAssetWorldBuilder::build(camAsset, camWorld, &camBuildStats, &camBuildError);
+		const bool camApplied = GL_RUNTIME::applyDocumentCamera(camAsset, context);
+		const GLengine::Serialization::SceneAssetCamera* bound = GL_RUNTIME::findBoundCameraRow(camAsset, context);
+		const bool boundInputOk = camBuilt && camBuildStats.camerasCreated == 3 && camApplied && bound != nullptr
+			&& bound == &camAsset.cameras[0] && GL_RUNTIME::cameraRowDrivesViewportPose(*bound)
+			&& context.cameraLights.boundCameraId == 2
+			&& context.cameraLights.boundCameraRootPersistentId == GLengine::Serialization::defaultSceneAssetRootPersistentId("camera", 2)
+			&& nearGlm(probeCamera.mPosition, glm::vec3(4.0f, 2.0f, 8.0f))
+			&& nearGlm(probeCamera.mUp, glm::vec3(0.0f, 1.0f, 0.0f))
+			&& nearGlm(probeCamera.mRight, glm::vec3(1.0f, 0.0f, 0.0f))
+			&& near(probeCamera.getFovy(), 50.0f) && near(probeCamera.mAspect, 1.5f)
+			&& near(probeCamera.mNear, 0.2f) && near(probeCamera.mFar, 500.0f);
+
+		// Window resize overwrites the runtime display aspect; browse changes
+		// the runtime pose. Saving writes the bound row's live pose fields only.
+		probeCamera.mPosition = glm::vec3(6.0f, 3.0f, 9.0f);
+		probeCamera.setFovy(58.0f);
+		probeCamera.mAspect = 2.5f;
+		GLengine::Serialization::SceneAssetCamera expectedFiveRow = inactiveRow;
+		expectedFiveRow.position = GLengine::Vector3{ 9.0f, 9.0f, 9.0f };
+		expectedFiveRow.fov = 72.0f;
+		const GLengine::Serialization::SceneAssetCamera inactiveRowBefore = camAsset.cameras[1];
+		const GLengine::Serialization::SceneAssetCamera parentedRowBefore = camAsset.cameras[2];
+		const std::string boundIdentityBefore = camAsset.cameras[0].name + "|" + camAsset.cameras[0].className + "|"
+			+ std::to_string(camAsset.cameras[0].id) + "|" + std::to_string(camAsset.cameras[0].parent) + "|"
+			+ camAsset.cameras[0].actorPersistentId + "|" + camAsset.cameras[0].rootPersistentId;
+		const bool browseCaptured = GL_RUNTIME::captureCameraIntoDocument(context, camAsset);
+		const std::string boundIdentityAfter = camAsset.cameras[0].name + "|" + camAsset.cameras[0].className + "|"
+			+ std::to_string(camAsset.cameras[0].id) + "|" + std::to_string(camAsset.cameras[0].parent) + "|"
+			+ camAsset.cameras[0].actorPersistentId + "|" + camAsset.cameras[0].rootPersistentId;
+		cameraBoundCaptureOk = boundInputOk && browseCaptured
+			&& nearV3(camAsset.cameras[0].position, GLengine::Vector3{ 6.0f, 3.0f, 9.0f })
+			&& near(camAsset.cameras[0].fov, 58.0f)
+			&& nearV3(camAsset.cameras[0].up, boundRow.up) && nearV3(camAsset.cameras[0].right, boundRow.right)
+			&& near(camAsset.cameras[0].nearClip, boundRow.nearClip) && near(camAsset.cameras[0].farClip, boundRow.farClip)
+			&& boundIdentityBefore == boundIdentityAfter
+			&& camAsset.cameras[1] == inactiveRowBefore && camAsset.cameras[2] == parentedRowBefore;
+		cameraAspectDisplayOnlyOk = boundInputOk && near(probeCamera.mAspect, 2.5f) && near(camAsset.cameras[0].aspect, 1.5f);
+
+		// Applying the same document twice is idempotent and keeps the binding.
+		{
+			const bool firstApply = GL_RUNTIME::applyDocumentCamera(camAsset, context);
+			const glm::vec3 appliedPosition = probeCamera.mPosition;
+			const float appliedFov = probeCamera.getFovy();
+			const float appliedAspect = probeCamera.mAspect;
+			const bool secondApply = GL_RUNTIME::applyDocumentCamera(camAsset, context);
+			cameraRepeatedReloadOk = firstApply && secondApply && context.cameraLights.boundCameraId == 2
+				&& GL_RUNTIME::findBoundCameraRow(camAsset, context) == &camAsset.cameras[0]
+				&& nearGlm(appliedPosition, glm::vec3(6.0f, 3.0f, 9.0f)) && near(appliedFov, 58.0f) && near(appliedAspect, 1.5f)
+				&& nearGlm(probeCamera.mPosition, glm::vec3(6.0f, 3.0f, 9.0f))
+				&& near(probeCamera.getFovy(), 58.0f) && near(probeCamera.mAspect, 1.5f);
+		}
+
+		// Editing a World camera that is NOT the bound row: the command changes
+		// the World field, the write-back stores it in the document row, and
+		// the viewport keeps the bound row's World fields.
+		{
+			bool inactiveEditOk = false;
+			GLengine::CameraComponent* cameraFive = cameraComponentAt(camWorld, 5);
+			if (cameraFive != nullptr && cameraFive->getCamera() != nullptr)
+			{
+				GL_EDITOR::EditCommandStack camStack{};
+				const GL_EDITOR::CameraFieldSnapshot beforeFive = GL_EDITOR::readCameraFieldSnapshot(*cameraFive);
+				GL_EDITOR::CameraFieldSnapshot afterFive = beforeFive;
+				afterFive.position = glm::vec3(9.0f, 9.0f, 9.0f);
+				afterFive.fov = 72.0f;
+				const GL_EDITOR::CommandApplyResult pushed = camStack.push(
+					GL_EDITOR::makeSetCameraFieldCommand(*cameraFive, GL_EDITOR::sharedDocumentGeneration(), beforeFive, afterFive));
+				const bool edited = pushed.ok && camStack.getDepth() == 1u
+					&& GL_EDITOR::cameraFieldSnapshotsEqual(GL_EDITOR::readCameraFieldSnapshot(*cameraFive), afterFive);
+				const bool undoneChecked = camStack.undo() && camStack.getDepth() == 0u
+					&& GL_EDITOR::cameraFieldSnapshotsEqual(GL_EDITOR::readCameraFieldSnapshot(*cameraFive), beforeFive);
+				const bool redoneChecked = camStack.redo() && camStack.getDepth() == 1u
+					&& GL_EDITOR::cameraFieldSnapshotsEqual(GL_EDITOR::readCameraFieldSnapshot(*cameraFive), afterFive);
+				const GL_EDITOR::WorldPropertyWriteBackStats writeBack = GL_EDITOR::captureLightAndCameraFieldsIntoDocument(camWorld, camAsset);
+				// The bound row 2 is rewritten from its World component (the
+				// original fields the builder created), row 5 from the edited
+				// component, row 7 from its World component.
+				inactiveEditOk = edited && undoneChecked && redoneChecked
+					&& writeBack.camerasSynced == 3 && writeBack.camerasMissing == 0
+					&& camAsset.cameras[0] == boundRow
+					&& camAsset.cameras[1] == expectedFiveRow
+					&& camAsset.cameras[2] == parentedRowBefore;
+				const bool appliedAfterEdit = GL_RUNTIME::applyDocumentCamera(camAsset, context);
+				inactiveEditOk = inactiveEditOk && appliedAfterEdit && context.cameraLights.boundCameraId == 2
+					&& nearGlm(probeCamera.mPosition, glm::vec3(4.0f, 2.0f, 8.0f)) && near(probeCamera.getFovy(), 50.0f);
+			}
+			cameraInactiveEditOk = inactiveEditOk;
+		}
+
+		// A parented row stores a local pose: the viewport mounts its fields as
+		// before, browse/capture never writes it, and World edits of its camera
+		// still write back into the row.
+		{
+			GLengine::Serialization::SceneAsset parentAsset = camAsset;
+			parentAsset.cameras.clear();
+			parentAsset.cameras.push_back(parentedRowBefore);
+			GLengine::World parentWorld("WA W4 Parented Camera World");
+			GLengine::Serialization::SceneAssetBuildStats parentBuildStats{};
+			std::string parentBuildError{};
+			const bool parentBuilt = GLengine::Serialization::SceneAssetWorldBuilder::build(parentAsset, parentWorld, &parentBuildStats, &parentBuildError);
+			const bool parentApplied = parentBuilt && GL_RUNTIME::applyDocumentCamera(parentAsset, context);
+			const GLengine::Serialization::SceneAssetCamera* parentBound = GL_RUNTIME::findBoundCameraRow(parentAsset, context);
+			bool parentedOk = parentApplied && parentBound == &parentAsset.cameras[0]
+				&& context.cameraLights.boundCameraId == 7 && !GL_RUNTIME::cameraRowDrivesViewportPose(*parentBound)
+				&& nearGlm(probeCamera.mPosition, glm::vec3(1.0f, 1.5f, 2.5f)) && near(probeCamera.getFovy(), 58.0f);
+			probeCamera.mPosition = glm::vec3(7.0f, 7.0f, 7.0f);
+			probeCamera.setFovy(71.0f);
+			const GLengine::Serialization::SceneAssetCamera parentRowBeforeCapture = parentAsset.cameras[0];
+			const bool parentCaptured = GL_RUNTIME::captureCameraIntoDocument(context, parentAsset);
+			parentedOk = parentedOk && !parentCaptured && parentAsset.cameras[0] == parentRowBeforeCapture;
+			GLengine::CameraComponent* cameraSeven = cameraComponentAt(parentWorld, 7);
+			if (cameraSeven != nullptr && cameraSeven->getCamera() != nullptr)
+			{
+				GL_EDITOR::EditCommandStack sevenStack{};
+				const GL_EDITOR::CameraFieldSnapshot beforeSeven = GL_EDITOR::readCameraFieldSnapshot(*cameraSeven);
+				GL_EDITOR::CameraFieldSnapshot afterSeven = beforeSeven;
+				afterSeven.position = glm::vec3(2.5f, 3.0f, 4.5f);
+				afterSeven.fov = 64.0f;
+				const GL_EDITOR::CommandApplyResult pushed = sevenStack.push(
+					GL_EDITOR::makeSetCameraFieldCommand(*cameraSeven, GL_EDITOR::sharedDocumentGeneration(), beforeSeven, afterSeven));
+				const bool sevenEdited = pushed.ok
+					&& GL_EDITOR::cameraFieldSnapshotsEqual(GL_EDITOR::readCameraFieldSnapshot(*cameraSeven), afterSeven);
+				const GL_EDITOR::WorldPropertyWriteBackStats sevenWriteBack = GL_EDITOR::captureLightAndCameraFieldsIntoDocument(parentWorld, parentAsset);
+				const bool sevenCaptured = sevenEdited && sevenWriteBack.camerasSynced == 1 && sevenWriteBack.camerasMissing == 0
+					&& nearV3(parentAsset.cameras[0].position, GLengine::Vector3{ 2.5f, 3.0f, 4.5f })
+					&& near(parentAsset.cameras[0].fov, 64.0f) && parentAsset.cameras[0].parent == 1
+					&& parentAsset.cameras[0].name == "Child Camera"
+					&& near(parentAsset.cameras[0].nearClip, parentRowBeforeCapture.nearClip);
+				const bool sevenApplied = GL_RUNTIME::applyDocumentCamera(parentAsset, context)
+					&& context.cameraLights.boundCameraId == 7
+					&& nearGlm(probeCamera.mPosition, glm::vec3(2.5f, 3.0f, 4.5f)) && near(probeCamera.getFovy(), 64.0f);
+				parentedOk = parentedOk && sevenCaptured && sevenApplied;
+			}
+			cameraParentedRowOk = parentedOk;
+		}
+
+		// Invalid camera fields are rejected by the command without touching the
+		// World or the document.
+		{
+			bool invalidOk = false;
+			GLengine::CameraComponent* cameraTwo = cameraComponentAt(camWorld, 2);
+			if (cameraTwo != nullptr && cameraTwo->getCamera() != nullptr)
+			{
+				GL_EDITOR::EditCommandStack invalidStack{};
+				const GL_EDITOR::CameraFieldSnapshot base = GL_EDITOR::readCameraFieldSnapshot(*cameraTwo);
+				GL_EDITOR::CameraFieldSnapshot negativeNear = base;
+				negativeNear.nearClip = -1.0f;
+				GL_EDITOR::CameraFieldSnapshot invertedFar = base;
+				invertedFar.farClip = base.nearClip - 1.0f;
+				const GLengine::Serialization::SceneAsset documentBefore = camAsset;
+				const GL_EDITOR::CommandApplyResult pushedNear = invalidStack.push(
+					GL_EDITOR::makeSetCameraFieldCommand(*cameraTwo, GL_EDITOR::sharedDocumentGeneration(), base, negativeNear));
+				const GL_EDITOR::CommandApplyResult pushedFar = invalidStack.push(
+					GL_EDITOR::makeSetCameraFieldCommand(*cameraTwo, GL_EDITOR::sharedDocumentGeneration(), base, invertedFar));
+				invalidOk = GL_EDITOR::cameraFieldSnapshotIsValid(base, true)
+					&& !GL_EDITOR::cameraFieldSnapshotIsValid(negativeNear, true)
+					&& !GL_EDITOR::cameraFieldSnapshotIsValid(invertedFar, true)
+					&& !pushedNear.ok && !pushedFar.ok && invalidStack.getDepth() == 0u
+					&& GL_EDITOR::cameraFieldSnapshotsEqual(GL_EDITOR::readCameraFieldSnapshot(*cameraTwo), base)
+					&& !GL_EDITOR::writeCameraFieldSnapshot(*cameraTwo, negativeNear)
+					&& GL_EDITOR::cameraFieldSnapshotsEqual(GL_EDITOR::readCameraFieldSnapshot(*cameraTwo), base)
+					&& camAsset == documentBefore;
+			}
+			cameraInvalidRejectedOk = invalidOk;
+		}
+
+		// A document without cameras resets to the default overview pose; an
+		// unbound viewport browse never creates a camera row.
+		{
+			GLengine::Serialization::SceneAsset noCameraAsset = camAsset;
+			noCameraAsset.cameras.clear();
+			const bool unapplied = GL_RUNTIME::applyDocumentCamera(noCameraAsset, context);
+			bool unboundOk = !unapplied && context.cameraLights.boundCameraId == 0
+				&& context.cameraLights.boundCameraRootPersistentId.empty()
+				&& GL_RUNTIME::findBoundCameraRow(noCameraAsset, context) == nullptr
+				&& nearGlm(probeCamera.mPosition, glm::vec3(0.0f, 0.0f, 5.0f))
+				&& nearGlm(probeCamera.mUp, glm::vec3(0.0f, 1.0f, 0.0f))
+				&& nearGlm(probeCamera.mRight, glm::vec3(1.0f, 0.0f, 0.0f))
+				&& near(probeCamera.getFovy(), 60.0f) && near(probeCamera.mNear, 0.1f) && near(probeCamera.mFar, 1000.0f);
+			probeCamera.mPosition = glm::vec3(3.0f, 4.0f, 5.0f);
+			probeCamera.setFovy(66.0f);
+			const bool noRowCreated = !GL_RUNTIME::captureCameraIntoDocument(context, noCameraAsset) && noCameraAsset.cameras.empty();
+			const GLengine::Serialization::SceneAssetCamera boundRowBeforeUnbound = camAsset.cameras[0];
+			const bool rowsUntouched = !GL_RUNTIME::captureCameraIntoDocument(context, camAsset)
+				&& camAsset.cameras[0] == boundRowBeforeUnbound;
+			cameraUnboundBrowseOk = unboundOk && noRowCreated && rowsUntouched;
+		}
+
+		// Restore the runtime camera/light state the other tracks came with.
+		context.cameraLights = savedCameraLights;
+	}
+
 	const bool passed = matrixConventionOk && emptyParentTransformOk && nestedChainOk && nonUniformScaleOk
 		&& singularPreservedOk && stageMatchesExpectedOk && publishMatchesStageOk && eachNodeOnceOk
 		&& republishIdentityOk && subtreeMoveOk && reparentOk && independentUntouchedOk
 		&& faultRejectedOk && faultKeepsTreeOk && faultKeepsOldVersionOk && faultReleasesCandidateOk
 		&& foreignParentRejectedOk && displayRecordedOk && displayFrameAdvancesOk
-		&& displayMatchesPublishedOk && displayDeterministicOk;
+		&& displayMatchesPublishedOk && displayDeterministicOk
+		&& lightInputFromWorldOk && lightEditUndoOk && lightCapacityOk && lightSlotHandoverOk
+		&& lightDefaultRestoreOk && lightSlotsReportedOk && lightSaveReopenOk
+		&& cameraBoundCaptureOk && cameraAspectDisplayOnlyOk && cameraUnboundBrowseOk
+		&& cameraInactiveEditOk && cameraParentedRowOk && cameraInvalidRejectedOk && cameraRepeatedReloadOk;
 
 	reportLine(std::string("World authority render stats: matrixConvention=") + yesNo(matrixConventionOk)
 		+ ", emptyParentTransform=" + yesNo(emptyParentTransformOk)
@@ -629,6 +1284,20 @@ bool reportWARender(GLframework::AppRuntimeContext& context)
 		+ ", displayFrameAdvances=" + yesNo(displayFrameAdvancesOk)
 		+ ", displayMatchesPublished=" + yesNo(displayMatchesPublishedOk)
 		+ ", displayDeterministic=" + yesNo(displayDeterministicOk)
+		+ ", lightInputFromWorld=" + yesNo(lightInputFromWorldOk)
+		+ ", lightEditUndo=" + yesNo(lightEditUndoOk)
+		+ ", lightCapacity=" + yesNo(lightCapacityOk)
+		+ ", lightSlotHandover=" + yesNo(lightSlotHandoverOk)
+		+ ", lightDefaultRestore=" + yesNo(lightDefaultRestoreOk)
+		+ ", lightSlotsReported=" + yesNo(lightSlotsReportedOk)
+		+ ", lightSaveReopen=" + yesNo(lightSaveReopenOk)
+		+ ", cameraBoundCapture=" + yesNo(cameraBoundCaptureOk)
+		+ ", cameraAspectDisplayOnly=" + yesNo(cameraAspectDisplayOnlyOk)
+		+ ", cameraUnboundBrowse=" + yesNo(cameraUnboundBrowseOk)
+		+ ", cameraInactiveEdit=" + yesNo(cameraInactiveEditOk)
+		+ ", cameraParentedRow=" + yesNo(cameraParentedRowOk)
+		+ ", cameraInvalidRejected=" + yesNo(cameraInvalidRejectedOk)
+		+ ", cameraRepeatedReload=" + yesNo(cameraRepeatedReloadOk)
 		+ ", passed=" + yesNo(passed));
 	if (!passed)
 	{

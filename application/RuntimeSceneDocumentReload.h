@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "../engine/serialization/SceneAssetWorldBuilder.h"
 
@@ -10,9 +11,43 @@ namespace GLframework
 	struct AppRuntimeContext;
 }
 
+namespace GLengine
+{
+	class World;
+}
+
 namespace GL_RUNTIME
 {
 	using GLengine::Serialization::LoadPolicy;
+
+	// ISS-W03: one document light row and whether it currently occupies a render
+	// input slot. `reason` is empty for the active row and names why the row is
+	// kept but not shaded otherwise (occupied-by-<id>, capacity-exceeded,
+	// missing-light, type-mismatch, invalid-id, duplicate-id, unsupported-class).
+	struct DocumentLightSlot
+	{
+		int id{ 0 };
+		std::string kind{};
+		bool active{ false };
+		std::string reason{};
+	};
+
+	// ISS-W03: the actual render inputs derived from a document's light rows.
+	struct DocumentLightProjectionStats
+	{
+		bool defaultsCaptured{ false };
+		int directionalRowCount{ 0 };
+		int activeDirectionalId{ 0 };
+		bool directionalFromDocument{ false };
+		int pointRowCount{ 0 };
+		int pointCapacity{ 0 };
+		int forwardPointCapacity{ 0 };
+		int deferredPointCapacity{ 0 };
+		std::vector<int> activePointIds{};
+		bool pointLightsFromDocument{ false };
+		std::vector<DocumentLightSlot> slots{};
+		std::string diagnostic{};
+	};
 
 	// 保存/加载后场景重建与相机复位的统计结果（P3-4 / AC-3）。
 	struct SceneDocumentReloadStats
@@ -28,6 +63,10 @@ namespace GL_RUNTIME
 		bool oldWorldReleased{ false };
 		bool engineInitialized{ false };
 		bool previousWorldPresent{ false };
+		// ISS-W03: document light rows projected onto the runtime light rig.
+		bool lightsApplied{ false };
+		int activeDirectionalId{ 0 };
+		std::vector<int> activePointIds{};
 		std::uint64_t generation{ 0 };
 		std::string error{};
 		int documentObjects{ 0 };
@@ -42,7 +81,10 @@ namespace GL_RUNTIME
 		int sceneRoots{ 0 };
 	};
 
-	// 把运行时相机同步进文档的 camera 段；无相机时补一条默认相机记录。
+	// ISS-W04: 把运行时相机姿态写回文档绑定的相机行（加载时绑定的首行）。
+	// 未绑定、绑定行已不存在或绑定行挂在变换父节点下（局部到世界不等价）时
+	// 不写任何行并返回 false；普通保存绝不隐式创建相机行。行的 aspect 字段
+	// 来自文档而非运行时显示宽高比（窗口缩放只改显示），其余姿态字段写回。
 	bool captureCameraIntoDocument(
 		GLframework::AppRuntimeContext& context,
 		GLengine::Serialization::SceneAsset& asset
@@ -54,11 +96,38 @@ namespace GL_RUNTIME
 		GLengine::Serialization::SceneAssetCamera& out
 	);
 
+	// ISS-W04: 返回运行时视口相机当前绑定的文档相机行；未绑定时返回 nullptr。
+	const GLengine::Serialization::SceneAssetCamera* findBoundCameraRow(
+		const GLengine::Serialization::SceneAsset& asset,
+		const GLframework::AppRuntimeContext& context
+	);
+
+	// ISS-W04: 该相机行的持久化字段是否就是运行时视口姿态（无父变换介于其间）。
+	// 挂在变换父节点下的行保留原文档字段与既有展示，视口浏览不写它。
+	bool cameraRowDrivesViewportPose(
+		const GLengine::Serialization::SceneAssetCamera& row
+	);
+
 	// 把文档里的相机姿态应用到运行时相机；文档没有相机时复位到默认 overview 姿态。
+	// 应用首行后把视口相机绑定到该行身份（行号 + 持久标识）；无相机时解除绑定。
 	bool applyDocumentCamera(
 		const GLengine::Serialization::SceneAsset& asset,
 		GLframework::AppRuntimeContext& context
 	);
+
+	// ISS-W03: 用文档灯光行决定实际渲染输入。存在文档方向光时最小有效行 ID 占用
+	// 唯一方向光槽；点光按稳定行号排序占满实际渲染容量，超额行保留并诊断；
+	// 某类文档灯全部不存在/无效/被删除时恢复该类原场景默认配置。
+	// `world` 为空时使用 context.engineAttachments.engineWorld（验证可传入隔离世界）。
+	bool applyDocumentLights(
+		const GLengine::Serialization::SceneAsset& asset,
+		GLframework::AppRuntimeContext& context,
+		GLengine::World* world = nullptr,
+		DocumentLightProjectionStats* outStats = nullptr
+	);
+
+	// ISS-W03: 一行诊断文本：实际槽位、容量与未参与绘制的行及原因。
+	std::string describeDocumentLightProjection(const DocumentLightProjectionStats& stats);
 
 	// 用文档重建引擎 World；replaceRenderScene 为真时再用 WorldSceneBuilder 重建渲染 Scene。
 	SceneDocumentReloadStats reloadSceneFromDocument(

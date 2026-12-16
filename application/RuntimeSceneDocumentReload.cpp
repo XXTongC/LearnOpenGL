@@ -1,13 +1,24 @@
 #include "RuntimeSceneDocumentReload.h"
 
+#include <algorithm>
 #include <memory>
+#include <map>
+#include <set>
+#include <sstream>
 
 #include "../camera/camera.h"
 #include "../camera/perspectivecamera.h"
 #include "../engine/AssetSubsystem.h"
+#include "../engine/Actor.h"
+#include "../engine/ActorAdapters.h"
+#include "../engine/Level.h"
 #include "../engine/World.h"
 #include "../engine/serialization/SceneAssetWorldBuilder.h"
 #include "../framework/scene.h"
+#include "../light/directionalLight.h"
+#include "../light/pointLight.h"
+#include "../light/shadow/pointLightShadow/pointLightShadow.h"
+#include "../renderer/PBRDeferredLightBuffer.h"
 #include "../tools/sceneSetup/WorldSceneBuilder.h"
 #include "AppRuntimeContext.h"
 #include "RuntimeReloadTransaction.h"
@@ -18,6 +29,48 @@ namespace
 	constexpr float kDefaultCameraAspect{ 16.0f / 9.0f };
 	constexpr float kDefaultCameraNear{ 0.1f };
 	constexpr float kDefaultCameraFar{ 1000.0f };
+
+	// ISS-W03: MAX_POINT_LIGHTS of the forward PBR shaders
+	// (shaders/pbr/pbr.frag and shaders/pbr/pbr_celestial.frag). The shader
+	// loop is `i < POINT_LIGHT_NUM && i < MAX_POINT_LIGHTS` with POINT_LIGHT_NUM
+	// coming from PointLightShadow::getMAX_POINT_LIGHT() (the light rig profile
+	// count, 2 at startup).
+	constexpr int kForwardPbrPointLightCapacity{ 4 };
+
+	std::string cameraRowRootPersistentId(
+		const GLengine::Serialization::SceneAssetCamera& row
+	)
+	{
+		return row.rootPersistentId.empty()
+			? GLengine::Serialization::defaultSceneAssetRootPersistentId("camera", row.id)
+			: row.rootPersistentId;
+	}
+
+	std::string lightRowRootPersistentId(
+		const GLengine::Serialization::SceneAssetLight& row
+	)
+	{
+		return row.rootPersistentId.empty()
+			? GLengine::Serialization::defaultSceneAssetRootPersistentId("light", row.id)
+			: row.rootPersistentId;
+	}
+
+	// ISS-W03: what the default render path can actually shade. The deferred
+	// light buffer accepts PBRDeferredLightBuffer::maxPointLights() (16) point
+	// lights, but the default frame pass order (RendererFramePassRegistry::
+	// defaultPassOrder) shades PBR objects through the forward PBR shader whose
+	// loop is bounded by min(POINT_LIGHT_NUM, MAX_POINT_LIGHTS). The effective
+	// capacity is the smaller of both; rows beyond it stay in the document and
+	// are reported as capacity-exceeded instead of being silently dropped.
+	int effectivePointLightCapacity(int* forwardOut, int* deferredOut)
+	{
+		const int deferred = GLframework::PBRDeferredLightBuffer::maxPointLights();
+		const int forward = std::min(kForwardPbrPointLightCapacity,
+			std::max(0, GLframework::PointLightShadow::getMAX_POINT_LIGHT()));
+		if (forwardOut != nullptr) *forwardOut = forward;
+		if (deferredOut != nullptr) *deferredOut = deferred;
+		return std::min(forward, deferred);
+	}
 
 	GLengine::Serialization::SceneAssetCamera describeCamera(const Camera& camera)
 	{
@@ -59,6 +112,38 @@ namespace
 	}
 }
 
+const GLengine::Serialization::SceneAssetCamera* GL_RUNTIME::findBoundCameraRow(
+	const GLengine::Serialization::SceneAsset& asset,
+	const GLframework::AppRuntimeContext& context
+)
+{
+	const RuntimeCameraLightState& cameraLights = context.cameraLights;
+	if (cameraLights.boundCameraId == 0 || cameraLights.boundCameraRootPersistentId.empty())
+	{
+		return nullptr;
+	}
+	for (const GLengine::Serialization::SceneAssetCamera& row : asset.cameras)
+	{
+		if (row.id == cameraLights.boundCameraId
+			&& cameraRowRootPersistentId(row) == cameraLights.boundCameraRootPersistentId)
+		{
+			return &row;
+		}
+	}
+	return nullptr;
+}
+
+bool GL_RUNTIME::cameraRowDrivesViewportPose(
+	const GLengine::Serialization::SceneAssetCamera& row
+)
+{
+	// A row with a parent transform stores a local pose; the runtime viewport
+	// camera only consumes the row's own fields. Writing the viewport pose back
+	// into such a row (or into its parent chain) would mix local and world
+	// space, so parented rows keep their document fields and existing display.
+	return row.parent == 0;
+}
+
 bool GL_RUNTIME::captureCameraIntoDocument(
 	GLframework::AppRuntimeContext& context,
 	GLengine::Serialization::SceneAsset& asset
@@ -69,26 +154,15 @@ bool GL_RUNTIME::captureCameraIntoDocument(
 	{
 		return false;
 	}
-
-	const bool hadCamera = !asset.cameras.empty();
-	const int preservedId = (hadCamera && asset.cameras.front().id > 0)
-		? asset.cameras.front().id
-		: 1;
-	const int preservedParent = hadCamera ? asset.cameras.front().parent : 0;
-	const std::string preservedName = (hadCamera && !asset.cameras.front().name.empty())
-		? asset.cameras.front().name
-		: "Main Camera";
-	// ISS-E41: explicit persistent ids on the camera row survive a runtime
-	// camera capture; describeCamera only knows the live camera fields.
-	const std::string preservedActorPersistentId = hadCamera ? asset.cameras.front().actorPersistentId : std::string{};
-	const std::string preservedRootPersistentId = hadCamera ? asset.cameras.front().rootPersistentId : std::string{};
+	const GLengine::Serialization::SceneAssetCamera* bound = findBoundCameraRow(asset, context);
+	if (bound == nullptr || !cameraRowDrivesViewportPose(*bound))
+	{
+		// ISS-W04: unbound browse is view-only; ordinary capture never creates
+		// a camera row and never writes a row the viewport is not bound to.
+		return false;
+	}
 
 	GLengine::Serialization::SceneAssetCamera target = describeCamera(*camera);
-	target.id = preservedId;
-	target.parent = preservedParent;
-	target.name = preservedName;
-	target.actorPersistentId = preservedActorPersistentId;
-	target.rootPersistentId = preservedRootPersistentId;
 	if (target.fov <= 0.0f)
 	{
 		target.fov = kDefaultCameraFov;
@@ -106,14 +180,21 @@ bool GL_RUNTIME::captureCameraIntoDocument(
 		target.farClip = kDefaultCameraFar;
 	}
 
-	if (hadCamera)
-	{
-		asset.cameras.front() = target;
-	}
-	else
-	{
-		asset.cameras.push_back(target);
-	}
+	// Only the live pose fields are captured. Identity and placement fields
+	// (id, parent, name, actorPersistentId, rootPersistentId, className) of the
+	// bound row are preserved exactly. Aspect is also preserved from the
+	// document: RuntimeViewport::syncCameraAspect overwrites the runtime
+	// camera's mAspect on every window resize, so the runtime value is the
+	// display aspect ratio, not the document field (ISS-W04). Camera aspect
+	// edits go through the World camera component (captureLightAndCameraFields).
+	const std::size_t index = static_cast<std::size_t>(bound - asset.cameras.data());
+	GLengine::Serialization::SceneAssetCamera& row = asset.cameras[index];
+	row.position = target.position;
+	row.up = target.up;
+	row.right = target.right;
+	row.fov = target.fov;
+	row.nearClip = target.nearClip;
+	row.farClip = target.farClip;
 	return true;
 }
 
@@ -137,6 +218,10 @@ bool GL_RUNTIME::applyDocumentCamera(
 )
 {
 	Camera* camera = context.cameraLights.camera;
+	// ISS-W04: every application of a document rebinds the viewport camera to
+	// that document's first row (or unbinds it when there is no row at all).
+	context.cameraLights.boundCameraId = 0;
+	context.cameraLights.boundCameraRootPersistentId.clear();
 	if (camera == nullptr)
 	{
 		return false;
@@ -158,6 +243,243 @@ bool GL_RUNTIME::applyDocumentCamera(
 		perspective->mAspect = source.aspect > 0.0f ? source.aspect : kDefaultCameraAspect;
 		perspective->mNear = source.nearClip > 0.0f ? source.nearClip : kDefaultCameraNear;
 		perspective->mFar = source.farClip > 0.0f ? source.farClip : kDefaultCameraFar;
+	}
+	if (source.id > 0)
+	{
+		context.cameraLights.boundCameraId = source.id;
+		context.cameraLights.boundCameraRootPersistentId = cameraRowRootPersistentId(source);
+	}
+	return true;
+}
+
+std::string GL_RUNTIME::describeDocumentLightProjection(
+	const DocumentLightProjectionStats& stats
+)
+{
+	std::string directionalInactive{};
+	std::string pointInactive{};
+	for (const DocumentLightSlot& slot : stats.slots)
+	{
+		if (slot.active)
+		{
+			continue;
+		}
+		std::string& target = slot.kind == "DirectionalLight" ? directionalInactive : pointInactive;
+		if (!target.empty())
+		{
+			target += ",";
+		}
+		target += std::to_string(slot.id) + ":" + (slot.reason.empty() ? "inactive" : slot.reason);
+	}
+	std::string activePoints{};
+	for (const int id : stats.activePointIds)
+	{
+		if (!activePoints.empty())
+		{
+			activePoints += ",";
+		}
+		activePoints += std::to_string(id);
+	}
+	std::ostringstream out{};
+	out << "directional{rows=" << stats.directionalRowCount
+		<< ", active=" << (stats.directionalFromDocument ? std::to_string(stats.activeDirectionalId) : std::string("default"))
+		<< ", inactive=[" << directionalInactive << "]}"
+		<< "; point{rows=" << stats.pointRowCount
+		<< ", capacity=" << stats.pointCapacity
+		<< "(forward=" << stats.forwardPointCapacity << ",deferred=" << stats.deferredPointCapacity << ")"
+		<< ", active=[" << activePoints << (stats.pointLightsFromDocument ? "" : "(default)")
+		<< "], inactive=[" << pointInactive << "]}";
+	return out.str();
+}
+
+bool GL_RUNTIME::applyDocumentLights(
+	const GLengine::Serialization::SceneAsset& asset,
+	GLframework::AppRuntimeContext& context,
+	GLengine::World* world,
+	DocumentLightProjectionStats* outStats
+)
+{
+	RuntimeCameraLightState& cameraLights = context.cameraLights;
+	DocumentLightProjectionStats stats{};
+	int forwardCapacity = 0;
+	int deferredCapacity = 0;
+	stats.pointCapacity = effectivePointLightCapacity(&forwardCapacity, &deferredCapacity);
+	stats.forwardPointCapacity = forwardCapacity;
+	stats.deferredPointCapacity = deferredCapacity;
+
+	// The original rig is remembered once, before any document light replaces
+	// it. Deleting every document light of a class restores exactly this.
+	if (!cameraLights.lightDefaultsCaptured)
+	{
+		cameraLights.defaultDirLight = cameraLights.dirLight;
+		cameraLights.defaultPointLights = cameraLights.pointLights;
+		cameraLights.lightDefaultsCaptured = true;
+	}
+	stats.defaultsCaptured = cameraLights.lightDefaultsCaptured;
+
+	if (world == nullptr)
+	{
+		world = context.engineAttachments.engineWorld;
+	}
+	std::map<std::string, GLengine::LightComponent*> lightComponents{};
+	if (world != nullptr)
+	{
+		if (GLengine::Level* level = world->getPersistentLevel())
+		{
+			for (const std::unique_ptr<GLengine::Actor>& actor : level->getActors())
+			{
+				if (!actor)
+				{
+					continue;
+				}
+				GLengine::SceneComponent* root = actor->getRootComponent();
+				if (root == nullptr)
+				{
+					continue;
+				}
+				if (auto* lightComponent = dynamic_cast<GLengine::LightComponent*>(root))
+				{
+					lightComponents[root->getPersistentId()] = lightComponent;
+				}
+			}
+		}
+	}
+
+	// Stable row order: ascending row id, original document order for equal ids.
+	std::vector<const GLengine::Serialization::SceneAssetLight*> rows{};
+	rows.reserve(asset.lights.size());
+	for (const GLengine::Serialization::SceneAssetLight& row : asset.lights)
+	{
+		rows.push_back(&row);
+	}
+	std::stable_sort(rows.begin(), rows.end(),
+		[](const GLengine::Serialization::SceneAssetLight* lhs,
+			const GLengine::Serialization::SceneAssetLight* rhs)
+		{
+			return lhs->id < rhs->id;
+		});
+
+	std::set<int> seenDirectionalIds{};
+	std::set<int> seenPointIds{};
+	std::shared_ptr<GLframework::DirectionalLight> activeDirectional{ nullptr };
+	std::vector<std::shared_ptr<GLframework::PointLight>> activePointLights{};
+	for (const GLengine::Serialization::SceneAssetLight* row : rows)
+	{
+		DocumentLightSlot slot{};
+		slot.id = row->id;
+		slot.kind = row->className;
+		const bool directionalRow = row->className == "DirectionalLight";
+		const bool pointRow = row->className == "PointLight";
+		if (directionalRow)
+		{
+			++stats.directionalRowCount;
+		}
+		else if (pointRow)
+		{
+			++stats.pointRowCount;
+		}
+		else
+		{
+			slot.reason = "unsupported-class";
+			stats.slots.push_back(slot);
+			continue;
+		}
+		if (row->id <= 0)
+		{
+			slot.reason = "invalid-id";
+			stats.slots.push_back(slot);
+			continue;
+		}
+		std::set<int>& seenIds = directionalRow ? seenDirectionalIds : seenPointIds;
+		if (!seenIds.insert(row->id).second)
+		{
+			slot.reason = "duplicate-id";
+			stats.slots.push_back(slot);
+			continue;
+		}
+		const std::string persistentId = lightRowRootPersistentId(*row);
+		const auto found = lightComponents.find(persistentId);
+		GLengine::LightComponent* lightComponent =
+			(found != lightComponents.end() && found->second != nullptr) ? found->second : nullptr;
+		const std::shared_ptr<GLframework::Light> light =
+			lightComponent != nullptr ? lightComponent->getLight() : nullptr;
+		if (light == nullptr)
+		{
+			slot.reason = "missing-light";
+			stats.slots.push_back(slot);
+			continue;
+		}
+		if (directionalRow)
+		{
+			const std::shared_ptr<GLframework::DirectionalLight> directional =
+				std::dynamic_pointer_cast<GLframework::DirectionalLight>(light);
+			if (!directional)
+			{
+				slot.reason = "type-mismatch";
+				stats.slots.push_back(slot);
+				continue;
+			}
+			if (activeDirectional)
+			{
+				slot.reason = "occupied-by-" + std::to_string(stats.activeDirectionalId);
+				stats.slots.push_back(slot);
+				continue;
+			}
+			activeDirectional = directional;
+			stats.activeDirectionalId = row->id;
+			slot.active = true;
+		}
+		else
+		{
+			const std::shared_ptr<GLframework::PointLight> point =
+				std::dynamic_pointer_cast<GLframework::PointLight>(light);
+			if (!point)
+			{
+				slot.reason = "type-mismatch";
+				stats.slots.push_back(slot);
+				continue;
+			}
+			if (static_cast<int>(activePointLights.size()) >= stats.pointCapacity)
+			{
+				slot.reason = "capacity-exceeded";
+				stats.slots.push_back(slot);
+				continue;
+			}
+			activePointLights.push_back(point);
+			stats.activePointIds.push_back(row->id);
+			slot.active = true;
+		}
+		stats.slots.push_back(slot);
+	}
+
+	if (activeDirectional)
+	{
+		cameraLights.dirLight = activeDirectional;
+		stats.directionalFromDocument = true;
+	}
+	else
+	{
+		stats.activeDirectionalId = 0;
+		stats.directionalFromDocument = false;
+		if (cameraLights.defaultDirLight != nullptr)
+		{
+			cameraLights.dirLight = cameraLights.defaultDirLight;
+		}
+	}
+	if (!activePointLights.empty())
+	{
+		cameraLights.pointLights = std::move(activePointLights);
+		stats.pointLightsFromDocument = true;
+	}
+	else
+	{
+		cameraLights.pointLights = cameraLights.defaultPointLights;
+		stats.pointLightsFromDocument = false;
+	}
+	stats.diagnostic = describeDocumentLightProjection(stats);
+	if (outStats != nullptr)
+	{
+		*outStats = stats;
 	}
 	return true;
 }
@@ -220,6 +542,10 @@ GL_RUNTIME::SceneDocumentReloadStats GL_RUNTIME::reloadSceneFromDocument(
 	stats.generation = transactionStats.generation;
 
 	stats.cameraApplied = applyDocumentCamera(asset, context);
+	DocumentLightProjectionStats lightStats{};
+	stats.lightsApplied = applyDocumentLights(asset, context, nullptr, &lightStats);
+	stats.activeDirectionalId = lightStats.activeDirectionalId;
+	stats.activePointIds = lightStats.activePointIds;
 	stats.ok = true;
 	return stats;
 }

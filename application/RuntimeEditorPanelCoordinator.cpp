@@ -35,15 +35,22 @@ namespace GL_RUNTIME
 {
 	namespace
 	{
-		glm::vec3 documentCameraPosition(const GLengine::Serialization::SceneAsset& asset)
+		// ISS-W04: the pose the viewport camera is bound to is the bound row's
+		// position (bound once at document application). No bound row means no
+		// document camera follows the viewport.
+		glm::vec3 documentCameraPosition(
+			const GLengine::Serialization::SceneAsset& asset,
+			const GLframework::AppRuntimeContext& context
+		)
 		{
-			if (asset.cameras.empty())
+			const GLengine::Serialization::SceneAssetCamera* bound =
+				findBoundCameraRow(asset, context);
+			if (bound == nullptr)
 			{
 				return glm::vec3{ 0.0f };
 			}
 
-			const GLengine::Serialization::SceneAssetCamera& camera = asset.cameras.front();
-			return glm::vec3{ camera.position.x, camera.position.y, camera.position.z };
+			return glm::vec3{ bound->position.x, bound->position.y, bound->position.z };
 		}
 
 		// The writer runs on every apply/undo/redo of a camera command. It
@@ -63,12 +70,18 @@ namespace GL_RUNTIME
 					camera->mPosition = value;
 				}
 				GLengine::Serialization::SceneAsset& asset = editorState.editorDocument().sceneAsset();
-				if (!asset.cameras.empty())
+				// ISS-W04: resolve the bound row by identity at call time; an
+				// unbound or parented row never follows the viewport camera.
+				const GLengine::Serialization::SceneAssetCamera* bound =
+					findBoundCameraRow(asset, context);
+				if (bound != nullptr && cameraRowDrivesViewportPose(*bound))
 				{
-					asset.cameras.front().position = GLengine::Vector3{ value.x, value.y, value.z };
+					GLengine::Serialization::SceneAssetCamera& row = asset.cameras[
+						static_cast<std::size_t>(bound - asset.cameras.data())];
+					row.position = GLengine::Vector3{ value.x, value.y, value.z };
 					if (auto* world = context.engineAttachments.engineWorld;
 						world && context.engineAttachments.engineWorldEditable)
-						GL_EDITOR::syncViewportPosition(*world, asset.cameras.front(), value);
+						GL_EDITOR::syncViewportPosition(*world, row, value);
 				}
 			};
 		}
@@ -369,8 +382,16 @@ namespace GL_RUNTIME
 				gesture.cancelGesture();
 				return;
 			}
-			// Seed the baseline before the first input, not after the first move.
-			if (asset.cameras.empty()) captureCameraIntoDocument(context, asset);
+			// ISS-W04: only a bound, unparented document camera row follows the
+			// viewport. Without one, browsing changes the view only: no row is
+			// created, no command is recorded and ordinary saves stay clean.
+			const GLengine::Serialization::SceneAssetCamera* bound =
+				findBoundCameraRow(asset, context);
+			if (bound == nullptr || !cameraRowDrivesViewportPose(*bound))
+			{
+				if (gesture.isActive()) gesture.cancelGesture();
+				return;
+			}
 			if (!edited)
 			{
 				if (gesture.isActive() && ImGui::GetFrameCount() - state.lastCameraInputFrame > 2)
@@ -380,7 +401,7 @@ namespace GL_RUNTIME
 			if (!gesture.isActive())
 			{
 				const auto started = gesture.beginGesture("Camera Position", {},
-					makeCameraWriter(context, state), documentCameraPosition(asset));
+					makeCameraWriter(context, state), documentCameraPosition(asset, context));
 				if (!started.ok) return;
 			}
 			state.lastCameraInputFrame = ImGui::GetFrameCount();
@@ -672,8 +693,11 @@ namespace GL_RUNTIME
 			},
 			[&context](const Asset& saved)
 			{
-				// Inspector camera edits become visible only after the file commit.
-				if (!saved.cameras.empty()) applyDocumentCamera(saved, context);
+				// Inspector camera/light edits become visible only after the file
+				// commit; the saved candidate's camera binding and light rows decide
+				// what the runtime viewport and light rig use from now on.
+				applyDocumentCamera(saved, context);
+				applyDocumentLights(saved, context);
 			});
 
 		GL_EDITOR::drawEditorFileMenu(
