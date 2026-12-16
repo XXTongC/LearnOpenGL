@@ -117,6 +117,10 @@ namespace GL_RUNTIME
 	bool enableEditorBoxSelection{ false };
 	bool enableEditorCommands{ false };
 	bool enableEditorBatchEdit{ false };
+	// World-authority plan acceptance (docs world-authority/docs/06-verification.md
+	// V01–V15): one combined mode; each track owns one WA*.inl and prints its own
+	// stats line (see application/WorldAuthorityVerification.inl).
+	bool enableWorldAuthority{ false };
 	// F2-7 (ADR-E020): component world matrix cache and the render mirror
 		// receiving absolute matrices (empty parent, chain, rotation, scale,
 		// shear, mirror equality) for --verify-scene-world-matrix.

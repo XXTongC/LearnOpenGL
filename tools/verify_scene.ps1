@@ -4,8 +4,9 @@
     Runs the scene-serialization verification modes and fails on any non-passing line.
 
 .DESCRIPTION
-verify_pbr.ps1 keeps owning the 34 rendering modes. This script covers all 34 scene and editor
-    modes that live in the executable but not in that table:
+verify_pbr.ps1 keeps owning the 34 rendering modes. This script covers all 35 scene and editor
+    modes that live in the executable but not in that table (--verify-world-authority is the
+    world-authority plan acceptance conductor; see docs/03 and world-authority/docs/06):
         --verify-editor-commands         state identity, save failure/retry, preview and recovery guards
         --verify-editor-box-selection    marquee routing, history, atomic multi-delete and rollback
         --verify-scene-asset-export       canonical output, section/key handling and edited roundtrip
@@ -40,6 +41,7 @@ verify_pbr.ps1 keeps owning the 34 rendering modes. This script covers all 34 sc
         --verify-editor-structure        structure commands: create/duplicate/rename/delete/reparent on World, mirror hierarchy, selection prune, undo/redo (F6-2/F6-3)
         --verify-editor-properties       Light/Camera full-field Inspector closure: schema, pending staging, field commands, save writeback, reopen, undo/redo after save, read-only gate, write-failure rollback (F4-4/F4-5/F4-6/F4-7)
         --verify-editor-batch-edit       multi-selection batch editing: one batch command + one Batch record + one undo step, mixed-type groups, read-only gate, invalid input, stale callbacks, selection gate, Esc, failure rollback, save/reopen (F5-6/S14/S15)
+        --verify-world-authority         World-authority plan acceptance (V01-V15): editor / render / document / integration track stats lines and aggregate passed=yes
 
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify_scene.ps1
@@ -135,6 +137,7 @@ $checks = @(
     @{ Mode = "--verify-editor-box-selection"; Expect = @("Editor box selection stats:.*passed=yes") },
     @{ Mode = "--verify-editor-commands"; Expect = @("Editor commands stats:.*passed=yes") },
     @{ Mode = "--verify-editor-batch-edit"; Expect = @("Editor batch edit stats:.*passed=yes") }
+    @{ Mode = "--verify-world-authority"; Expect = @("World authority editor stats:.*passed=yes", "World authority render stats:.*passed=yes", "World authority document stats:.*passed=yes", "World authority integration stats:.*passed=yes", "World authority stats:.*passed=yes") }
 )
 
 foreach ($check in $checks) {
