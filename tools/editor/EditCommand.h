@@ -226,8 +226,7 @@ namespace GL_EDITOR
 			return mCommandLimit;
 		}
 
-	private:
-		// One stack slot keeps the command together with the identity on both
+		// A02: one stack slot keeps the command together with the identity on both
 		// sides, so undo/redo can restore the historical revision verbatim.
 		struct StackEntry
 		{
@@ -236,6 +235,29 @@ namespace GL_EDITOR
 			std::uint64_t afterRevision{ 0 };
 		};
 
+		// A02: whole-stack snapshot for EditorDocument::replace() rollback. The
+		// stack owns commands through unique_ptrs, so the snapshot is move-only:
+		// detachState() moves the entries out and copies every counter; the caller
+		// is expected to clear() the stack next. restoreState() puts the detached
+		// state back verbatim when the World adoption was rejected.
+		struct Snapshot
+		{
+			std::vector<StackEntry> commands{};
+			std::vector<StackEntry> redoCommands{};
+			std::uint64_t stateRevision{ 1 };
+			std::uint64_t lastIssuedRevision{ 1 };
+			std::uint64_t savedStateRevision{ 1 };
+			std::uint64_t operationSerial{ 1 };
+			std::size_t transactionDepth{ 0 };
+			std::uint64_t blockedWhileTransacting{ 0 };
+			std::size_t trimmedCount{ 0 };
+			std::size_t byteBudgetLimit{ kMaxBytes };
+			std::size_t commandLimit{ kMaxCommands };
+		};
+		Snapshot detachState();
+		void restoreState(Snapshot&& snapshot);
+
+	private:
 		void trim();
 		std::size_t recordBytes(const std::vector<StackEntry>& entries) const;
 

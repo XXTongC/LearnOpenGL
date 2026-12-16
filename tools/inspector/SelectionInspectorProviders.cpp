@@ -621,9 +621,12 @@ namespace
 		);
 		const auto transformProperties = GL_EDITOR::buildWorldObjectTransformPropertySchema(selectedObject, transformRoute);
 		GL_EDITOR::drawProperties(transformProperties);
-		if (transformRoute.editable && !transformRoute.lastWrite.ok)
+		// WA rework A06: only a real rejection is reported, with its field and
+		// non-empty reason; idle routes and no-op/successful writes stay silent.
+		const std::string writeStatus = GL_EDITOR::worldObjectWriteStatusText(transformRoute.lastWrite);
+		if (GL_EDITOR::shouldShowWorldObjectWriteRejection(transformRoute) && !writeStatus.empty())
 		{
-			ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "Edit rejected: %s", transformRoute.lastWrite.reason.c_str());
+			ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%s", writeStatus.c_str());
 		}
 
 		if (auto selectedLight = std::dynamic_pointer_cast<GLframework::Light>(selectedObject))

@@ -22,6 +22,8 @@
 #include "../tools/sceneSetup/WorldSceneBuilder.h"
 #include "AppRuntimeContext.h"
 #include "RuntimeReloadTransaction.h"
+#include "../tools/editor/EditCommand.h"
+#include "../tools/editor/EditorSelectionState.h"
 
 namespace
 {
@@ -484,6 +486,57 @@ bool GL_RUNTIME::applyDocumentLights(
 	return true;
 }
 
+bool GL_RUNTIME::projectCommittedRenderState(
+	GLframework::AppRuntimeContext& context,
+	const GLengine::Serialization::SceneAsset& asset,
+	GLengine::World* world,
+	DocumentLightProjectionStats* outLights
+)
+{
+	// A07: the render inputs are recomputed from the committed document rows and
+	// the committed World components every time this runs. Real commands modify
+	// the World; nothing here reads pending Inspector drafts, so an uncommitted
+	// edit never reaches the render slots, and once a command (or undo/redo)
+	// lands in the World the very next frame renders from the new state instead
+	// of waiting for a save.
+	applyDocumentLights(asset, context, world, outLights);
+
+	// Camera: only mirror the bound, unparented row's live pose. Rebinding and
+	// the overview reset stay with applyDocumentCamera() (document open/reload),
+	// so per-frame projection never changes which row the viewport follows and
+	// never moves the view while browsing an unbound document.
+	Camera* camera = context.cameraLights.camera;
+	if (camera == nullptr)
+	{
+		return true;
+	}
+	const GLengine::Serialization::SceneAssetCamera* bound = findBoundCameraRow(asset, context);
+	if (bound == nullptr || !cameraRowDrivesViewportPose(*bound))
+	{
+		return true;
+	}
+	camera->mPosition = glm::vec3(bound->position.x, bound->position.y, bound->position.z);
+	camera->mUp = glm::vec3(bound->up.x, bound->up.y, bound->up.z);
+	camera->mRight = glm::vec3(bound->right.x, bound->right.y, bound->right.z);
+	if (auto* perspective = dynamic_cast<PerspectiveCamera*>(camera))
+	{
+		perspective->setFovy(bound->fov > 0.0f ? bound->fov : kDefaultCameraFov);
+		perspective->mNear = bound->nearClip > 0.0f ? bound->nearClip : kDefaultCameraNear;
+		perspective->mFar = bound->farClip > 0.0f ? bound->farClip : kDefaultCameraFar;
+	}
+	return true;
+}
+
+bool GL_RUNTIME::applyEditorCommittedRenderState(
+	GLframework::AppRuntimeContext& context,
+	const GLengine::Serialization::SceneAsset& asset,
+	GLengine::World* world,
+	DocumentLightProjectionStats* outLights
+)
+{
+	return projectCommittedRenderState(context, asset, world, outLights);
+}
+
 GL_RUNTIME::SceneDocumentReloadStats GL_RUNTIME::reloadSceneFromDocument(
 	GLframework::AppRuntimeContext& context,
 	const GLengine::Serialization::SceneAsset& asset,
@@ -543,6 +596,137 @@ GL_RUNTIME::SceneDocumentReloadStats GL_RUNTIME::reloadSceneFromDocument(
 	// W6: the camera/light projection is planned and applied by the transaction
 	// itself (after the swap, inside the same commit); the reload no longer
 	// applies it a second time on top of the committed state.
+	stats.cameraPlanned = transactionStats.cameraPlanned;
+	stats.lightsPlanned = transactionStats.lightsPlanned;
+	stats.cameraApplied = transactionStats.cameraApplied;
+	stats.lightsApplied = transactionStats.lightsApplied;
+	stats.activeDirectionalId = transactionStats.activeDirectionalId;
+	stats.activePointIds = transactionStats.activePointIds;
+	stats.committedWithWarning = transactionStats.committedWithWarning;
+	stats.quarantineRequired = transactionStats.quarantineRequired;
+	stats.staleRejected = transactionStats.staleRejected;
+	stats.duplicateCommit = transactionStats.duplicateCommit;
+	stats.warning = transactionStats.warning;
+	stats.ok = true;
+	return stats;
+}
+
+namespace
+{
+	GL_RUNTIME::EditorReloadVerificationHooks gEditorReloadVerificationHooks{};
+
+	std::uint64_t editorSessionStateRevision(const GL_RUNTIME::EditorSessionHistorySource& session)
+	{
+		std::uint64_t revision = 1;
+		if (session.commands != nullptr) revision += session.commands->getStateRevision();
+		if (session.transactions != nullptr) revision += session.transactions->getStateRevision();
+		return revision;
+	}
+
+	std::uint64_t editorSessionOperationSerial(const GL_RUNTIME::EditorSessionHistorySource& session)
+	{
+		std::uint64_t serial = 0;
+		if (session.commands != nullptr) serial += session.commands->getOperationSerial();
+		if (session.transactions != nullptr) serial += session.transactions->getOperationSerial();
+		return serial;
+	}
+}
+
+void GL_RUNTIME::setEditorReloadVerificationHooks(GL_RUNTIME::EditorReloadVerificationHooks hooks)
+{
+	gEditorReloadVerificationHooks = std::move(hooks);
+}
+
+GL_RUNTIME::EditorReloadVerificationHooks& GL_RUNTIME::editorReloadVerificationHooks()
+{
+	return gEditorReloadVerificationHooks;
+}
+
+GL_RUNTIME::SceneDocumentReloadStats GL_RUNTIME::reloadEditorSceneFromDocument(
+	GLframework::AppRuntimeContext& context,
+	const GLengine::Serialization::SceneAsset& asset,
+	const EditorSessionHistorySource& session,
+	bool replaceRenderScene
+)
+{
+	SceneDocumentReloadStats stats{};
+	stats.documentObjects = static_cast<int>(asset.objects.size());
+	stats.documentLights = static_cast<int>(asset.lights.size());
+	stats.documentCameras = static_cast<int>(asset.cameras.size());
+	for (const GLengine::Serialization::SceneAssetObject& object : asset.objects)
+	{
+		if (object.className == "Mesh")
+		{
+			++stats.documentMeshes;
+		}
+	}
+
+	GLengine::World* world = context.engineAttachments.engineWorld;
+	if (world == nullptr)
+	{
+		stats.error = "engine world is not available";
+		return stats;
+	}
+
+	// A02: two-zone reload with a live session stamp. The expected stamp is
+	// recorded at prepare (generation + both edit histories) and validated at
+	// commit; any edit/undo/replace between the two rejects the candidate as
+	// StaleCommit and leaves the previous session untouched.
+	ReloadTransaction transaction(context, LoadPolicy::EditorStrict);
+	transaction.setSessionStampProvider([&session]()
+	{
+		return SceneSessionStamp{
+			GL_EDITOR::sharedDocumentGeneration(),
+			editorSessionStateRevision(session),
+			editorSessionOperationSerial(session)
+		};
+	});
+	if (session.selection != nullptr)
+	{
+		GL_EDITOR::SelectionContext* selection = session.selection;
+		transaction.setGenerationAdvancedCallback([selection](std::uint64_t generation)
+		{
+			// A02: the selection generation follows the new document generation
+			// before endPlay/beginPlay run, so lifecycle observers never see an
+			// old selection bound to the new World.
+			GL_EDITOR::setSelectionGeneration(*selection, generation);
+		});
+	}
+	EditorReloadVerificationHooks& hooks = gEditorReloadVerificationHooks;
+	if (hooks.lifecycle)
+	{
+		transaction.setLifecycleObserver(hooks.lifecycle);
+	}
+	if (hooks.afterPrepare)
+	{
+		transaction.setAfterPrepareHookForVerification(hooks.afterPrepare);
+	}
+	if (!transaction.prepare(asset, replaceRenderScene))
+	{
+		stats.error = transaction.stats().error;
+		return stats;
+	}
+	if (!transaction.commit())
+	{
+		stats.error = transaction.stats().error;
+		stats.staleRejected = transaction.stats().staleRejected;
+		return stats;
+	}
+
+	const ReloadTransactionStats& transactionStats = transaction.stats();
+	stats.actors = transactionStats.actors;
+	stats.worldMeshes = transactionStats.meshes;
+	stats.worldLights = transactionStats.lights;
+	stats.worldCameras = transactionStats.cameras;
+	stats.sceneObjects = transactionStats.sceneObjects;
+	stats.sceneRoots = transactionStats.sceneRoots;
+	stats.renderSceneRebuilt = transactionStats.renderSceneRebuilt;
+	stats.previousWorldEnded = transactionStats.previousWorldEnded;
+	stats.newWorldPlaying = transactionStats.newWorldPlaying;
+	stats.oldWorldReleased = transactionStats.oldWorldReleased;
+	stats.engineInitialized = transactionStats.engineInitialized;
+	stats.previousWorldPresent = transactionStats.previousWorldPresent;
+	stats.generation = transactionStats.generation;
 	stats.cameraPlanned = transactionStats.cameraPlanned;
 	stats.lightsPlanned = transactionStats.lightsPlanned;
 	stats.cameraApplied = transactionStats.cameraApplied;

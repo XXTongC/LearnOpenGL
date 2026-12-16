@@ -413,6 +413,14 @@ namespace GL_RUNTIME
       RuntimeEditorLifecycleState& editorState
     )
     {
+      // A02: a session quarantined by a committed-with-warning reload blocks
+      // panel edits, shortcuts and history commands alike.
+      if (editorState.editorInputRouter().inputQuarantined())
+      {
+        editorState.setEditStatus("Edit blocked: input quarantined (" + editorState.editorInputRouter().inputQuarantineReason() + ")");
+        LogInfo("Editor undo blocked: input quarantined");
+        return;
+      }
       flushPendingCameraCommand(context, editorState);
       flushPendingPropertyEdits(editorState);
       GL_EDITOR::EditCommandStack& stack = cameraCommandStack(editorState);
@@ -451,6 +459,12 @@ namespace GL_RUNTIME
       RuntimeEditorLifecycleState& editorState
     )
     {
+      if (editorState.editorInputRouter().inputQuarantined())
+      {
+        editorState.setEditStatus("Edit blocked: input quarantined (" + editorState.editorInputRouter().inputQuarantineReason() + ")");
+        LogInfo("Editor redo blocked: input quarantined");
+        return;
+      }
       flushPendingCameraCommand(context, editorState);
       flushPendingPropertyEdits(editorState);
       GL_EDITOR::EditCommandStack& stack = cameraCommandStack(editorState);
@@ -508,6 +522,10 @@ namespace GL_RUNTIME
 			{
 				return;
 			}
+			if (editorState.editorInputRouter().inputQuarantined())
+			{
+				return;
+			}
 
 			const ImGuiIO& io = ImGui::GetIO();
 			if (!io.KeyCtrl || io.KeyAlt)
@@ -534,6 +552,7 @@ namespace GL_RUNTIME
 		)
 		{
       GL_EDITOR::EditCommandStack& stack = cameraCommandStack(editorState);
+      const bool quarantined = editorState.editorInputRouter().inputQuarantined();
       static bool editMenuWasOpen = false;
       if (ImGui::BeginMenu("Edit"))
       {
@@ -548,15 +567,15 @@ namespace GL_RUNTIME
 					);
 				}
 				editMenuWasOpen = true;
-				if (ImGui::MenuItem("Undo", "Ctrl+Z", false, stack.canUndo()))
+				if (ImGui::MenuItem("Undo", "Ctrl+Z", false, stack.canUndo() && !quarantined))
 				{
 					performUndo(context, editorState);
 				}
-				if (ImGui::MenuItem("Redo", "Ctrl+Y", false, stack.canRedo()))
+				if (ImGui::MenuItem("Redo", "Ctrl+Y", false, stack.canRedo() && !quarantined))
 				{
 					performRedo(context, editorState);
 				}
-				if (ImGui::MenuItem("Box select", "Shift+Drag"))
+				if (ImGui::MenuItem("Box select", "Shift+Drag", false, !quarantined))
 				{
 					editorState.editorInputRouter().armNextBox();
 					editorState.setEditStatus("Drag a selection box in the viewport");
@@ -655,6 +674,39 @@ namespace GL_RUNTIME
 
 		using Asset = GLengine::Serialization::SceneAsset;
 		auto& document = editorState.editorDocument();
+		// A01 / ISS-W07: the committed World of this editor session is the
+		// export baseline even when the per-frame runtime hooks below are not
+		// bound (autosave/save outside the menu, or hooks released explicitly).
+		// The provider is registered as long as this session drives an editable
+		// World; EditorDocument::replace() clears it when a new document session
+		// starts and the next frame registers it again for the new session.
+		// A missing World fails the export closed instead of writing stale rows.
+		const auto sessionCommittedState = [&context](Asset& candidate, std::string* stateError)
+		{
+			auto* world = context.engineAttachments.engineWorld;
+			if (world == nullptr || !context.engineAttachments.engineWorldEditable)
+			{
+				if (stateError) *stateError = "the editable World of this session is no longer available";
+				return false;
+			}
+			GL_EDITOR::captureWorldTransformsIntoDocument(*world, candidate);
+			const auto fields = GL_EDITOR::captureLightAndCameraFieldsIntoDocument(*world, candidate);
+			if (fields.camerasSynced == 0)
+			{
+				captureCameraIntoDocument(context, candidate);
+			}
+			return true;
+		};
+		if (context.engineAttachments.engineWorld != nullptr && context.engineAttachments.engineWorldEditable)
+		{
+			document.setCommittedStateProvider(sessionCommittedState);
+		}
+		else
+		{
+			// No editable committed World to project from: fail closed instead of
+			// letting an old provider or the stale saved rows stand in for it.
+			document.invalidateCommittedStateProvider();
+		}
 		document.setRuntimeHooks(
 			[&context](Asset& candidate)
 			{
@@ -667,14 +719,21 @@ namespace GL_RUNTIME
 				}
 				captureCameraIntoDocument(context, candidate);
 			},
-			[&context, &editorState](Asset& candidate, std::string* error)
+			[&context, &editorState, &document](Asset& candidate, std::string* error)
 			{
 				if (editorState.editorGizmo().active() || editorState.cameraGesture().isActive())
 				{
 					if (error) *error = "Finish or cancel the current drag first";
 					return false;
 				}
-				const auto reload = reloadSceneFromDocument(context, candidate, true, LoadPolicy::EditorStrict);
+				// A02: the production adoption path also stamps the live editor
+				// session (document generation + both edit histories) and binds the
+				// selection generation to the new generation before endPlay/beginPlay.
+				GL_RUNTIME::EditorSessionHistorySource session{};
+				session.commands = document.commands();
+				session.transactions = document.transactions();
+				session.selection = &editorState.selection();
+				const auto reload = GL_RUNTIME::reloadEditorSceneFromDocument(context, candidate, session, true);
 				if (!reload.ok)
 				{
 					if (error) *error = reload.error;
@@ -690,6 +749,8 @@ namespace GL_RUNTIME
 					// Quarantine input until the next clean commit so edits
 					// cannot stack on an uncertain session.
 					editorState.editorInputRouter().setInputQuarantined(reload.quarantineRequired, reload.warning);
+					// A02: the quarantine also blocks saves and panel edits.
+					document.setSaveQuarantined(reload.quarantineRequired, reload.warning);
 					editorState.setEditStatus("Reload committed with warnings: " + reload.warning
 						+ (reload.quarantineRequired ? " (input quarantined)" : ""));
 					LogError("Editor scene reload committed with warnings: " + reload.warning);
@@ -697,6 +758,7 @@ namespace GL_RUNTIME
 				else
 				{
 					editorState.editorInputRouter().clearInputQuarantine();
+					document.setSaveQuarantined(false);
 				}
 				return true;
 			},
@@ -787,12 +849,22 @@ namespace GL_RUNTIME
     };
 		auto& selection = editorState.selection();
 		RuntimeEditorRenderResourceAdapter::ensureDefaultSelection(context.renderResources, selection);
+		// A02: panels go read-only while the session is quarantined.
+		const bool panelsQuarantined = editorState.editorInputRouter().inputQuarantined();
+		if (panelsQuarantined)
+		{
+			ImGui::BeginDisabled(true);
+		}
 		place(10, 29, left, display.y * 0.56f - 39);
 		GL_EDITOR::drawHierarchyPanel(editorContext, selection);
 		place(10, display.y * 0.56f, left, display.y * 0.22f - 10);
 		GL_EDITOR::drawAssetBrowserPanel(editorContext, selection);
 		place(display.x - right - 10, 29, right, display.y - 39);
 		GL_EDITOR::drawSelectionInspectorPanel(editorContext, selection);
+		if (panelsQuarantined)
+		{
+			ImGui::EndDisabled();
+		}
 
     // Prompt-style inspector fields commit when editing settles: Enter or
     // focus loss makes ImGui report no active item, then the staged value

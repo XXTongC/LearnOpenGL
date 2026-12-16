@@ -99,6 +99,14 @@ namespace GL_SCENE
 	// Bumped once per successful publish; a failed stage/publish never does.
 	std::uint64_t worldProjectionVersion();
 
+	// WA V15 (ISS-W14): observation-only counters next to the projection
+	// version. A stage records one walk of the World; a publish records one
+	// mutation of the render Scene. They never change behavior and exist so the
+	// idle-frame probe can prove that no full tree rebuild happens per frame.
+	std::uint64_t worldProjectionStageCount();
+	std::uint64_t worldProjectionPublishCount();
+	void resetWorldProjectionCounters();
+
 	// Stage a candidate from the World. Does not mutate the World, its
 	// components or any render object.
 	WorldProjectionStageResult stageWorldProjection(

@@ -282,6 +282,13 @@ namespace GL_RUNTIME
 		gPendingEditorClicks.clear();
 	}
 
+	void RuntimeWindowLifecycle::enqueueEditorClicksForVerification(
+		const std::vector<GL_EDITOR::EditorPointerEvent>& events
+	)
+	{
+		gPendingEditorClicks.insert(gPendingEditorClicks.end(), events.begin(), events.end());
+	}
+
 	void RuntimeWindowLifecycle::destroy()
 	{
 		gPendingEditorClicks.clear();

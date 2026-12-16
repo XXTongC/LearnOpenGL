@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -14,6 +15,13 @@ namespace GLframework
 namespace GLengine
 {
 	class World;
+}
+
+namespace GL_EDITOR
+{
+	class EditCommandStack;
+	class EditTransactionLog;
+	struct SelectionContext;
 }
 
 namespace GL_RUNTIME
@@ -140,11 +148,67 @@ namespace GL_RUNTIME
 	// ISS-W03: 一行诊断文本：实际槽位、容量与未参与绘制的行及原因。
 	std::string describeDocumentLightProjection(const DocumentLightProjectionStats& stats);
 
+	// A07: 已提交态渲染投影。渲染侧入参（灯光槽位、方向光/点光选择）只从
+	// 已提交文档行 + 已提交 World 组件重新计算；相机只在视口已绑定到文档行
+	// 时把该行姿态镜像给运行时相机，绝不因逐帧投影重新绑定/复位视图（浏览
+	// 只影响视图）。编辑器每帧 renderUi 末尾调用，真实命令 apply/undo/redo
+	// 修改 World 后下一帧渲染即与已提交状态一致，保存不再是唯一同步点。
+	bool projectCommittedRenderState(
+		GLframework::AppRuntimeContext& context,
+		const GLengine::Serialization::SceneAsset& asset,
+		GLengine::World* world = nullptr,
+		DocumentLightProjectionStats* outLights = nullptr
+	);
+	// A07: 真实编辑器帧的已提交态渲染投影入口。renderUi 每帧调用本函数；
+	// 验证通过同一入口重放，避免验证只测函数本体而漏掉接线。
+	bool applyEditorCommittedRenderState(
+		GLframework::AppRuntimeContext& context,
+		const GLengine::Serialization::SceneAsset& asset,
+		GLengine::World* world = nullptr,
+		DocumentLightProjectionStats* outLights = nullptr
+	);
+
 	// 用文档重建引擎 World；replaceRenderScene 为真时再用 WorldSceneBuilder 重建渲染 Scene。
 	SceneDocumentReloadStats reloadSceneFromDocument(
 		GLframework::AppRuntimeContext& context,
 		const GLengine::Serialization::SceneAsset& asset,
 		bool replaceRenderScene,
 		LoadPolicy policy = LoadPolicy::EditorStrict
+	);
+
+	// A02: verification-only hooks around the editor adoption path. Empty in
+	// production. `lifecycle` observes "beforeEndPlay" / "afterEndPlay" /
+	// "beforeBeginPlay" / "afterBeginPlay" of the reload transaction;
+	// `afterPrepare` runs at the start of commit, after prepare recorded the
+	// expected session stamp and before it is validated, so a scenario can
+	// mutate the live session to force the StaleCommit rollback path.
+	struct EditorReloadVerificationHooks
+	{
+		std::function<void(const char*)> lifecycle{};
+		std::function<void()> afterPrepare{};
+	};
+	void setEditorReloadVerificationHooks(EditorReloadVerificationHooks hooks);
+	EditorReloadVerificationHooks& editorReloadVerificationHooks();
+
+	// A02: the live editor session a document adoption belongs to. The stamp is
+	// the shared document generation combined with both edit histories, so any
+	// edit, undo/redo, reload or replace that happens between prepare and commit
+	// makes the prepared candidate stale.
+	struct EditorSessionHistorySource
+	{
+		const GL_EDITOR::EditCommandStack* commands{ nullptr };
+		const GL_EDITOR::EditTransactionLog* transactions{ nullptr };
+		GL_EDITOR::SelectionContext* selection{ nullptr };
+	};
+
+	// A02: production adoption path used by the editor's adopt hook and by the
+	// session verification. reloadSceneFromDocument() plus the session stamp
+	// provider, the generation-advance binding of the selection, and the
+	// verification hooks when installed.
+	SceneDocumentReloadStats reloadEditorSceneFromDocument(
+		GLframework::AppRuntimeContext& context,
+		const GLengine::Serialization::SceneAsset& asset,
+		const EditorSessionHistorySource& session,
+		bool replaceRenderScene = true
 	);
 }

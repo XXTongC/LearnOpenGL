@@ -89,6 +89,8 @@ namespace
 			}
 			if (!document.save(&result.error))
 			{
+				result.published = document.lastSaveReceipt().published;
+				result.writtenNotVerified = document.lastSaveReceipt().writtenNotVerified;
 				return false;
 			}
 			result.savedBeforeAction = true;
@@ -278,6 +280,8 @@ GL_EDITOR::EditorFileActionResult GL_EDITOR::performSave(
 		{
 			result.error = "save failed";
 		}
+		result.published = document.lastSaveReceipt().published;
+		result.writtenNotVerified = document.lastSaveReceipt().writtenNotVerified;
 		return result;
 	}
 
@@ -305,6 +309,8 @@ GL_EDITOR::EditorFileActionResult GL_EDITOR::performSaveAs(
 		{
 			result.error = "save as failed: " + path;
 		}
+		result.published = document.lastSaveReceipt().published;
+		result.writtenNotVerified = document.lastSaveReceipt().writtenNotVerified;
 		return result;
 	}
 

@@ -134,12 +134,19 @@ namespace GL_EDITOR
 		DocumentGeneration generation{ 0 };
 		std::uint64_t stateRevision{ 0 };
 		std::uint64_t operationSerial{ 0 };
+		// WA rework A04: the projection the displayed World was built from. A
+		// command-state match alone is not enough: republishing the projection
+		// (scene reload, geometry/material swap, ...) can keep the same
+		// generation and revision while the screen projection changes, so a
+		// pick/box captured against the old projection must be Stale.
+		std::uint64_t projectionVersion{ 0 };
 
 		bool operator==(const WorldCommitStamp& other) const
 		{
 			return generation == other.generation
 				&& stateRevision == other.stateRevision
-				&& operationSerial == other.operationSerial;
+				&& operationSerial == other.operationSerial
+				&& projectionVersion == other.projectionVersion;
 		}
 		bool operator!=(const WorldCommitStamp& other) const
 		{
@@ -149,13 +156,15 @@ namespace GL_EDITOR
 
 	inline WorldCommitStamp makeWorldCommitStamp(
 		DocumentGeneration generation,
-		const EditCommandStack* commands
+		const EditCommandStack* commands,
+		std::uint64_t projectionVersion = 0
 	)
 	{
 		WorldCommitStamp stamp{};
 		stamp.generation = generation;
 		stamp.stateRevision = commands ? commands->getStateRevision() : 0;
 		stamp.operationSerial = commands ? commands->getOperationSerial() : 0;
+		stamp.projectionVersion = projectionVersion;
 		return stamp;
 	}
 
@@ -496,7 +505,12 @@ namespace GL_EDITOR
 				if (out != nullptr)
 				{
 					out->outcome = WorldResolveOutcome::Stale;
-					out->reason = "pick stamp predates the current world commit";
+					const bool sameCommandState = pick.commit.generation == mCommit.generation
+						&& pick.commit.stateRevision == mCommit.stateRevision
+						&& pick.commit.operationSerial == mCommit.operationSerial;
+					out->reason = sameCommandState && pick.commit.projectionVersion != mCommit.projectionVersion
+						? "pick stamp predates the current world projection"
+						: "pick stamp predates the current world commit";
 				}
 				return WorldResolveOutcome::Stale;
 			}
@@ -748,13 +762,65 @@ namespace GL_EDITOR
 		}
 	}
 
+	// WA rework A06: an explicit write outcome. A default-constructed result is
+	// "no write attempted yet" and is NOT a rejection: only a real refused write
+	// carries ok=false + rejected=true + a non-empty reason. That distinction is
+	// what lets the Inspector show a rejection line only for an actual rejection
+	// instead of rendering an empty "Edit rejected:" before the first edit.
+	enum class WorldObjectWriteKind : std::uint8_t
+	{
+		None = 0,       // no write attempted in this route yet
+		Unchanged = 1,  // write arrived at the same value: successful no-op
+		Applied = 2,    // a command was pushed and the transform changed
+		Rejected = 3,   // invalid / read-only / stale write, nothing changed
+	};
+
+	inline const char* worldObjectWriteKindName(WorldObjectWriteKind kind)
+	{
+		switch (kind)
+		{
+		case WorldObjectWriteKind::None: return "none";
+		case WorldObjectWriteKind::Unchanged: return "unchanged";
+		case WorldObjectWriteKind::Applied: return "applied";
+		case WorldObjectWriteKind::Rejected: return "rejected";
+		default: return "unknown";
+		}
+	}
+
 	struct WorldObjectWriteResult
 	{
-		bool ok{ false };
+		// Idle, no-op and applied are all ok; only a real rejection is false.
+		bool ok{ true };
 		bool changed{ false };
 		bool rejected{ false };
-		std::string reason{};
+		WorldObjectWriteKind kind{ WorldObjectWriteKind::None };
+		std::string field{};   // "Location" / "Rotation" / "Scale" for an attempted write
+		std::string reason{};  // non-empty only for a real rejection
+
+		bool hasChange() const
+		{
+			return kind == WorldObjectWriteKind::Applied && ok && changed && !rejected;
+		}
+
+		bool isRejected() const
+		{
+			return kind == WorldObjectWriteKind::Rejected && !ok && rejected && !reason.empty();
+		}
 	};
+
+	// Status line the Object Inspector renders below the Transform fields.
+	// Empty for idle / no-op / successful writes; a real rejection names the
+	// field and the non-empty reason so the UI never shows a bare "Edit
+	// rejected:".
+	inline std::string worldObjectWriteStatusText(const WorldObjectWriteResult& result)
+	{
+		if (!result.isRejected())
+		{
+			return {};
+		}
+		const std::string field = result.field.empty() ? std::string("Transform") : result.field;
+		return "Edit rejected: " + field + ": " + result.reason;
+	}
 
 	struct WorldObjectTransformRoute
 	{
@@ -769,6 +835,14 @@ namespace GL_EDITOR
 		std::string readOnlyReason{};
 		WorldObjectWriteResult lastWrite{};
 	};
+
+	// The Inspector only shows a rejection line for an editable route whose last
+	// write was actually refused; a read-only route renders read-only fields
+	// instead, and an idle/no-op/applied route shows nothing.
+	inline bool shouldShowWorldObjectWriteRejection(const WorldObjectTransformRoute& route)
+	{
+		return route.editable && route.lastWrite.isRejected();
+	}
 
 	inline bool isFiniteWorldVec3(const glm::vec3& value)
 	{
@@ -887,12 +961,14 @@ namespace GL_EDITOR
 	)
 	{
 		WorldObjectWriteResult result{};
+		result.field = worldObjectFieldName(field);
 		auto reject = [&route, &result](const std::string& reason) -> WorldObjectWriteResult
 		{
 			result.ok = false;
 			result.changed = false;
 			result.rejected = true;
-			result.reason = reason;
+			result.kind = WorldObjectWriteKind::Rejected;
+			result.reason = reason.empty() ? std::string("transform write rejected") : reason;
 			route.lastWrite = result;
 			return result;
 		};
@@ -921,6 +997,8 @@ namespace GL_EDITOR
 		{
 			result.ok = true;
 			result.changed = false;
+			result.rejected = false;
+			result.kind = WorldObjectWriteKind::Unchanged;
 			route.lastWrite = result;
 			return result;
 		}
@@ -944,6 +1022,8 @@ namespace GL_EDITOR
 		}
 		result.ok = true;
 		result.changed = true;
+		result.rejected = false;
+		result.kind = WorldObjectWriteKind::Applied;
 		route.lastWrite = result;
 		return result;
 	}

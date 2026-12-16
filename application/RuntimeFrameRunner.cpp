@@ -17,6 +17,7 @@
 #include "RuntimeRendererStateResourceAdapter.h"
 
 #include <algorithm>
+#include <chrono>
 #include <vector>
 
 namespace GL_RUNTIME
@@ -25,6 +26,13 @@ namespace GL_RUNTIME
 	{
 		RuntimeFrameDisplaySnapshot gDisplaySnapshot{};
 		std::uint64_t gNextDisplayFrameId{ 1 };
+		std::uint64_t gTraversalFrames{ 0 };
+		std::uint64_t gTraversalVisitedNodes{ 0 };
+		std::uint64_t gTraversalChildListCopies{ 0 };
+		std::size_t gLastFrameNodes{ 0 };
+		std::uint64_t gLastFrameChildListCopies{ 0 };
+		double gRecordTotalUs{ 0.0 };
+		double gLastRecordUs{ 0.0 };
 
 		void mixDisplayBytes(std::uint64_t& checksum, const void* data, std::size_t size)
 		{
@@ -41,9 +49,11 @@ namespace GL_RUNTIME
 		// matrix, a parent link, a serial id or a child slot changes it.
 		std::uint64_t checksumSceneGraph(
 			const std::shared_ptr<GLframework::Scene>& scene,
-			std::size_t& nodeCount)
+			std::size_t& nodeCount,
+			std::uint64_t& childListCopies)
 		{
 			nodeCount = 0;
+			childListCopies = 0;
 			std::uint64_t checksum = 1469598103934665603ull;
 			if (!scene)
 			{
@@ -51,12 +61,13 @@ namespace GL_RUNTIME
 			}
 
 			std::vector<std::shared_ptr<GLframework::Object>> stack{};
-			const auto pushChildren = [&stack](const std::shared_ptr<GLframework::Object>& parent)
+			const auto pushChildren = [&stack, &childListCopies](const std::shared_ptr<GLframework::Object>& parent)
 			{
 				if (!parent)
 				{
 					return;
 				}
+				++childListCopies;
 				const std::vector<std::shared_ptr<GLframework::Object>> children = parent->getChildren();
 				for (auto it = children.rbegin(); it != children.rend(); ++it)
 				{
@@ -92,6 +103,7 @@ namespace GL_RUNTIME
 	{
 		gDisplaySnapshot = RuntimeFrameDisplaySnapshot{};
 		gNextDisplayFrameId = 1;
+		resetTraversalStats();
 	}
 
 	RuntimeFrameDisplaySnapshot RuntimeFrameDisplayRecorder::snapshot()
@@ -99,11 +111,36 @@ namespace GL_RUNTIME
 		return gDisplaySnapshot;
 	}
 
+	RuntimeFrameDisplayRecorder::TraversalStats RuntimeFrameDisplayRecorder::traversalStats()
+	{
+		TraversalStats stats{};
+		stats.recordedFrames = gTraversalFrames;
+		stats.visitedNodes = gTraversalVisitedNodes;
+		stats.childListCopies = gTraversalChildListCopies;
+		stats.lastFrameNodes = gLastFrameNodes;
+		stats.lastFrameChildListCopies = gLastFrameChildListCopies;
+		stats.totalRecordUs = gRecordTotalUs;
+		stats.lastRecordUs = gLastRecordUs;
+		return stats;
+	}
+
+	void RuntimeFrameDisplayRecorder::resetTraversalStats()
+	{
+		gTraversalFrames = 0;
+		gTraversalVisitedNodes = 0;
+		gTraversalChildListCopies = 0;
+		gLastFrameNodes = 0;
+		gLastFrameChildListCopies = 0;
+		gRecordTotalUs = 0.0;
+		gLastRecordUs = 0.0;
+	}
+
 	void RuntimeFrameDisplayRecorder::record(
 		GLframework::AppRuntimeContext& context,
 		int framebufferWidth,
 		int framebufferHeight)
 	{
+		const auto recordStarted = std::chrono::steady_clock::now();
 		RuntimeFrameDisplaySnapshot snapshot{};
 		snapshot.valid = true;
 		snapshot.frameId = gNextDisplayFrameId++;
@@ -134,9 +171,18 @@ namespace GL_RUNTIME
 				return light != nullptr;
 			}));
 
+		std::uint64_t frameChildListCopies = 0;
 		snapshot.matrixChecksum = checksumSceneGraph(
 			context.renderResources.sceneOffScreen(),
-			snapshot.sceneNodeCount);
+			snapshot.sceneNodeCount,
+			frameChildListCopies);
+		++gTraversalFrames;
+		gTraversalVisitedNodes += snapshot.sceneNodeCount;
+		gTraversalChildListCopies += frameChildListCopies;
+		gLastFrameNodes = snapshot.sceneNodeCount;
+		gLastFrameChildListCopies = frameChildListCopies;
+		gLastRecordUs = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - recordStarted).count();
+		gRecordTotalUs += gLastRecordUs;
 
 		gDisplaySnapshot = snapshot;
 	}

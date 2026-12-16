@@ -174,6 +174,21 @@ namespace GL_RUNTIME
 		mPostCommit = std::move(callback);
 	}
 
+	void ReloadTransaction::setLifecycleObserver(LifecycleObserver observer)
+	{
+		mLifecycleObserver = std::move(observer);
+	}
+
+	void ReloadTransaction::setAfterPrepareHookForVerification(std::function<void()> hook)
+	{
+		mAfterPrepareHook = std::move(hook);
+	}
+
+	void ReloadTransaction::setGenerationAdvancedCallback(std::function<void(std::uint64_t)> callback)
+	{
+		mGenerationAdvanced = std::move(callback);
+	}
+
 	bool ReloadTransaction::prepared() const
 	{
 		return mStats.prepared;
@@ -363,6 +378,21 @@ namespace GL_RUNTIME
 			mStats.error = "reload transaction was not prepared";
 			return false;
 		}
+		// A02 verification seam: runs after prepare recorded the expected stamp
+		// and before the stamp is validated. Production leaves it empty; a
+		// scenario mutates the session here to exercise the stale rollback path
+		// through the real adoption chain.
+		if (mAfterPrepareHook)
+		{
+			try
+			{
+				mAfterPrepareHook();
+			}
+			catch (...)
+			{
+				// a probe must never influence the transaction
+			}
+		}
 		// W6: the session snapshot recorded at prepare must still be the live
 		// session; an edit or a replace in between invalidates the candidate.
 		if (mStampProvider && mHasExpectedStamp)
@@ -420,6 +450,33 @@ namespace GL_RUNTIME
 
 		mStats.generation = nextDocumentGeneration();
 		mStats.committed = true;
+		// A02: the new generation is minted before any lifecycle call; observers
+		// inside endPlay/beginPlay must already see the new generation bound
+		// everywhere (selection generation included).
+		if (mGenerationAdvanced)
+		{
+			try
+			{
+				mGenerationAdvanced(mStats.generation);
+			}
+			catch (...)
+			{
+			}
+		}
+		const auto observe = [this](const char* phase)
+		{
+			if (!mLifecycleObserver)
+			{
+				return;
+			}
+			try
+			{
+				mLifecycleObserver(phase);
+			}
+			catch (...)
+			{
+			}
+		};
 
 		// --- Post-commit zone (C), design 02 §9.1 order: 12 = endPlay/detach/
 		// release the previous world, 13 = beginPlay/tick/input/render
@@ -429,8 +486,10 @@ namespace GL_RUNTIME
 		{
 			try
 			{
+				observe("beforeEndPlay");
 				mPrepared->previousWorld->endPlay();
 				mStats.previousWorldEnded = true;
+				observe("afterEndPlay");
 			}
 			catch (...)
 			{
@@ -463,8 +522,10 @@ namespace GL_RUNTIME
 		{
 			try
 			{
+				observe("beforeBeginPlay");
 				adopted->beginPlay();
 				mStats.newWorldPlaying = adopted->isPlaying();
+				observe("afterBeginPlay");
 			}
 			catch (...)
 			{

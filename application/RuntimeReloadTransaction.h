@@ -130,6 +130,27 @@ namespace GL_RUNTIME
 		// CommittedWithWarning and sets quarantineRequired.
 		void setPostCommitCallback(PostCommitCallback callback);
 
+		// A02: optional observation seam around the lifecycle calls of a commit.
+		// Phases: "beforeEndPlay", "afterEndPlay", "beforeBeginPlay",
+		// "afterBeginPlay". Production leaves it empty; the session verification
+		// installs it to read the document / World / selection generation /
+		// history from inside the real file-menu adoption chain. Exceptions are
+		// swallowed so a probe can never change the commit outcome.
+		using LifecycleObserver = std::function<void(const char* phase)>;
+		void setLifecycleObserver(LifecycleObserver observer);
+
+		// A02: verification seam that runs at the start of commit(), after prepare
+		// recorded the expected stamp and before the stamp is validated. A scenario
+		// mutates the document session here to prove the stale-commit rollback path
+		// in the real chain. Production leaves it empty.
+		void setAfterPrepareHookForVerification(std::function<void()> hook);
+
+		// A02: called right after the new generation has been minted and before
+		// the old World's endPlay / the new World's beginPlay run, so observers
+		// inside the lifecycle see the new generation everywhere (selection
+		// generation included).
+		void setGenerationAdvancedCallback(std::function<void(std::uint64_t)> callback);
+
 		// Zone A: build the document into staging containers. The live World,
 		// Scene and AssetRegistry are not modified; any failure leaves the
 		// previous document fully usable and is reported in stats().error.
@@ -171,6 +192,9 @@ namespace GL_RUNTIME
 		SceneSessionStamp mExpectedStamp{};
 		StampProvider mStampProvider{};
 		PostCommitCallback mPostCommit{};
+		LifecycleObserver mLifecycleObserver{};
+		std::function<void()> mAfterPrepareHook{};
+		std::function<void(std::uint64_t)> mGenerationAdvanced{};
 	};
 
 	// Monotonic document generation, bumped exactly once per successful commit.

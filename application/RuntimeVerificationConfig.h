@@ -121,6 +121,9 @@ namespace GL_RUNTIME
 	// V01–V15): one combined mode; each track owns one WA*.inl and prints its own
 	// stats line (see application/WorldAuthorityVerification.inl).
 	bool enableWorldAuthority{ false };
+	// WA V15 (ISS-W14): idle-frame rebuild/export counters, bounded per-frame
+	// traversal and one parent-edit update count (--verify-world-authority-perf).
+	bool enableWorldAuthorityPerf{ false };
 	// F2-7 (ADR-E020): component world matrix cache and the render mirror
 		// receiving absolute matrices (empty parent, chain, rotation, scale,
 		// shear, mirror equality) for --verify-scene-world-matrix.

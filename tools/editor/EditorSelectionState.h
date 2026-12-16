@@ -453,6 +453,52 @@ namespace GL_EDITOR
 			return mOperationSerial;
 		}
 
+		// A02: full copy of the log for EditorDocument::replace() rollback. The
+		// records carry copyable writeback callbacks, so a snapshot can be taken
+		// before the new document session clears the log and moved back verbatim
+		// when the World adoption is rejected.
+		struct Snapshot
+		{
+			std::vector<EditTransactionRecord> records{};
+			std::vector<EditTransactionRecord> redoRecords{};
+			std::uint64_t nextSequence{ 1 };
+			std::uint64_t stateRevision{ 1 };
+			std::uint64_t lastIssuedRevision{ 1 };
+			std::uint64_t savedStateRevision{ 1 };
+			std::uint64_t operationSerial{ 1 };
+			bool dirty{ false };
+			std::size_t batchDepth{ 0 };
+			std::vector<EditTransactionBatchEntry> batchEntries{};
+		};
+		Snapshot snapshotState() const
+		{
+			Snapshot snapshot{};
+			snapshot.records = mRecords;
+			snapshot.redoRecords = mRedoRecords;
+			snapshot.nextSequence = mNextSequence;
+			snapshot.stateRevision = mStateRevision;
+			snapshot.lastIssuedRevision = mLastIssuedRevision;
+			snapshot.savedStateRevision = mSavedStateRevision;
+			snapshot.operationSerial = mOperationSerial;
+			snapshot.dirty = mDirty;
+			snapshot.batchDepth = mBatchDepth;
+			snapshot.batchEntries = mBatchEntries;
+			return snapshot;
+		}
+		void restoreState(Snapshot&& snapshot)
+		{
+			mRecords = std::move(snapshot.records);
+			mRedoRecords = std::move(snapshot.redoRecords);
+			mNextSequence = snapshot.nextSequence;
+			mStateRevision = snapshot.stateRevision;
+			mLastIssuedRevision = snapshot.lastIssuedRevision;
+			mSavedStateRevision = snapshot.savedStateRevision;
+			mOperationSerial = snapshot.operationSerial;
+			mDirty = snapshot.dirty;
+			mBatchDepth = snapshot.batchDepth;
+			mBatchEntries = std::move(snapshot.batchEntries);
+		}
+
 	private:
 		std::vector<EditTransactionRecord> mRecords{};
 		std::vector<EditTransactionRecord> mRedoRecords{};

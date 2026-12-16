@@ -27,6 +27,10 @@ namespace GL_EDITOR
 		bool cancelled{ false };
 		bool discardedChanges{ false };
 		bool savedBeforeAction{ false };
+		// A05: the save wrote the target file but could not verify it; the
+		// error explains this and the target is blocked until verified.
+		bool published{ false };
+		bool writtenNotVerified{ false };
 		std::string error{};
 		// Recent-list persistence is best effort: the document action itself
 		// succeeded even when the list cannot be written (read-only config

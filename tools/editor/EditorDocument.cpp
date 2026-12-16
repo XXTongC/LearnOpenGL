@@ -111,6 +111,24 @@ namespace GL_EDITOR
 		mSaved = std::move(saved);
 	}
 
+	void EditorDocument::setCommittedStateProvider(CommittedStateProvider provider)
+	{
+		mCommittedState = std::move(provider);
+		mCommittedStatePending = false;
+	}
+
+	void EditorDocument::clearCommittedStateProvider()
+	{
+		mCommittedState = {};
+		mCommittedStatePending = false;
+	}
+
+	void EditorDocument::invalidateCommittedStateProvider()
+	{
+		mCommittedState = {};
+		mCommittedStatePending = true;
+	}
+
 	std::uint64_t EditorDocument::exportStateToken() const
 	{
 		const std::uint64_t commandRevision = mCommands != nullptr ? mCommands->getStateRevision() : 0;
@@ -129,8 +147,21 @@ namespace GL_EDITOR
 
 	bool EditorDocument::buildProjectedAsset(Asset& out, std::string* error) const
 	{
-		(void)error;
+		++mFullExportCount;
 		out = sceneAsset();
+
+		// A01 / ISS-W07: in a World-authority session the export baseline is the
+		// committed World, not the last formally saved rows. A pending
+		// invalidation keeps the old copy byte-identical instead of writing a
+		// guessed document asset.
+		if (mCommittedStatePending)
+		{
+			if (error != nullptr)
+			{
+				*error = "committed-state-unavailable: the committed World state of this session is no longer available";
+			}
+			return false;
+		}
 
 		// Rows that are present in the document asset again (a restored or
 		// re-imported row) are no longer deleted rows.
@@ -188,7 +219,19 @@ namespace GL_EDITOR
 			}
 		}
 
-		if (mProject)
+		if (mCommittedState)
+		{
+			std::string stateError;
+			if (!mCommittedState(out, &stateError))
+			{
+				if (error != nullptr)
+				{
+					*error = "committed-state-unavailable: " + (stateError.empty() ? std::string("the committed World state could not be read") : stateError);
+				}
+				return false;
+			}
+		}
+		else if (mProject)
 		{
 			mProject(out);
 		}
@@ -459,6 +502,17 @@ namespace GL_EDITOR
 			if (error) *error = "PreviewActive: finish or cancel the active edit before saving";
 			return false;
 		}
+		if (mSaveQuarantined)
+		{
+			// A02: a session whose reload finished with warnings is quarantined;
+			// writing it out would persist an uncertain state.
+			if (error)
+			{
+				*error = "SaveQuarantined: input is quarantined after a reload warning ("
+					+ mSaveQuarantineReason + "); save is blocked until the session is clean";
+			}
+			return false;
+		}
 		Asset projected;
 		std::string buildError;
 		if (!buildProjectedAsset(projected, &buildError))
@@ -494,6 +548,7 @@ namespace GL_EDITOR
 			receipt.ok = false;
 			receipt.error = message;
 			receipt.path = mSceneDocument.path();
+			mLastSaveReceipt = receipt;
 			if (error != nullptr)
 			{
 				*error = message;
@@ -501,6 +556,13 @@ namespace GL_EDITOR
 			return receipt;
 		};
 		if (error) error->clear();
+		if (mSaveQuarantined)
+		{
+			// A02: same block as exportCommitted, checked again so a stale
+			// candidate cannot slip through a direct commitCandidate() call.
+			return fail("SaveQuarantined: input is quarantined after a reload warning ("
+				+ mSaveQuarantineReason + "); save is blocked until the session is clean");
+		}
 		if (!candidate.valid || candidate.serial == 0 || candidate.serial != mLastExportedSerial)
 		{
 			return fail("invalid-candidate: export the document again before committing");
@@ -522,6 +584,25 @@ namespace GL_EDITOR
 			return fail("stale-state: document changed after the export candidate was produced");
 		}
 
+		// A05: a previous save already replaced this target but its read-back
+		// failed. Do not overwrite potentially valid new bytes with an automatic
+		// retry; the user has to verify the written file first (or choose a
+		// different path).
+		if (mode != EditorSaveMode::Autosave && mWrittenNotVerified && path == mWrittenNotVerifiedPath)
+		{
+			(void)fail("verify-pending-write: '" + path + "' was already written by a save whose read-back failed; verify the file before saving again");
+			// The target is still in the published-but-unverified state from
+			// the earlier attempt; the menu reports that state to the user.
+			receipt.published = true;
+			receipt.writtenNotVerified = true;
+			mLastSaveReceipt = receipt;
+			if (error != nullptr)
+			{
+				*error = receipt.error;
+			}
+			return receipt;
+		}
+
 		// ISS-W05: the file is published first (tmp + replace, refusing when the
 		// target stamp moved). Until that succeeds the document keeps its path,
 		// save point, dirty flag and asset.
@@ -531,6 +612,13 @@ namespace GL_EDITOR
 		{
 			return fail(writeError.empty() ? "cannot write '" + path + "'" : writeError);
 		}
+		// A05: from here on the target file holds the new text; the receipt
+		// records that fact even if the read-back below fails.
+		receipt.published = true;
+		if (mAfterWriteHook)
+		{
+			mAfterWriteHook(path);
+		}
 
 		if (mode == EditorSaveMode::Autosave)
 		{
@@ -538,6 +626,7 @@ namespace GL_EDITOR
 			// dirty change, no recent list, no save hook.
 			receipt.ok = true;
 			receipt.path = path;
+			mLastSaveReceipt = receipt;
 			if (error) error->clear();
 			return receipt;
 		}
@@ -550,8 +639,29 @@ namespace GL_EDITOR
 		std::string openError;
 		if (!loaded.open(path, &openError))
 		{
-			return fail("save verification failed: " + openError);
+			// A05: the file was replaced but is not readable as a document.
+			// Report it explicitly and keep the document state untouched; the
+			// target is blocked for further saves until it is verified.
+			receipt.ok = false;
+			receipt.published = true;
+			receipt.writtenNotVerified = true;
+			receipt.path = path;
+			receipt.error = "published-but-unverified: file was written to '" + path
+				+ "' but could not be read back (" + openError
+				+ "); verify the file before saving again";
+			receipt.warnings.push_back(
+				"PublishedButUnverified: '" + path + "' was written but its read-back failed (" + openError + ")");
+			mWrittenNotVerified = true;
+			mWrittenNotVerifiedPath = path;
+			mLastSaveReceipt = receipt;
+			if (error != nullptr)
+			{
+				*error = receipt.error;
+			}
+			return receipt;
 		}
+		mWrittenNotVerified = false;
+		mWrittenNotVerifiedPath.clear();
 		mSceneDocument = std::move(loaded);
 		std::erase_if(mRemovedObjectRows, [&](const RemovedObjectRow& entry)
 		{
@@ -568,22 +678,113 @@ namespace GL_EDITOR
 		if (mSaved) mSaved(sceneAsset());
 		receipt.ok = true;
 		receipt.path = mSceneDocument.path();
+		mLastSaveReceipt = receipt;
 		if (error) error->clear();
 		return receipt;
 	}
 
+	bool EditorDocument::verifyPendingWrite(std::string* error)
+	{
+		if (!mWrittenNotVerified)
+		{
+			if (error != nullptr) error->clear();
+			return true;
+		}
+		GLengine::Serialization::SceneDocument loaded;
+		std::string openError;
+		if (!loaded.open(mWrittenNotVerifiedPath, &openError))
+		{
+			if (error != nullptr)
+			{
+				*error = "verify-pending-write: '" + mWrittenNotVerifiedPath
+					+ "' is still not readable (" + openError + ")";
+			}
+			return false;
+		}
+		mWrittenNotVerified = false;
+		mWrittenNotVerifiedPath.clear();
+		if (error != nullptr) error->clear();
+		return true;
+	}
+
 	bool EditorDocument::replace(GLengine::Serialization::SceneDocument candidate, std::string* error)
 	{
-		if (mAdopt && !mAdopt(candidate.asset(), error)) return false;
+		// A02: the visible document session (document rows, undo/redo histories,
+		// removed-row ledgers and save bookkeeping) switches to the candidate
+		// BEFORE the World is adopted, and is rolled back verbatim when adoption
+		// is rejected (bad document, stale commit, or a failed lifecycle). This
+		// closes the window where the new World was live next to the old document
+		// and the old history.
+		GLengine::Serialization::SceneDocument oldDocument = std::move(mSceneDocument);
+		std::vector<RemovedObjectRow> oldRemovedObjects = std::move(mRemovedObjectRows);
+		std::vector<RemovedLightRow> oldRemovedLights = std::move(mRemovedLightRows);
+		const std::uint64_t oldLastExportedSerial = mLastExportedSerial;
+		const std::size_t oldSavedDepth = mSavedDepth;
+		const bool oldAutosavePending = mAutosavePending;
+		const bool oldWrittenNotVerified = mWrittenNotVerified;
+		std::string oldWrittenNotVerifiedPath = std::move(mWrittenNotVerifiedPath);
+		const EditorSaveReceipt oldReceipt = mLastSaveReceipt;
+		CommittedStateProvider oldCommittedState = std::move(mCommittedState);
+		const bool oldCommittedStatePending = mCommittedStatePending;
+		const bool oldSaveQuarantined = mSaveQuarantined;
+		std::string oldSaveQuarantineReason = std::move(mSaveQuarantineReason);
+		EditCommandStack::Snapshot oldCommandState{};
+		if (mCommands != nullptr) oldCommandState = mCommands->detachState();
+		EditTransactionLog::Snapshot oldTransactionState{};
+		if (mTransactions != nullptr) oldTransactionState = mTransactions->snapshotState();
+
+		// The new document session becomes the visible state before adoption.
 		mSceneDocument = std::move(candidate);
 		clearRemovedRows();
 		mLastExportedSerial = 0;
-		if (mTransactions) mTransactions->clear();
-		if (mCommands) mCommands->clear();
+		if (mTransactions != nullptr) mTransactions->clear();
+		if (mCommands != nullptr) mCommands->clear();
 		mSavedDepth = 0;
 		mAutosavePending = false;
+		// A01: a successful replace starts a new document session; the previous
+		// session's committed-state provider must not leak into it.
+		mCommittedState = {};
+		mCommittedStatePending = false;
+		// A05: a replaced document session drops any pending unverified write
+		// block; the hook seam is scenario configuration and stays installed.
+		mWrittenNotVerified = false;
+		mWrittenNotVerifiedPath.clear();
+		mLastSaveReceipt = {};
+		mSaveQuarantined = false;
+		mSaveQuarantineReason.clear();
+
+		std::string adoptError;
+		if (mAdopt && !mAdopt(mSceneDocument.asset(), &adoptError))
+		{
+			// Adoption was rejected: the World was not exchanged (or the
+			// transaction rolled itself back), so restore the old session.
+			mSceneDocument = std::move(oldDocument);
+			mRemovedObjectRows = std::move(oldRemovedObjects);
+			mRemovedLightRows = std::move(oldRemovedLights);
+			mLastExportedSerial = oldLastExportedSerial;
+			mSavedDepth = oldSavedDepth;
+			mAutosavePending = oldAutosavePending;
+			mWrittenNotVerified = oldWrittenNotVerified;
+			mWrittenNotVerifiedPath = std::move(oldWrittenNotVerifiedPath);
+			mLastSaveReceipt = oldReceipt;
+			mCommittedState = std::move(oldCommittedState);
+			mCommittedStatePending = oldCommittedStatePending;
+			mSaveQuarantined = oldSaveQuarantined;
+			mSaveQuarantineReason = std::move(oldSaveQuarantineReason);
+			if (mCommands != nullptr) mCommands->restoreState(std::move(oldCommandState));
+			if (mTransactions != nullptr) mTransactions->restoreState(std::move(oldTransactionState));
+			if (error != nullptr) *error = adoptError.empty() ? "adopt failed" : adoptError;
+			return false;
+		}
+		if (error != nullptr) error->clear();
 		addRecentPath(path());
 		return true;
+	}
+
+	void EditorDocument::setSaveQuarantined(bool quarantined, std::string reason)
+	{
+		mSaveQuarantined = quarantined;
+		mSaveQuarantineReason = quarantined ? std::move(reason) : std::string{};
 	}
 
 	bool EditorDocument::newDocument(const std::string& name, std::string* error)

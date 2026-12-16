@@ -92,6 +92,7 @@ bool sceneWorldMatrix{ false };
 		bool sceneEditorCommands{ false };
 		bool sceneEditorBatchEdit{ false };
 		bool sceneWorldAuthority{ false };
+		bool sceneWorldAuthorityPerf{ false };
 	};
 
 	constexpr unsigned int kDeferredPbrOptions =
@@ -168,6 +169,7 @@ bool sceneWorldMatrix{ false };
 		{ .argument = "--verify-editor-batch-edit", .capturePath = "out/editor_batch_edit_verification.ppm", .sceneEditorBatchEdit = true },
 		{ .argument = "--verify-scene-reload-failure", .capturePath = "out/scene_reload_failure_verification.ppm", .sceneReloadFailure = true },
 		{ .argument = "--verify-world-authority", .capturePath = "out/world_authority_verification.ppm", .sceneWorldAuthority = true },
+		{ .argument = "--verify-world-authority-perf", .capturePath = "out/world_authority_perf_verification.ppm", .sceneWorldAuthorityPerf = true },
 		{ "--verify-solar-system", "out/solar_system_verification.ppm", OptionSolarSystemScene },
 		{ "--verify-solar-system-earth", "out/solar_system_earth_verification.ppm", OptionSolarSystemScene | OptionSolarSystemEarthFocus },
 		{ "--verify-solar-system-jupiter", "out/solar_system_jupiter_verification.ppm", OptionSolarSystemScene | OptionSolarSystemJupiterFocus },
@@ -337,6 +339,7 @@ scene.enableSceneWorldMatrix |= mode.sceneWorldMatrix;
 		scene.enableEditorCommands |= mode.sceneEditorCommands;
 		scene.enableEditorBatchEdit |= mode.sceneEditorBatchEdit;
 		scene.enableWorldAuthority |= mode.sceneWorldAuthority;
+		scene.enableWorldAuthorityPerf |= mode.sceneWorldAuthorityPerf;
 	}
 
 	bool applyRequestedRuntimeVerificationModes(

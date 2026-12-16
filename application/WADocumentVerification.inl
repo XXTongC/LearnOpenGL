@@ -15,8 +15,10 @@ bool reportWADocument(GLframework::AppRuntimeContext& context)
 	using GL_EDITOR::EditorAutosaveConfig;
 	using GL_EDITOR::EditorDocument;
 	using GL_EDITOR::EditorExportCandidate;
+	using GL_EDITOR::EditorFileActionResult;
 	using GL_EDITOR::EditorSaveMode;
 	using GL_EDITOR::EditorSaveReceipt;
+	using GL_EDITOR::performSave;
 	using GL_EDITOR::EditCommandStack;
 	using GL_EDITOR::EditTransactionLog;
 	using GLengine::Serialization::ProjectPaths;
@@ -158,6 +160,12 @@ bool reportWADocument(GLframework::AppRuntimeContext& context)
 	bool autosaveHooksClearedOk = false;
 	bool autosaveRecoveryOk = false;
 	bool autosaveRecoveryFailureOk = false;
+	bool autosaveUnboundPreviewKeepsOld = false;
+	bool autosaveUnboundRecoveryOk = false;
+	bool committedStateInvalidationOk = false;
+	// A05: published-but-unverified save path.
+	bool a05PublishedOk = false;
+	bool a05WriteBeforePublishOk = false;
 	SceneAsset baselineAsset{};
 
 	EditCommandStack stack{};
@@ -168,8 +176,22 @@ bool reportWADocument(GLframework::AppRuntimeContext& context)
 		GL_EDITOR::captureWorldTransformsIntoDocument(world, candidate);
 		GL_EDITOR::captureLightAndCameraFieldsIntoDocument(world, candidate);
 	};
+	// A01 / ISS-W07: the production editor keeps a committed-state provider for
+	// the whole World-authority session (see RuntimeEditorPanelCoordinator.cpp).
+	// Here it reads the same live committed World; releasing the per-frame hooks
+	// must not degrade exports to the stale saved document asset.
+	const EditorDocument::CommittedStateProvider committedState = [&world](SceneAsset& candidate, std::string* stateError)
+	{
+		(void)stateError;
+		GL_EDITOR::captureWorldTransformsIntoDocument(world, candidate);
+		GL_EDITOR::captureLightAndCameraFieldsIntoDocument(world, candidate);
+		return true;
+	};
 	document.setRuntimeHooks(project, {}, [&previewFlag]() { return previewFlag; }, {});
 	document.newDocument("WA Document Probe");
+	// A new document session invalidates the previous session's provider; the
+	// editor registers the provider for the new session right after the switch.
+	document.setCommittedStateProvider(committedState);
 	{
 		SceneAssetLight lightRow{};
 		lightRow.id = 1;
@@ -623,15 +645,118 @@ bool reportWADocument(GLframework::AppRuntimeContext& context)
 			&& readAll(autosavePath) == copyBefore
 			&& document.isDirty();
 
-		// Runtime hooks released: the autosave is still the committed document.
+		// A01: the independent expected state of the committed World (not the
+		// stale document asset): rename + 3 objects + 1 light + ids/structure.
+		const auto expectedLatestState = [&](const SceneAsset& copy)
+		{
+			return copy.name == onDisk.name
+				&& copy.name == "WA Document Probe"
+				&& copy.objects.size() == 3
+				&& copy.objects[0].id == 1 && copy.objects[0].name == "Root" && copy.objects[0].parent == 0
+				&& copy.objects[1].id == 2 && copy.objects[1].name == "Child" && copy.objects[1].parent == 1
+				&& copy.objects[2].id == 3 && copy.objects[2].name == "Sibling Renamed" && copy.objects[2].parent == 0
+				&& copy.lights.size() == 1
+				&& copy.lights[0].id == 1 && copy.lights[0].name == "Key Light"
+				&& copy.lights[0].actorPersistentId == lightActorId
+				&& copy.lights[0].rootPersistentId == lightRootId
+				&& copy.hasIds && copy.ids.nextObject == 4 && copy.ids.nextLight == 2 && copy.ids.nextCamera == 1;
+		};
+
+		// Runtime hooks released: the autosave is still the committed state.
+		// A01: it must equal the latest World expectation, not document.sceneAsset().
 		document.setRuntimeHooks({}, {}, {});
 		const bool plainWrite = autosave.writeAutosave(document, 102.0, &error);
 		SceneAsset plainCopy{};
-		autosaveHooksClearedOk = plainWrite
-			&& SceneAsset::read(autosavePath, plainCopy, &error)
-			&& plainCopy == document.sceneAsset()
+		const bool plainRead = plainWrite && SceneAsset::read(autosavePath, plainCopy, &error);
+		autosaveHooksClearedOk = plainRead
+			&& expectedLatestState(plainCopy)
+			&& plainCopy == expected.asset
+			&& plainCopy == onDisk
 			&& document.isDirty()
 			&& document.path() == pathBefore;
+
+		// A01: while unbound an active preview still cannot overwrite the copy,
+		// and the committed-state provider stays valid with the hooks released.
+		const std::string unboundCopyBefore = readAll(autosavePath);
+		// Keep only the preview predicate bound (as the per-frame editor does):
+		// projection/adoption/saved hooks stay released.
+		document.setRuntimeHooks({}, {}, [&previewFlag]() { return previewFlag; }, {});
+		previewFlag = true;
+		std::string unboundPreviewError;
+		const bool unboundPreviewWrite = autosave.writeAutosave(document, 102.5, &unboundPreviewError);
+		previewFlag = false;
+		document.setRuntimeHooks({}, {}, {});
+		autosaveUnboundPreviewKeepsOld = !unboundPreviewWrite
+			&& unboundPreviewError.find("PreviewActive") != std::string::npos
+			&& readAll(autosavePath) == unboundCopyBefore
+			&& document.isDirty();
+
+		// A01: recover directly from the second copy (the one written after the
+		// hooks were released): name, structure and light binding must be intact
+		// and the recovered document stays dirty without a path.
+		{
+			const std::string secondCopyPath = probeDir + "/autosave_second_copy.scene";
+			ProjectPaths::writeTextAtomically(secondCopyPath, unboundCopyBefore, false);
+			// Keep the real on-disk meta produced by writeAutosave(): point it at
+			// the second (unbound, already projected) copy so recover() reads the
+			// exact bytes the old editor published.
+			std::string metaPath{};
+			{
+				std::error_code dirCode{};
+				for (const std::filesystem::directory_entry& entry :
+					std::filesystem::directory_iterator(config.autosaveDirectory, dirCode))
+				{
+					if (!dirCode && entry.is_regular_file() && entry.path().extension() == ".meta")
+					{
+						metaPath = entry.path().string();
+						break;
+					}
+				}
+			}
+			const std::string savedMetaBytes = readAll(metaPath);
+			const std::string savedSceneBytes = readAll(autosavePath);
+			std::ofstream metaOut(metaPath, std::ios::binary | std::ios::trunc);
+			if (metaOut.is_open())
+			{
+				metaOut << "# Editor autosave marker\n";
+				metaOut << "autosave=1\n";
+				metaOut << "time=" << 102.0 << "\n";
+				metaOut << "path=\n";
+				metaOut << "name=WA Document Probe\n";
+			}
+			metaOut.close();
+			EditTransactionLog secondLog{};
+			EditCommandStack secondStack{};
+			EditorDocument recoveredSecond(&secondLog, &secondStack);
+			std::string secondError;
+			const bool secondRecovered = autosave.recover(recoveredSecond, &secondError);
+			SceneAsset secondExpected{};
+			const bool secondExpectedRead = SceneAsset::read(secondCopyPath, secondExpected, &secondError);
+			autosaveUnboundRecoveryOk = secondExpectedRead && secondRecovered
+				&& recoveredSecond.isDirty()
+				&& !recoveredSecond.hasPath()
+				&& recoveredSecond.sceneAsset() == secondExpected
+				&& expectedLatestState(recoveredSecond.sceneAsset());
+			// Restore the session autosave and its metadata so the remaining V11
+			// recovery check (finalWrite at 103.0) runs as before.
+			ProjectPaths::writeTextAtomically(autosavePath, savedSceneBytes, false);
+			ProjectPaths::writeTextAtomically(metaPath, savedMetaBytes, false);
+			(void)secondCopyPath;
+		}
+
+		// A01: invalidating the committed-state provider (World/session gone) makes
+		// exports fail closed and keeps the previous copy byte-identical.
+		{
+			const std::string copyBeforeInvalidation = readAll(autosavePath);
+			document.invalidateCommittedStateProvider();
+			EditorExportCandidate blocked{};
+			std::string invalidationError;
+			const bool blockedExport = document.exportCommitted(autosavePath, &blocked, &invalidationError);
+			committedStateInvalidationOk = !blockedExport
+				&& invalidationError.find("committed-state-unavailable") != std::string::npos
+				&& readAll(autosavePath) == copyBeforeInvalidation;
+			document.setCommittedStateProvider(committedState);
+		}
 
 		// Source file missing: recovery from the copy yields an unsaved document.
 		document.setRuntimeHooks(project, {}, [&previewFlag]() { return previewFlag; }, {});
@@ -664,13 +789,126 @@ bool reportWADocument(GLframework::AppRuntimeContext& context)
 			&& failedRecovery.sceneAsset().objects.empty();
 	}
 
+	// A05 / ISS-W08: a save whose target was replaced but whose read-back failed
+	// is reported as published-but-unverified, keeps the old document state and
+	// blocks an automatic retry over the new bytes until the file is verified.
+	{
+		EditCommandStack a05Stack{};
+		EditTransactionLog a05Log{};
+		EditorDocument a05(nullptr, &a05Stack);
+		a05.attachTransactions(&a05Log);
+		a05.newDocument("WA Published Unverified Probe");
+		SceneAssetObject row{};
+		row.id = 1;
+		row.className = "Object";
+		row.name = "First";
+		a05.sceneAsset().objects.push_back(row);
+		const std::string a05Path = probeDir + "/published_unverified.scene";
+		std::string a05Error;
+		const bool firstSave = a05.save(a05Path, &a05Error);
+		const std::string firstText = readAll(a05Path);
+
+		// Edit the document so the next save would write different bytes.
+		SceneAssetObject row2 = row;
+		row2.id = 2;
+		row2.name = "Second";
+		a05.sceneAsset().objects.push_back(row2);
+		a05.markDirty();
+		const std::string oldText = firstText;
+		const std::size_t depthBefore = a05Stack.getDepth();
+		const bool dirtyBefore = a05.isDirty();
+
+		// Simulate "write succeeded, read-back failed": the hook corrupts the
+		// freshly published target before EditorDocument re-opens it.
+		a05.setAfterWriteHook([](const std::string& path)
+		{
+			std::ofstream out(path, std::ios::binary | std::ios::trunc);
+			out << "unreadable-after-write\n";
+		});
+		EditorExportCandidate candidate{};
+		std::string exportError;
+		const bool exported = a05.exportCommitted(a05Path, &candidate, &exportError);
+		const EditorSaveReceipt receipt = a05.commitCandidate(candidate, a05Path, EditorSaveMode::Save, &a05Error);
+		const std::string afterText = readAll(a05Path);
+		const bool publishedButUnverified = exported && !receipt.ok && receipt.published
+			&& receipt.writtenNotVerified && !receipt.error.empty()
+			&& receipt.error.find("published-but-unverified") != std::string::npos
+			&& a05.writtenNotVerified() && a05.writtenNotVerifiedPath() == a05Path
+			&& afterText != oldText && afterText.find("unreadable") != std::string::npos
+			&& a05.path() == a05Path && a05.isDirty() && a05Stack.getDepth() == depthBefore
+			&& a05.sceneAsset().objects.size() == 2;
+		// While the published bytes stay unreadable the block holds: a retry is
+		// refused before the write, so the file is not overwritten a second time,
+		// and the pending target is not reported as verified.
+		std::string retryError;
+		const bool retryBlocked = !a05.save(a05Path, &retryError)
+			&& retryError.find("verify-pending-write") != std::string::npos
+			&& readAll(a05Path) == afterText;
+		std::string verifyError;
+		const bool verifyStillFails = !a05.verifyPendingWrite(&verifyError)
+			&& a05.writtenNotVerified()
+			&& verifyError.find("verify-pending-write") != std::string::npos;
+		// The file menu path reports the same publish state.
+		const EditorFileActionResult menuSave = performSave(a05);
+		const bool menuReportsPublish = !menuSave.ok && menuSave.published && menuSave.writtenNotVerified
+			&& menuSave.error.find("verify-pending-write") != std::string::npos
+			&& readAll(a05Path) == afterText;
+		// Restore a readable document on the target: verification clears the
+		// block and a later save is allowed again.
+		a05.setAfterWriteHook({});
+		ProjectPaths::writeTextAtomically(a05Path, oldText, false);
+		std::string clearedError;
+		const bool verified = a05.verifyPendingWrite(&clearedError) && !a05.writtenNotVerified();
+		const bool saveAfterVerify = a05.save(&clearedError) && a05.isClean();
+		const bool saveAfterVerifyText = readAll(a05Path) != afterText
+			&& readAll(a05Path).find("Second") != std::string::npos;
+		// A new document session drops the pending-write block as well.
+		EditCommandStack replaceStack{};
+		EditorDocument replaced(nullptr, &replaceStack);
+		replaced.newDocument("WA Replaced Probe");
+		replaced.setAfterWriteHook([](const std::string& path)
+		{
+			std::ofstream out(path, std::ios::binary | std::ios::trunc);
+			out << "unreadable-again\n";
+		});
+		std::string replaceError;
+		replaced.save(probeDir + "/published_replace.scene", &replaceError);
+		const bool replaceClearsBlock = replaced.writtenNotVerified() && replaced.newDocument("Fresh", &replaceError)
+			&& !replaced.writtenNotVerified() && replaced.writtenNotVerifiedPath().empty();
+		// Write-before-publish failure never claims "published".
+		{
+			EditCommandStack failStack{};
+			EditorDocument fail(nullptr, &failStack);
+			fail.newDocument("WA Write Before Publish Probe");
+			SceneAssetObject row{}; row.id = 1; row.className = "Object"; row.name = "Kept";
+			fail.sceneAsset().objects.push_back(row);
+			const std::string target = probeDir + "/a05_write_fail.scene";
+			const std::string kept = "old-a05-bytes\n";
+			ProjectPaths::writeTextAtomically(target, kept, false);
+			std::filesystem::create_directories(target + ".tmp", cleanCode);
+			EditorExportCandidate c{};
+			std::string e;
+			const EditorSaveReceipt r = fail.exportCommitted(target, &c, &e)
+				? fail.commitCandidate(c, target, EditorSaveMode::SaveAs, &e)
+				: EditorSaveReceipt{};
+			a05WriteBeforePublishOk = !r.ok && !r.published && !r.writtenNotVerified
+				&& readAll(target) == kept && !fail.writtenNotVerified();
+			std::filesystem::remove_all(target + ".tmp", cleanCode);
+		}
+		a05PublishedOk = publishedButUnverified && retryBlocked && verifyStillFails && menuReportsPublish
+			&& verified && saveAfterVerify && saveAfterVerifyText && replaceClearsBlock
+			&& firstSave;
+	}
+
 	document.setRuntimeHooks({}, {}, {});
 
 	const bool passed = baselineOk && stableExportOk && deleteSaveOk && undoRestoresAssetOk && saveAsReopenOk
 		&& missingBindingOk && duplicateIdOk && tmpWriteFailOk && replaceFailOk && stampChangedOk
 		&& staleStateOk && previewExportOk && doubleCommitOk && targetMismatchOk && emptyPathOk
 		&& autosaveWrittenOk && autosaveStateOk && autosavePreviewKeepsOld && autosaveHooksClearedOk
-		&& autosaveRecoveryOk && autosaveRecoveryFailureOk;
+		&& autosaveRecoveryOk && autosaveRecoveryFailureOk && autosaveUnboundPreviewKeepsOld
+		&& autosaveUnboundRecoveryOk && committedStateInvalidationOk
+		&& a05PublishedOk && a05WriteBeforePublishOk;
 
 	std::string line = "World authority document stats: ";
 	line += field("exportSync", baselineOk);
@@ -694,6 +932,12 @@ bool reportWADocument(GLframework::AppRuntimeContext& context)
 	line += field("autosaveHooksCleared", autosaveHooksClearedOk);
 	line += field("autosaveRecovery", autosaveRecoveryOk);
 	line += field("autosaveRecoveryFailure", autosaveRecoveryFailureOk);
+	line += field("autosaveUnboundProjection", autosaveHooksClearedOk);
+	line += field("autosaveUnboundPreview", autosaveUnboundPreviewKeepsOld);
+	line += field("autosaveUnboundRecovery", autosaveUnboundRecoveryOk);
+	line += field("committedStateInvalidation", committedStateInvalidationOk);
+	line += field("publishedButUnverified", a05PublishedOk);
+	line += field("writeBeforePublishFail", a05WriteBeforePublishOk);
 	line += std::string("passed=") + (passed ? "yes" : "no");
 	reportLine(line);
 	if (!passed)

@@ -58,6 +58,24 @@ namespace GL_RUNTIME
 		// Forgets the last snapshot and restarts frame numbering (verifications
 		// start from a known state; a running application never calls this).
 		static void reset();
+
+		// WA V15 (ISS-W14): observation-only traversal statistics of the display
+		// recorder. checksumSceneGraph is the only per-frame walk of the render
+		// Scene; these counters let the idle-frame probe prove the walk stays
+		// bounded and that no full tree rebuild happens per frame. They never
+		// change what a frame records or draws.
+		struct TraversalStats
+		{
+			std::uint64_t recordedFrames{ 0 };
+			std::uint64_t visitedNodes{ 0 };
+			std::uint64_t childListCopies{ 0 };
+			std::size_t lastFrameNodes{ 0 };
+			std::uint64_t lastFrameChildListCopies{ 0 };
+			double totalRecordUs{ 0.0 };
+			double lastRecordUs{ 0.0 };
+		};
+		static TraversalStats traversalStats();
+		static void resetTraversalStats();
 	};
 
 	class RuntimeFrameRunner

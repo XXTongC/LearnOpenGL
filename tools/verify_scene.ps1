@@ -4,7 +4,7 @@
     Runs the scene-serialization verification modes and fails on any non-passing line.
 
 .DESCRIPTION
-verify_pbr.ps1 keeps owning the 34 rendering modes. This script covers all 35 scene and editor
+verify_pbr.ps1 keeps owning the 34 rendering modes. This script covers all 36 scene and editor
     modes that live in the executable but not in that table (--verify-world-authority is the
     world-authority plan acceptance conductor; see docs/03 and world-authority/docs/06):
         --verify-editor-commands         state identity, save failure/retry, preview and recovery guards
@@ -42,6 +42,7 @@ verify_pbr.ps1 keeps owning the 34 rendering modes. This script covers all 35 sc
         --verify-editor-properties       Light/Camera full-field Inspector closure: schema, pending staging, field commands, save writeback, reopen, undo/redo after save, read-only gate, write-failure rollback (F4-4/F4-5/F4-6/F4-7)
         --verify-editor-batch-edit       multi-selection batch editing: one batch command + one Batch record + one undo step, mixed-type groups, read-only gate, invalid input, stale callbacks, selection gate, Esc, failure rollback, save/reopen (F5-6/S14/S15)
         --verify-world-authority         World-authority plan acceptance (V01-V15): editor / render / document / integration track stats lines and aggregate passed=yes
+        --verify-world-authority-perf    V15 idle-frame probe (ISS-W14): 300 static frames, no full rebuild / full export, per-frame traversal + child-list copy counts
 
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify_scene.ps1
@@ -137,7 +138,8 @@ $checks = @(
     @{ Mode = "--verify-editor-box-selection"; Expect = @("Editor box selection stats:.*passed=yes") },
     @{ Mode = "--verify-editor-commands"; Expect = @("Editor commands stats:.*passed=yes") },
     @{ Mode = "--verify-editor-batch-edit"; Expect = @("Editor batch edit stats:.*passed=yes") }
-    @{ Mode = "--verify-world-authority"; Expect = @("World authority editor stats:.*passed=yes", "World authority render stats:.*passed=yes", "World authority document stats:.*passed=yes", "World authority integration stats:.*passed=yes", "World authority session stats:.*passed=yes", "World authority stats:.*session=yes", "World authority stats:.*passed=yes") }
+    @{ Mode = "--verify-world-authority"; Expect = @("World authority editor stats:.*passed=yes", "World authority render stats:.*passed=yes", "World authority document stats:.*passed=yes", "World authority integration stats:.*passed=yes", "World authority session stats:.*passed=yes", "World authority stats:.*session=yes", "World authority stats:.*passed=yes") },
+    @{ Mode = "--verify-world-authority-perf"; Expect = @("World authority perf stats:.*idleFrames=300.*idleStageDelta=0.*idlePublishDelta=0.*idleVersionDelta=0.*idleFullExports=0.*passed=yes") }
 )
 
 foreach ($check in $checks) {

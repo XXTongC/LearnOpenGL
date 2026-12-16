@@ -75,6 +75,8 @@
 #include "../third_party/glm/gtc/matrix_transform.hpp"
 #include "AppRuntimeContext.h"
 #include "RuntimeEditorLifecycleState.h"
+#include "RuntimeEditorLifecycle.h"
+#include "RuntimeWindowLifecycle.h"
 #include "RuntimeFrameRunner.h"
 #include "RuntimeVerificationArgs.h"
 #include "RuntimeApplicationConfig.h"
@@ -11526,6 +11528,7 @@ namespace
 #include "EditorDocumentVerification.inl"
 #include "EditorBoxSelectionVerification.inl"
 #include "WorldAuthorityVerification.inl"
+#include "WAPerfVerification.inl"
 }
 namespace GL_RUNTIME
 {
@@ -11538,6 +11541,7 @@ namespace GL_RUNTIME
 		if (config.scene.enableAssetExport) reportSceneAssetExport();
 		if (config.scene.enableEditorCommands) reportEditorCommands();
 		if (config.scene.enableWorldAuthority) reportWorldAuthority(context);
+		if (config.scene.enableWorldAuthorityPerf) reportWAPerf(context);
 		if (config.scene.enableAssetLoadPolicy) reportSceneAssetLoadPolicy(context);
 		if (config.scene.enableAssetRoundTrip)
 		{

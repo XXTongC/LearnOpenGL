@@ -616,6 +616,11 @@ bool reportWARender(GLframework::AppRuntimeContext& context)
 	bool cameraParentedRowOk = false;
 	bool cameraInvalidRejectedOk = false;
 	bool cameraRepeatedReloadOk = false;
+	bool a07DeleteSwitchesSlotOk = false;
+	bool a07UndoRestoresSlotOk = false;
+	bool a07DeleteLastRestoresDefaultOk = false;
+	bool a07SaveMatchesProjectionOk = false;
+	bool a07RebuildMatchesSaveOk = false;
 
 	// ==================================================================
 	// W4 (V07/V08): document light/camera rows are the render input, World
@@ -790,7 +795,7 @@ bool reportWARender(GLframework::AppRuntimeContext& context)
 		context.cameraLights.lightDefaultsCaptured = false;
 
 		GL_RUNTIME::DocumentLightProjectionStats projection{};
-		const bool projected = lightWorldCreated && GL_RUNTIME::applyDocumentLights(lightAsset, context, &lightWorld, &projection);
+		const bool projected = lightWorldCreated && GL_RUNTIME::projectCommittedRenderState(context, lightAsset, &lightWorld, &projection);
 
 		bool lightInputOk = projected && projection.defaultsCaptured && projection.directionalRowCount == 2
 			&& projection.activeDirectionalId == 11 && projection.directionalFromDocument
@@ -926,7 +931,7 @@ bool reportWARender(GLframework::AppRuntimeContext& context)
 		const bool reopenBuilt = reopenedOk
 			&& GLengine::Serialization::SceneAssetWorldBuilder::build(reopened, reopenWorld, &reopenBuildStats, &reopenBuildError);
 		GL_RUNTIME::DocumentLightProjectionStats reopenProjection{};
-		const bool reopenProjected = reopenBuilt && GL_RUNTIME::applyDocumentLights(reopened, context, &reopenWorld, &reopenProjection);
+		const bool reopenProjected = reopenBuilt && GL_RUNTIME::projectCommittedRenderState(context, reopened, &reopenWorld, &reopenProjection);
 		bool reopenInputsOk = reopenProjected && reopenProjection.activeDirectionalId == 11
 			&& reopenProjection.activePointIds == expectedActivePointIds
 			&& reopenProjection.pointRowCount == totalPointRows
@@ -967,7 +972,7 @@ bool reportWARender(GLframework::AppRuntimeContext& context)
 			const std::vector<int> expectedAfterDelete(remainingIds.begin(),
 				remainingIds.begin() + std::min<std::size_t>(static_cast<std::size_t>(pointCapacity), remainingIds.size()));
 			GL_RUNTIME::DocumentLightProjectionStats deleteProjection{};
-			const bool deleteProjected = GL_RUNTIME::applyDocumentLights(afterDelete, context, &reopenWorld, &deleteProjection);
+			const bool deleteProjected = GL_RUNTIME::projectCommittedRenderState(context, afterDelete, &reopenWorld, &deleteProjection);
 			lightHandoverOk = deleteProjected && deleteProjection.activePointIds == expectedAfterDelete
 				&& deleteProjection.pointCapacity == pointCapacity
 				&& deleteProjection.pointRowCount == static_cast<int>(remainingIds.size())
@@ -1006,7 +1011,7 @@ bool reportWARender(GLframework::AppRuntimeContext& context)
 			GLengine::Serialization::SceneAsset noLightsAsset = reopened;
 			noLightsAsset.lights.clear();
 			GL_RUNTIME::DocumentLightProjectionStats noneProjection{};
-			const bool noneProjected = reopenProjected && GL_RUNTIME::applyDocumentLights(noLightsAsset, context, &reopenWorld, &noneProjection);
+			const bool noneProjected = reopenProjected && GL_RUNTIME::projectCommittedRenderState(context, noLightsAsset, &reopenWorld, &noneProjection);
 			lightDefaultRestoreOk = noneProjected && !noneProjection.directionalFromDocument && noneProjection.activeDirectionalId == 0
 				&& !noneProjection.pointLightsFromDocument && noneProjection.activePointIds.empty()
 				&& noneProjection.directionalRowCount == 0 && noneProjection.pointRowCount == 0
@@ -1248,6 +1253,221 @@ bool reportWARender(GLframework::AppRuntimeContext& context)
 			cameraUnboundBrowseOk = unboundOk && noRowCreated && rowsUntouched;
 		}
 
+		// ---------------- A07: render inputs follow the committed World ----------------
+		// A real EditorDocument session: deleting the light that occupies the
+		// directional slot with a real delete command switches the render slot on
+		// the next projection (before any save); undo restores it; deleting the
+		// remaining lights restores the captured default rig. The saved document
+		// and a fresh rebuild of its text agree with the projection.
+		{
+			GLengine::Serialization::SceneAsset a07Asset{};
+			a07Asset.schema = "engine.scene";
+			a07Asset.version = GLengine::Serialization::SceneAsset::kVersion;
+			a07Asset.lights.push_back(makeLightRow(1, "DirectionalLight", "A07 Sun One", GLengine::Vector3{ 0.0f, 5.0f, 0.0f }, 5.0f));
+			a07Asset.lights.push_back(makeLightRow(2, "DirectionalLight", "A07 Sun Two", GLengine::Vector3{ 1.0f, 5.0f, 0.0f }, 2.5f));
+			a07Asset.lights.push_back(makeLightRow(3, "PointLight", "A07 Point", GLengine::Vector3{ 0.0f, 1.0f, 1.0f }, 1.5f));
+
+			std::error_code a07Code{};
+			const std::string a07Path = "out/wa_render_a07.scene";
+			const std::string a07SavedPath = "out/wa_render_a07_saved.scene";
+			std::filesystem::remove(a07Path, a07Code);
+			std::filesystem::remove(a07SavedPath, a07Code);
+			a07Code.clear();
+			std::string a07WriteError{};
+			const bool a07Written = a07Asset.write(a07Path, &a07WriteError);
+
+			GLengine::World a07World("WA A07 Projection World");
+			GLengine::Serialization::SceneAssetBuildStats a07BuildStats{};
+			std::string a07BuildError{};
+			const bool a07Built = GLengine::Serialization::SceneAssetWorldBuilder::build(a07Asset, a07World, &a07BuildStats, &a07BuildError);
+
+			GL_EDITOR::EditTransactionLog a07Log{};
+			GL_EDITOR::EditCommandStack a07Stack{};
+			GL_EDITOR::EditorDocument a07Doc(&a07Log, &a07Stack);
+			a07Doc.setRuntimeHooks(
+				[&a07World](GLengine::Serialization::SceneAsset& candidate)
+				{
+					GL_EDITOR::captureWorldTransformsIntoDocument(a07World, candidate);
+					(void)GL_EDITOR::captureLightAndCameraFieldsIntoDocument(a07World, candidate);
+				},
+				[](GLengine::Serialization::SceneAsset&, std::string*) { return true; },
+				[]() { return false; },
+				[](const GLengine::Serialization::SceneAsset&) {});
+			auto a07Committed = [&a07World](GLengine::Serialization::SceneAsset& candidate, std::string*) -> bool
+			{
+				GL_EDITOR::captureWorldTransformsIntoDocument(a07World, candidate);
+				(void)GL_EDITOR::captureLightAndCameraFieldsIntoDocument(a07World, candidate);
+				return true;
+			};
+			a07Doc.setCommittedStateProvider(a07Committed);
+			const bool a07DocOpened = a07Written && a07Built && a07WriteError.empty() && a07BuildError.empty()
+				&& a07Doc.open(a07Path);
+
+			// Captured defaults of this isolated frame: one default directional
+			// light and no default point lights.
+			const auto a07DefaultDir = std::make_shared<GLframework::DirectionalLight>();
+			a07DefaultDir->setIntensity(0.125f);
+			context.cameraLights.dirLight = a07DefaultDir;
+			context.cameraLights.defaultDirLight = a07DefaultDir;
+			context.cameraLights.pointLights.clear();
+			context.cameraLights.defaultPointLights.clear();
+			context.cameraLights.lightDefaultsCaptured = true;
+
+			const auto a07ActorFor = [&a07World](int id) -> GLengine::Actor*
+			{
+				GLengine::Level* level = a07World.getPersistentLevel();
+				if (level == nullptr)
+				{
+					return nullptr;
+				}
+				const std::string persistentId = GLengine::Serialization::defaultSceneAssetRootPersistentId("light", id);
+				for (const std::unique_ptr<GLengine::Actor>& actor : level->getActors())
+				{
+					if (actor && actor->getRootComponent() != nullptr && actor->getRootComponent()->getPersistentId() == persistentId)
+					{
+						return actor.get();
+					}
+				}
+				return nullptr;
+			};
+			const auto a07Delete = [&a07World, &a07Stack, &a07ActorFor](int rowId) -> bool
+			{
+				GLengine::Actor* actor = a07ActorFor(rowId);
+				if (actor == nullptr)
+				{
+					return false;
+				}
+				std::string commandError{};
+				std::unique_ptr<GL_EDITOR::EditCommand> command = GL_EDITOR::makeDeleteEditorActorCommand(
+					a07World, GL_EDITOR::sharedDocumentGeneration(), *actor, nullptr, &commandError);
+				if (!command)
+				{
+					return false;
+				}
+				const GL_EDITOR::CommandApplyResult result = a07Stack.push(std::move(command));
+				return result.ok;
+			};
+			const auto a07Project = [&context, &a07Doc, &a07World](GL_RUNTIME::DocumentLightProjectionStats& stats) -> bool
+			{
+				stats = GL_RUNTIME::DocumentLightProjectionStats{};
+				return GL_RUNTIME::applyEditorCommittedRenderState(context, a07Doc.sceneAsset(), &a07World, &stats);
+			};
+			const auto a07SlotReason = [](const GL_RUNTIME::DocumentLightProjectionStats& stats, int id) -> std::string
+			{
+				for (const GL_RUNTIME::DocumentLightSlot& slot : stats.slots)
+				{
+					if (slot.id == id)
+					{
+						return slot.reason;
+					}
+				}
+				return std::string{};
+			};
+
+			// Frame before any edit: both directional rows exist, row 1 owns the
+			// single directional slot, row 3 is the only point light; everything is
+			// document-driven.
+			GL_RUNTIME::DocumentLightProjectionStats a07Stats{};
+			const bool a07Initial = a07DocOpened && a07Project(a07Stats)
+				&& a07Stats.directionalRowCount == 2 && a07Stats.activeDirectionalId == 1 && a07Stats.directionalFromDocument
+				&& a07Stats.pointRowCount == 1 && a07Stats.activePointIds.size() == 1 && a07Stats.activePointIds[0] == 3
+				&& a07Stats.pointLightsFromDocument
+				&& lightComponentAt(a07World, 1) != nullptr && context.cameraLights.dirLight == lightComponentAt(a07World, 1)->getLight()
+				&& lightComponentAt(a07World, 3) != nullptr && context.cameraLights.pointLights.size() == 1
+				&& context.cameraLights.pointLights[0] == lightComponentAt(a07World, 3)->getLight();
+
+			// Delete the active directional light with a real command: the next
+			// render projection switches to the second directional light without
+			// any save/apply step. The deleted row is kept but inactive ("missing").
+			const bool a07DeletedOne = a07Delete(1) && a07Stack.getDepth() == 1 && a07Doc.isDirty();
+			GL_RUNTIME::DocumentLightProjectionStats a07AfterDelete{};
+			const bool a07Switched = a07DeletedOne && a07Project(a07AfterDelete)
+				&& a07AfterDelete.directionalRowCount == 2 && a07AfterDelete.activeDirectionalId == 2
+				&& a07AfterDelete.directionalFromDocument
+				&& lightComponentAt(a07World, 1) == nullptr && lightComponentAt(a07World, 2) != nullptr
+				&& context.cameraLights.dirLight == lightComponentAt(a07World, 2)->getLight()
+				&& a07SlotReason(a07AfterDelete, 1) == "missing-light"
+				&& a07SlotReason(a07AfterDelete, 2).empty() && a07SlotReason(a07AfterDelete, 3).empty()
+				&& context.cameraLights.pointLights.size() == 1;
+
+			// Undo restores the World actor and the slot; redo returns to the
+			// committed World state.
+			const bool a07Undone = a07Stack.undo() && a07Stack.getDepth() == 0 && a07Doc.isClean();
+			GL_RUNTIME::DocumentLightProjectionStats a07AfterUndo{};
+			const bool a07Restored = a07Undone && a07Project(a07AfterUndo)
+				&& a07AfterUndo.activeDirectionalId == 1 && a07AfterUndo.directionalFromDocument
+				&& lightComponentAt(a07World, 1) != nullptr && context.cameraLights.dirLight == lightComponentAt(a07World, 1)->getLight();
+			const bool a07Redone = a07Delete(1) && a07Stack.getDepth() == 1 && a07Doc.isDirty();
+			GL_RUNTIME::DocumentLightProjectionStats a07AfterRedo{};
+			const bool a07RedoSwitched = a07Redone && a07Project(a07AfterRedo)
+				&& a07AfterRedo.activeDirectionalId == 2 && a07AfterRedo.directionalFromDocument;
+
+			// Delete the remaining directional light: no document directional left,
+			// the captured default directional light is restored.
+			const bool a07DeletedTwo = a07Delete(2) && a07Stack.getDepth() == 2;
+			GL_RUNTIME::DocumentLightProjectionStats a07NoDir{};
+			const bool a07NoDirectional = a07DeletedTwo && a07Project(a07NoDir)
+				&& !a07NoDir.directionalFromDocument && a07NoDir.activeDirectionalId == 0
+				&& context.cameraLights.dirLight == a07DefaultDir
+				&& a07NoDir.activePointIds.size() == 1 && a07NoDir.activePointIds[0] == 3;
+
+			// Delete the last light (point): the captured default point set (empty)
+			// is restored; all three rows are inactive and diagnosed.
+			const bool a07DeletedThree = a07Delete(3) && a07Stack.getDepth() == 3;
+			GL_RUNTIME::DocumentLightProjectionStats a07NoLights{};
+			const bool a07DefaultsRestored = a07DeletedThree && a07Project(a07NoLights)
+				&& a07NoLights.directionalRowCount == 2 && a07NoLights.pointRowCount == 1
+				&& a07NoLights.slots.size() == 3
+				&& !a07NoLights.directionalFromDocument && a07NoLights.activeDirectionalId == 0
+				&& !a07NoLights.pointLightsFromDocument && a07NoLights.activePointIds.empty()
+				&& context.cameraLights.dirLight == a07DefaultDir && context.cameraLights.pointLights.empty()
+				&& a07SlotReason(a07NoLights, 1) == "missing-light" && a07SlotReason(a07NoLights, 2) == "missing-light"
+				&& a07SlotReason(a07NoLights, 3) == "missing-light"
+				&& lightComponentAt(a07World, 1) == nullptr && lightComponentAt(a07World, 2) == nullptr
+				&& lightComponentAt(a07World, 3) == nullptr;
+
+			// Save the edited session: the committed-state projection drops the
+			// deleted rows from the file, and a fresh World built from the saved
+			// text projects the same render inputs (defaults restored).
+			std::string a07SaveError{};
+			const bool a07Saved = a07DefaultsRestored && a07Doc.save(a07SavedPath, &a07SaveError) && a07Doc.isClean();
+			GLengine::Serialization::SceneDocument a07Reloaded{};
+			std::string a07ReloadError{};
+			const bool a07ReloadedOk = a07Saved && a07Reloaded.open(a07SavedPath, &a07ReloadError);
+			const bool a07RowsDropped = a07ReloadedOk && a07Reloaded.asset().lights.empty()
+				&& a07Reloaded.asset().objects.empty();
+			GLengine::World a07RebuiltWorld("WA A07 Rebuilt World");
+			GLengine::Serialization::SceneAssetBuildStats a07RebuildBuildStats{};
+			std::string a07RebuildBuildError{};
+			const bool a07Rebuilt = a07RowsDropped
+				&& GLengine::Serialization::SceneAssetWorldBuilder::build(a07Reloaded.asset(), a07RebuiltWorld, &a07RebuildBuildStats, &a07RebuildBuildError);
+			GL_RUNTIME::DocumentLightProjectionStats a07RebuiltStats{};
+			const bool a07RebuildProjects = a07Rebuilt
+				&& GL_RUNTIME::applyEditorCommittedRenderState(context, a07Reloaded.asset(), &a07RebuiltWorld, &a07RebuiltStats)
+				&& a07RebuiltStats.directionalRowCount == 0 && a07RebuiltStats.pointRowCount == 0
+				&& a07RebuiltStats.slots.empty()
+				&& !a07RebuiltStats.directionalFromDocument && a07RebuiltStats.activeDirectionalId == 0
+				&& !a07RebuiltStats.pointLightsFromDocument && a07RebuiltStats.activePointIds.empty()
+				&& context.cameraLights.dirLight == a07DefaultDir && context.cameraLights.pointLights.empty();
+
+			a07DeleteSwitchesSlotOk = a07Initial && a07Switched;
+			a07UndoRestoresSlotOk = a07Restored && a07RedoSwitched;
+			a07DeleteLastRestoresDefaultOk = a07NoDirectional && a07DefaultsRestored;
+			a07SaveMatchesProjectionOk = a07Saved && a07ReloadedOk && a07RowsDropped && a07Reloaded.asset().lights.empty();
+			a07RebuildMatchesSaveOk = a07RebuildProjects;
+
+			std::cout << "[WA render A07] opened=" << yesNo(a07DocOpened) << " initial=" << yesNo(a07Initial)
+				<< " deleted=" << yesNo(a07DeletedOne) << " switched=" << yesNo(a07Switched)
+				<< " undone=" << yesNo(a07Undone) << " restored=" << yesNo(a07Restored) << " redone=" << yesNo(a07Redone)
+				<< " noDirectional=" << yesNo(a07NoDirectional) << " defaultsRestored=" << yesNo(a07DefaultsRestored)
+				<< " afterDelete=" << GL_RUNTIME::describeDocumentLightProjection(a07AfterDelete)
+				<< " noDir=" << GL_RUNTIME::describeDocumentLightProjection(a07NoDir) << "\n";
+			std::cout << "[WA render A07 save] saved=" << yesNo(a07Saved) << " saveError='" << a07SaveError
+				<< "' reloaded=" << yesNo(a07ReloadedOk) << " rowsDropped=" << yesNo(a07RowsDropped)
+				<< " rebuilt=" << yesNo(a07Rebuilt) << " rebuildProjects=" << yesNo(a07RebuildProjects)
+				<< " rebuildError='" << a07ReloadError << "'\n";
+		}
+
 		// Restore the runtime camera/light state the other tracks came with.
 		context.cameraLights = savedCameraLights;
 	}
@@ -1261,7 +1481,9 @@ bool reportWARender(GLframework::AppRuntimeContext& context)
 		&& lightInputFromWorldOk && lightEditUndoOk && lightCapacityOk && lightSlotHandoverOk
 		&& lightDefaultRestoreOk && lightSlotsReportedOk && lightSaveReopenOk
 		&& cameraBoundCaptureOk && cameraAspectDisplayOnlyOk && cameraUnboundBrowseOk
-		&& cameraInactiveEditOk && cameraParentedRowOk && cameraInvalidRejectedOk && cameraRepeatedReloadOk;
+		&& cameraInactiveEditOk && cameraParentedRowOk && cameraInvalidRejectedOk && cameraRepeatedReloadOk
+		&& a07DeleteSwitchesSlotOk && a07UndoRestoresSlotOk && a07DeleteLastRestoresDefaultOk
+		&& a07SaveMatchesProjectionOk && a07RebuildMatchesSaveOk;
 
 	reportLine(std::string("World authority render stats: matrixConvention=") + yesNo(matrixConventionOk)
 		+ ", emptyParentTransform=" + yesNo(emptyParentTransformOk)
@@ -1298,6 +1520,11 @@ bool reportWARender(GLframework::AppRuntimeContext& context)
 		+ ", cameraParentedRow=" + yesNo(cameraParentedRowOk)
 		+ ", cameraInvalidRejected=" + yesNo(cameraInvalidRejectedOk)
 		+ ", cameraRepeatedReload=" + yesNo(cameraRepeatedReloadOk)
+		+ ", a07DeleteSwitchesSlot=" + yesNo(a07DeleteSwitchesSlotOk)
+		+ ", a07UndoRestoresSlot=" + yesNo(a07UndoRestoresSlotOk)
+		+ ", a07DeleteLastRestoresDefault=" + yesNo(a07DeleteLastRestoresDefaultOk)
+		+ ", a07SaveMatchesProjection=" + yesNo(a07SaveMatchesProjectionOk)
+		+ ", a07RebuildMatchesSave=" + yesNo(a07RebuildMatchesSaveOk)
 		+ ", passed=" + yesNo(passed));
 	if (!passed)
 	{

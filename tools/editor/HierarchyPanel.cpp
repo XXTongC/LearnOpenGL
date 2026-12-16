@@ -5,6 +5,7 @@
 #include "EditorSelectionState.h"
 #include "EditorStructureCommands.h"
 #include "WorldAuthority.h"
+#include "../sceneSetup/WorldSceneBuilder.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -387,7 +388,8 @@ namespace
 			// never selected without a current-frame identity hit.
 			const GL_EDITOR::WorldCommitStamp treeCommit = GL_EDITOR::makeWorldCommitStamp(
 				GL_EDITOR::sharedDocumentGeneration(),
-				context.editCommands
+				context.editCommands,
+				GL_SCENE::worldProjectionVersion()
 			);
 			const GL_EDITOR::HierarchySelectionApplyResult applied = GL_EDITOR::applyHierarchyActorSelection(
 				GL_EDITOR::displayedWorldIndex(),
@@ -529,7 +531,8 @@ namespace
 					// live selection target bound to its owning actor.
 					const GL_EDITOR::WorldCommitStamp treeCommit = GL_EDITOR::makeWorldCommitStamp(
 						GL_EDITOR::sharedDocumentGeneration(),
-						context.editCommands
+						context.editCommands,
+						GL_SCENE::worldProjectionVersion()
 					);
 					const GL_EDITOR::HierarchySelectionApplyResult applied = GL_EDITOR::applyHierarchyComponentSelection(
 						GL_EDITOR::displayedWorldIndex(),

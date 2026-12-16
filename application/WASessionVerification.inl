@@ -359,6 +359,263 @@ bool reportWASession(GLframework::AppRuntimeContext& context)
 	}
 	check(generationCancelOk, "generation swap cancels pending click and camera drag, invalidates pick frame and swallows release");
 
+	// --- 7) A02: the document session (rows + both edit histories) switches to
+	//        the new candidate before the World is adopted. Observed from the
+	//        real file-menu chain (performOpenDocument -> open -> replace ->
+	//        adopt hook -> reloadEditorSceneFromDocument) during endPlay and
+	//        beginPlay: document, histories, selection generation and the
+	//        replacement World are all the new ones. A session edit between
+	//        prepare and commit is rejected as StaleCommit and the previous
+	//        document, histories, World and generation are restored verbatim.
+	//        A warning receipt's quarantine gates editor input and save until
+	//        the next clean open/commit. -----------------------------------
+	bool a02OrderOk = false;
+	bool a02StaleRollbackOk = false;
+	bool a02SaveGateOk = false;
+	bool a02EditGateOk = false;
+	{
+		std::error_code a02Code{};
+		const std::string a02Dir = "out/wa_session_a02";
+		std::filesystem::remove_all(a02Dir, a02Code);
+		a02Code.clear();
+		std::filesystem::create_directories(a02Dir, a02Code);
+
+		const auto a02Write = [&makeSessionDocument](const char* id, const char* lightName, const char* cameraName,
+			float lightIntensity, float cameraX, float cameraFov, const std::string& path) -> bool
+		{
+			SceneAsset document = makeSessionDocument(id, lightName, cameraName, lightIntensity, cameraX, cameraFov);
+			document.schema = "engine.scene";
+			document.version = SceneAsset::kVersion;
+			std::string writeError{};
+			return document.write(path, &writeError);
+		};
+		const std::string a02PathA = a02Dir + "/a02_a.scene";
+		const std::string a02PathB = a02Dir + "/a02_b.scene";
+		const std::string a02PathC = a02Dir + "/a02_c.scene";
+		const std::string a02PathSaved = a02Dir + "/a02_saved.scene";
+		const std::string a02PathAfterWarning = a02Dir + "/a02_after_warning.scene";
+		const bool a02FilesOk = a02Write("wa-session-a02-a", "A02 Light A", "A02 Camera A", 3.0f, 6.0f, 50.0f, a02PathA)
+			&& a02Write("wa-session-a02-b", "A02 Light B", "A02 Camera B", 1.25f, -2.5f, 44.0f, a02PathB)
+			&& a02Write("wa-session-a02-c", "A02 Light C", "A02 Camera C", 4.5f, 4.5f, 38.0f, a02PathC);
+
+		GL_EDITOR::SelectionContext a02Selection{};
+		GL_EDITOR::EditCommandStack a02Stack{};
+		GL_EDITOR::EditTransactionLog a02Log{};
+		GL_EDITOR::EditorDocument a02Doc(&a02Log, &a02Stack);
+		const bool a02DocStarted = a02Doc.open(a02PathA)
+			&& a02Doc.isClean() && a02Doc.sceneAsset().id == "wa-session-a02-a" && a02Doc.path() == a02PathA;
+		a02Log.recordVec3("A02 Probe", "Transform", 0, 0, nullptr, "position", glm::vec3(0.0f), glm::vec3(1.0f, 2.0f, 3.0f));
+		const bool a02HistoryBefore = a02Log.getDepth() == 1 && a02Log.isDirty() && a02Doc.isDirty();
+		const std::uint64_t a02GenerationBefore = GL_EDITOR::sharedDocumentGeneration();
+		const GLengine::World* a02WorldBeforeOpen = engine->activeWorld();
+
+		// 7a) Real chain: open B through performOpenDocument with the adopt hook
+		//     and the lifecycle observer wired like the editor coordinator.
+		bool a02AdoptOrderOk = false;
+		bool a02AdoptReloadOk = false;
+		std::uint64_t a02ReloadGeneration = 0;
+		int a02LifecyclePhases = 0;
+		bool a02LifecycleConsistent = true;
+		GL_RUNTIME::setEditorReloadVerificationHooks(GL_RUNTIME::EditorReloadVerificationHooks{
+			[&](const char* phase)
+			{
+				++a02LifecyclePhases;
+				const bool consistent = a02Doc.sceneAsset().id == "wa-session-a02-b"
+					&& a02Doc.path() == a02PathB
+					&& a02Log.getDepth() == 0 && a02Log.getStateRevision() == 1
+					&& a02Stack.getDepth() == 0
+					&& GL_EDITOR::sharedDocumentGeneration() != a02GenerationBefore
+					&& GL_EDITOR::selectionGeneration(a02Selection) == GL_EDITOR::sharedDocumentGeneration()
+					&& engine->activeWorld() != a02WorldBeforeOpen;
+				a02LifecycleConsistent = a02LifecycleConsistent && consistent;
+				(void)phase;
+			},
+			{}
+		});
+		a02Doc.setRuntimeHooks(
+			[](SceneAsset&) {},
+			[&](SceneAsset& candidate, std::string* error) -> bool
+			{
+				a02AdoptOrderOk = candidate.id == "wa-session-a02-b"
+					&& a02Doc.sceneAsset().id == "wa-session-a02-b"
+					&& a02Doc.path() == a02PathB
+					&& a02Log.getDepth() == 0 && a02Log.getStateRevision() == 1 && !a02Log.isDirty()
+					&& a02Stack.getDepth() == 0 && a02Stack.getStateRevision() == 1
+					&& GL_EDITOR::sharedDocumentGeneration() == a02GenerationBefore
+					&& engine->activeWorld() == a02WorldBeforeOpen;
+				GL_RUNTIME::EditorSessionHistorySource session{};
+				session.commands = &a02Stack;
+				session.transactions = &a02Log;
+				session.selection = &a02Selection;
+				const GL_RUNTIME::SceneDocumentReloadStats reload = GL_RUNTIME::reloadEditorSceneFromDocument(context, candidate, session, true);
+				a02ReloadGeneration = reload.generation;
+				a02AdoptReloadOk = a02AdoptOrderOk && reload.ok && !reload.committedWithWarning
+					&& reload.generation == a02GenerationBefore + 1
+					&& GL_EDITOR::selectionGeneration(a02Selection) == reload.generation
+					&& engine->activeWorld() != a02WorldBeforeOpen
+					&& nearlyEqual(liveCamera->mPosition.x, -2.5f) && nearlyEqual(liveCamera->mPosition.y, 2.0f) && nearlyEqual(liveCamera->mPosition.z, 3.0f)
+					&& perspective() != nullptr && nearlyEqual(perspective()->getFovy(), 44.0f);
+				if (!reload.ok) { if (error != nullptr) *error = reload.error; return false; }
+				return true;
+			},
+			[]() { return false; }
+		);
+		const GL_EDITOR::EditorFileActionResult a02OpenB = GL_EDITOR::performOpenDocument(a02Doc, a02PathB, GL_EDITOR::UnsavedDecision::Discard, nullptr);
+		GL_RUNTIME::setEditorReloadVerificationHooks({});
+		const bool a02AfterOpen = a02OpenB.ok && a02OpenB.error.empty()
+			&& a02Doc.path() == a02PathB && a02Doc.sceneAsset().id == "wa-session-a02-b"
+			&& a02Doc.isClean() && !a02Doc.isDirty() && !a02Doc.saveQuarantined()
+			&& a02Log.getDepth() == 0 && a02Log.getStateRevision() == 1 && !a02Log.isDirty()
+			&& a02Stack.getDepth() == 0 && a02Stack.getStateRevision() == 1
+			&& GL_EDITOR::sharedDocumentGeneration() == a02ReloadGeneration
+			&& a02LifecyclePhases == 4 && a02LifecycleConsistent;
+		a02OrderOk = a02FilesOk && a02DocStarted && a02HistoryBefore && a02AdoptOrderOk && a02AdoptReloadOk && a02AfterOpen;
+
+		// 7b) A session edit between prepare and commit: StaleCommit, and the
+		//     old document, histories, World, generation and camera stay.
+		bool a02StaleRejected = false;
+		a02Doc.setRuntimeHooks(
+			[](SceneAsset&) {},
+			[&](SceneAsset& candidate, std::string* error) -> bool
+			{
+				GL_RUNTIME::EditorSessionHistorySource session{};
+				session.commands = &a02Stack;
+				session.transactions = &a02Log;
+				session.selection = &a02Selection;
+				const GL_RUNTIME::SceneDocumentReloadStats reload = GL_RUNTIME::reloadEditorSceneFromDocument(context, candidate, session, true);
+				a02StaleRejected = !reload.ok && reload.staleRejected;
+				if (!reload.ok) { if (error != nullptr) *error = reload.error; return false; }
+				return true;
+			},
+			[]() { return false; }
+		);
+		a02Log.recordVec3("A02 Stale Probe", "Transform", 0, 0, nullptr, "position", glm::vec3(0.0f), glm::vec3(4.0f));
+		const std::size_t a02LogDepthBeforeStale = a02Log.getDepth();
+		const std::uint64_t a02LogRevisionBeforeStale = a02Log.getStateRevision();
+		const std::uint64_t a02LogSerialBeforeStale = a02Log.getOperationSerial();
+		const std::uint64_t a02GenerationBeforeStale = GL_EDITOR::sharedDocumentGeneration();
+		const GLengine::World* a02WorldBeforeStale = engine->activeWorld();
+		GL_RUNTIME::setEditorReloadVerificationHooks(GL_RUNTIME::EditorReloadVerificationHooks{
+			{},
+			[&a02Log]()
+			{
+				// The live session edits itself after prepare recorded the stamp.
+				a02Log.recordVec3("A02 Interleaved Edit", "Transform", 0, 0, nullptr, "position", glm::vec3(0.0f), glm::vec3(7.0f));
+			}
+		});
+		const GL_EDITOR::EditorFileActionResult a02OpenC = GL_EDITOR::performOpenDocument(a02Doc, a02PathC, GL_EDITOR::UnsavedDecision::Discard, nullptr);
+		GL_RUNTIME::setEditorReloadVerificationHooks({});
+		a02StaleRollbackOk = a02LogDepthBeforeStale == 1
+			&& !a02OpenC.ok && a02OpenC.error.find("StaleCommit") != std::string::npos && a02StaleRejected
+			&& a02Doc.path() == a02PathB && a02Doc.sceneAsset().id == "wa-session-a02-b"
+			&& a02Log.getDepth() == a02LogDepthBeforeStale
+			&& a02Log.getStateRevision() == a02LogRevisionBeforeStale
+			&& a02Log.getOperationSerial() == a02LogSerialBeforeStale
+			&& a02Log.isDirty() && a02Doc.isDirty()
+			&& a02Stack.getDepth() == 0
+			&& GL_EDITOR::sharedDocumentGeneration() == a02GenerationBeforeStale
+			&& engine->activeWorld() == a02WorldBeforeStale
+			&& nearlyEqual(liveCamera->mPosition.x, -2.5f) && nearlyEqual(liveCamera->mPosition.y, 2.0f) && nearlyEqual(liveCamera->mPosition.z, 3.0f)
+			&& !a02Doc.saveQuarantined();
+
+		// 7c) Warning quarantine: save/export is refused (with the reason) and
+		//     no bytes are written; the next clean open lifts the block.
+		bool a02SaveBlocked = false;
+		bool a02SaveRecovered = false;
+		{
+			std::string exportError{};
+			GL_EDITOR::EditorExportCandidate blockedCandidate{};
+			const std::uint64_t serialBefore = a02Log.getOperationSerial();
+			a02Doc.setSaveQuarantined(true, "reload-warning-probe");
+			const bool exportRefused = !a02Doc.exportCommitted(a02PathSaved, &blockedCandidate, &exportError)
+				&& exportError.find("SaveQuarantined") != std::string::npos
+				&& exportError.find("reload-warning-probe") != std::string::npos;
+			std::string saveError{};
+			const bool saveRefused = !a02Doc.save(a02PathSaved, &saveError)
+				&& saveError.find("SaveQuarantined") != std::string::npos
+				&& !std::filesystem::exists(a02PathSaved);
+			a02SaveBlocked = exportRefused && saveRefused
+				&& a02Doc.saveQuarantined() && a02Doc.saveQuarantineReason() == "reload-warning-probe"
+				&& a02Log.getOperationSerial() == serialBefore;
+			const GL_EDITOR::EditorFileActionResult openA = GL_EDITOR::performOpenDocument(a02Doc, a02PathA, GL_EDITOR::UnsavedDecision::Discard, nullptr);
+			std::string saveErrorAfter{};
+			a02SaveRecovered = openA.ok && !a02Doc.saveQuarantined()
+				&& a02Doc.save(a02PathSaved, &saveErrorAfter) && std::filesystem::exists(a02PathSaved)
+				&& a02Doc.isClean();
+		}
+		a02SaveGateOk = a02SaveBlocked && a02SaveRecovered;
+
+		// 7d) A real warning receipt (throwing post-commit callback) drives the
+		//     same quarantine state the coordinator's adopt hook installs for
+		//     CommittedWithWarning: editor input and save are refused until a
+		//     clean state is restored.
+		GL_EDITOR::EditorInputRouter a02Router{};
+		a02Router.setCaptureState(GL_EDITOR::EditorInputCaptureState{ false, true, true });
+		GL_EDITOR::PickFrame a02Frame{};
+		a02Frame.valid = true;
+		a02Frame.frameId = 9;
+		a02Frame.documentGeneration = GL_EDITOR::sharedDocumentGeneration();
+		a02Frame.contentWidth = 1280;
+		a02Frame.contentHeight = 720;
+		a02Frame.dpiScale = 1.0f;
+		a02Frame.contentRect = GL_EDITOR::EditorRect{ 0.0, 0.0, 1280.0, 720.0 };
+		a02Frame.contentKey = "a02-probe";
+		a02Router.capturePickFrame(a02Frame);
+		const auto a02BaseDown = a02Router.onPointerDown(GL_EDITOR::EditorPointerButton::Left, 500.0, 400.0, 0);
+		const auto a02BaseUp = a02Router.onPointerUp(GL_EDITOR::EditorPointerButton::Left, 500.0, 400.0, 0);
+		const bool a02RouterBaseline = a02BaseUp.events.size() == 1 && a02Router.clickCount() == 1;
+		(void)a02BaseDown;
+
+		ReloadTransaction a02Tx(context, LoadPolicy::EditorStrict);
+		a02Tx.setPostCommitCallback([]() { throw std::runtime_error("injected post-commit failure"); });
+		const bool a02TxPrepared = a02Tx.prepare(docA, true);
+		const bool a02TxCommitted = a02Tx.commit();
+		const auto& a02TxStats = a02Tx.stats();
+		const bool a02WarningReceipt = a02TxPrepared && a02TxCommitted && a02TxStats.committedWithWarning
+			&& a02TxStats.quarantineRequired && a02TxStats.warning.find("injected post-commit failure") != std::string::npos;
+		bool a02InputDropped = false;
+		bool a02InputRestored = false;
+		bool a02SaveBlockedAfterWarning = false;
+		bool a02SaveRestored = false;
+		if (a02WarningReceipt)
+		{
+			// The two calls the coordinator's adopt hook makes for this receipt.
+			a02Router.setInputQuarantined(a02TxStats.quarantineRequired, a02TxStats.warning);
+			a02Doc.setSaveQuarantined(a02TxStats.quarantineRequired, a02TxStats.warning);
+			const std::uint64_t clicksBefore = a02Router.clickCount();
+			const auto qDown = a02Router.onPointerDown(GL_EDITOR::EditorPointerButton::Left, 500.0, 400.0, 0);
+			const auto qUp = a02Router.onPointerUp(GL_EDITOR::EditorPointerButton::Left, 500.0, 400.0, 0);
+			const auto qWheel = a02Router.onWheel();
+			a02InputDropped = a02Router.inputQuarantined()
+				&& a02Router.inputQuarantineReason().find("injected post-commit failure") != std::string::npos
+				&& a02Router.clickCount() == clicksBefore
+				&& qDown.events.empty() && qUp.events.empty() && qWheel.events.empty()
+				&& qUp.swallowed && qWheel.swallowed;
+			std::string warningSaveError{};
+			GL_EDITOR::EditorExportCandidate warningCandidate{};
+			a02SaveBlockedAfterWarning = a02Doc.saveQuarantined()
+				&& !a02Doc.exportCommitted(a02PathAfterWarning, &warningCandidate, &warningSaveError)
+				&& warningSaveError.find("SaveQuarantined") != std::string::npos
+				&& !std::filesystem::exists(a02PathAfterWarning);
+			a02Router.clearInputQuarantine();
+			a02Doc.setSaveQuarantined(false);
+			const auto rDown = a02Router.onPointerDown(GL_EDITOR::EditorPointerButton::Left, 500.0, 400.0, 0);
+			const auto rUp = a02Router.onPointerUp(GL_EDITOR::EditorPointerButton::Left, 500.0, 400.0, 0);
+			std::string restoredError{};
+			a02InputRestored = !a02Router.inputQuarantined() && rDown.events.size() == 1 && rUp.events.size() == 1
+				&& a02Router.clickCount() == clicksBefore + 1;
+			a02SaveRestored = !a02Doc.saveQuarantined() && a02Doc.save(a02PathAfterWarning, &restoredError)
+				&& std::filesystem::exists(a02PathAfterWarning) && a02Doc.isClean();
+		}
+		a02EditGateOk = a02RouterBaseline && a02WarningReceipt && a02InputDropped && a02InputRestored
+			&& a02SaveBlockedAfterWarning && a02SaveRestored;
+	}
+	check(a02OrderOk, "A02: real open chain switches document + histories before World adoption; endPlay/beginPlay see one new session and selection generation");
+	check(a02StaleRollbackOk, "A02: a session edit between prepare and commit rejects as StaleCommit and restores document, histories, World and generation");
+	check(a02SaveGateOk, "A02: warning quarantine blocks save/export with the reason and writes nothing; a clean open lifts it");
+	check(a02EditGateOk, "A02: a CommittedWithWarning receipt quarantines editor input and save; clearing restores both");
+
+
 	const bool passed = failures.empty();
 	for (const std::string& failure : failures)
 	{
@@ -373,6 +630,10 @@ bool reportWASession(GLframework::AppRuntimeContext& context)
 		+ ", warning=" + yesNo(warningOk && warningNoRollbackOk)
 		+ ", quarantine=" + yesNo(quarantineDropsInputOk && quarantineClearsOk)
 		+ ", generationCancel=" + yesNo(generationCancelOk)
+		+ ", a02Order=" + yesNo(a02OrderOk)
+		+ ", a02StaleRollback=" + yesNo(a02StaleRollbackOk)
+		+ ", a02SaveGate=" + yesNo(a02SaveGateOk)
+		+ ", a02EditGate=" + yesNo(a02EditGateOk)
 		+ ", checks=" + std::to_string(checksPassed) + "/" + std::to_string(checksTotal)
 		+ ", passed=" + yesNo(passed));
 	if (!passed)

@@ -178,7 +178,11 @@
     <ClCompile Include="engine\serialization\ContentHash.cpp" />
     <ClCompile Include="engine\serialization\MaterialFieldRegistry.cpp" />
     <ClCompile Include="application\RuntimeScenePathLayerVerification.cpp" />
-    <ClCompile Include="application\RuntimeSceneGeometrySourceVerification.cpp" />
+    <!-- Verification translation unit (all *Verification.inl tracks): cumulative
+         debug info exceeds the default COFF section limit, so compile bigobj. -->
+    <ClCompile Include="application\RuntimeSceneGeometrySourceVerification.cpp">
+      <AdditionalOptions>/bigobj %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
     <ClCompile Include="engine\SceneComponent.cpp" />
     <ClCompile Include="engine\WorldLegacySceneExporter.cpp" />
     <ClCompile Include="engine\World.cpp" />

@@ -34,5 +34,12 @@ namespace GL_RUNTIME
 		// frame callback, which owns the selection model and pick frame.
 		static void consumeEditorClicks(std::vector<GL_EDITOR::EditorPointerEvent>& out);
 		static void clearEditorClicks();
+
+		// WA rework A04: verification replays real router events through the
+		// same pending-click queue the window callbacks feed. Production never
+		// calls this.
+		static void enqueueEditorClicksForVerification(
+			const std::vector<GL_EDITOR::EditorPointerEvent>& events
+		);
 	};
 }

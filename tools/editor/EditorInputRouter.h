@@ -53,6 +53,11 @@ namespace GL_EDITOR
 		std::array<float, 16> viewMatrix{};
 		std::array<float, 16> projectionMatrix{};
 		std::string contentKey;
+		// WA rework A04: projection version the pick matrices were captured
+		// from (GL_SCENE::worldProjectionVersion() at display time). A click or
+		// box captured against an older projection is rejected as stale even
+		// when the document generation and command state still match.
+		std::uint64_t projectionVersion{ 0 };
 	};
 
 	enum class EditorInputRouterState

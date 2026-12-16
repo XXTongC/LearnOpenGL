@@ -4,7 +4,9 @@
 #include "RuntimeEditorLifecycleState.h"
 #include "AppRuntimeContext.h"
 #include "RuntimeFrameCallbacks.h"
+#include "RuntimeFrameRunner.h"
 #include "RuntimeEditorPanelCoordinator.h"
+#include "RuntimeSceneDocumentReload.h"
 #include "RuntimeSolarSystemUi.h"
 #include "RuntimeSolarSystemVerification.h"
 #include "RuntimeGuiHost.h"
@@ -21,6 +23,7 @@
 #include "../third_party/imgui/imgui.h"
 #include "../tools/editor/DocumentGeneration.h"
 #include "../tools/editor/EditCommand.h"
+#include "../tools/editor/EditorDocument.h"
 #include "../tools/editor/EditorGizmo.h"
 #include "../tools/editor/EditorInputRouter.h"
 #include "../tools/editor/EditorPicking.h"
@@ -28,6 +31,7 @@
 #include "../tools/editor/EditorSelectionState.h"
 #include "../tools/editor/ObjectSelectionModel.h"
 #include "../tools/editor/WorldAuthority.h"
+#include "../tools/sceneSetup/WorldSceneBuilder.h"
 
 #include <cstring>
 
@@ -101,11 +105,28 @@ namespace
 			}
 		}
 		frame.contentKey = "editor-scene";
+		// WA rework A04: the pick frame carries the projection version of the
+		// frame that was actually displayed (the runner records it post-tick,
+		// pre-submit). A projection republish while the same command state
+		// stays current (scene reload, geometry/material swap, ...) therefore
+		// makes every click/box captured against this frame Stale instead of
+		// being resolved against the new projection. Without a display record
+		// (verification or a render path that skips the runner) fall back to
+		// the live projection version.
+		const GL_RUNTIME::RuntimeFrameDisplaySnapshot displaySnapshot =
+			GL_RUNTIME::RuntimeFrameDisplayRecorder::snapshot();
+		frame.projectionVersion = displaySnapshot.valid
+			? displaySnapshot.projectionVersion
+			: GL_SCENE::worldProjectionVersion();
 		if (const GLengine::World* world = context.engineAttachments.engineWorld)
 		{
 			gDisplayedWorldIndex = GL_EDITOR::WorldIndex::build(
 				*world,
-				GL_EDITOR::makeWorldCommitStamp(frame.documentGeneration, &state.editCommands()),
+				GL_EDITOR::makeWorldCommitStamp(
+					frame.documentGeneration,
+					&state.editCommands(),
+					frame.projectionVersion
+				),
 				GL_EDITOR::makeWorldSessionAccess(
 					context.engineAttachments.engineWorldEditable,
 					GL_EDITOR::WorldSceneOrigin::Document,
@@ -132,9 +153,16 @@ namespace
 	// captured when that frame was displayed, then applied to the ordered object
 	// selection (design 2.1 / S08-S10, S16). Events are queued by the window
 	// layer so the platform callback never touches the selection model directly.
+	//
+	// WA rework A04: the displayed-frame WorldIndex is passed in explicitly and
+	// a click/box is only applied when the frame's projection version and the
+	// displayed world commit both still match the live world. Hit, Miss and Box
+	// paths share that gate, so a stale frame can never clear or rewrite the
+	// selection, and a rejected click never reaches the command stack.
 	void applyEditorViewportClicks(
 		GLframework::AppRuntimeContext& context,
-		GL_RUNTIME::RuntimeEditorLifecycleState& state
+		GL_RUNTIME::RuntimeEditorLifecycleState& state,
+		const GL_EDITOR::WorldIndex& displayedIndex
 	)
 	{
 		std::vector<GL_EDITOR::EditorPointerEvent> clicks;
@@ -160,15 +188,32 @@ namespace
 				state.setEditStatus("Pick ignored (stale frame)");
 				continue;
 			}
+			// WA rework A04: the live projection version is the ground truth for
+			// what is on screen now. A frame captured before a projection
+			// republish is stale even when generation, stateRevision and
+			// operationSerial are unchanged; reject it before any hit/miss/box
+			// decision so the selection and history stay untouched.
+			const std::uint64_t liveProjectionVersion = GL_SCENE::worldProjectionVersion();
+			if (frame.projectionVersion != liveProjectionVersion)
+			{
+				state.setEditStatus(click.action == GL_EDITOR::EditorPointerAction::BoxCompleted
+					? "Box selection ignored (stale world projection)"
+					: "Pick ignored (stale world projection)");
+				continue;
+			}
 			const GL_EDITOR::WorldCommitStamp currentWorldCommit = GL_EDITOR::makeWorldCommitStamp(
-				frame.documentGeneration, &state.editCommands());
-			const bool worldIndexBuilt = gDisplayedWorldIndex.built();
+				frame.documentGeneration,
+				&state.editCommands(),
+				liveProjectionVersion
+			);
+			const bool worldIndexBuilt = displayedIndex.built();
+			const bool staleWorldMapping = worldIndexBuilt && !displayedIndex.matchesCommit(currentWorldCommit);
 			const auto scene = context.renderResources.sceneOffScreen();
 			if (click.action == GL_EDITOR::EditorPointerAction::BoxCompleted)
 			{
 				const auto capture = router.captureState();
 				if (capture.uiCaptured || !capture.windowFocused || !capture.contentValid) continue;
-				if (worldIndexBuilt && !gDisplayedWorldIndex.matchesCommit(currentWorldCommit))
+				if (staleWorldMapping)
 				{
 					state.setEditStatus("Box selection ignored (stale world mapping)");
 					continue;
@@ -186,18 +231,21 @@ namespace
 					: "Box selection unchanged");
 				continue;
 			}
+			// WA rework A04: the stale-world gate also covers the Miss / Invalid
+			// path: an old frame's empty-space click must not clear the
+			// selection in a tree that has moved on since the frame was captured.
+			if (staleWorldMapping)
+			{
+				state.setEditStatus("Pick ignored (stale world mapping)");
+				continue;
+			}
 			const auto outcome = GL_EDITOR::pickSceneAt(frame, click.x, click.y, scene);
 			if (outcome.result.status == GL_EDITOR::ResolveStatus::Hit && outcome.object && worldIndexBuilt)
 			{
-				if (!gDisplayedWorldIndex.matchesCommit(currentWorldCommit))
-				{
-					state.setEditStatus("Pick ignored (stale world mapping)");
-					continue;
-				}
 				GL_EDITOR::WorldResolvedTarget mapped{};
 				const GL_EDITOR::WorldPickStamp pickStamp = GL_EDITOR::makeWorldPickStamp(
-					currentWorldCommit, frame.frameId, frame.contentKey);
-				const GL_EDITOR::WorldResolveOutcome mappedOutcome = gDisplayedWorldIndex.fromPick(
+					currentWorldCommit, frame.frameId, frame.contentKey, frame.projectionVersion);
+				const GL_EDITOR::WorldResolveOutcome mappedOutcome = displayedIndex.fromPick(
 					outcome.object.get(), pickStamp, &mapped);
 				if (mappedOutcome == GL_EDITOR::WorldResolveOutcome::Stale)
 				{
@@ -399,8 +447,10 @@ namespace
 		}
 		if (target.writable)
 		{
+			// WA rework A04: the gizmo may only write through a displayed world
+			// mapping whose projection version is still the live one.
 			const GL_EDITOR::WorldCommitStamp currentWorldCommit = GL_EDITOR::makeWorldCommitStamp(
-				GL_EDITOR::sharedDocumentGeneration(), &state.editCommands());
+				GL_EDITOR::sharedDocumentGeneration(), &state.editCommands(), GL_SCENE::worldProjectionVersion());
 			if (!gDisplayedWorldIndex.built() || !gDisplayedWorldIndex.matchesCommit(currentWorldCommit))
 			{
 				target.writable = false;
@@ -408,7 +458,7 @@ namespace
 			else
 			{
 				const GL_EDITOR::WorldPickStamp pickStamp = GL_EDITOR::makeWorldPickStamp(
-					currentWorldCommit, frame.frameId, frame.contentKey);
+					currentWorldCommit, frame.frameId, frame.contentKey, frame.projectionVersion);
 				if (gDisplayedWorldIndex.fromPick(primary.get(), pickStamp, nullptr) != GL_EDITOR::WorldResolveOutcome::Hit)
 				{
 					target.writable = false;
@@ -450,6 +500,19 @@ namespace GL_EDITOR
 
 namespace GL_RUNTIME
 {
+	// WA rework A04: verification replays real EditorInputRouter events queued
+	// by the window layer through the exact production pick/box path. The
+	// displayed-frame index is supplied explicitly because no frame was
+	// rendered (and no window was created) in verification modes.
+	void RuntimeEditorLifecycle::applyQueuedEditorClicksForVerification(
+		GLframework::AppRuntimeContext& context,
+		RuntimeEditorLifecycleState& state,
+		const GL_EDITOR::WorldIndex& displayedIndex
+	)
+	{
+		applyEditorViewportClicks(context, state, displayedIndex);
+	}
+
 	void RuntimeEditorLifecycle::initialize(
 		RuntimeEditorLifecycleState& state,
 		const RuntimeEditorLifecycleConfig& config
@@ -568,7 +631,7 @@ namespace GL_RUNTIME
 					}
 
 					// F5-4b: consume click completions queued by the window layer.
-					applyEditorViewportClicks(context, state);
+					applyEditorViewportClicks(context, state, gDisplayedWorldIndex);
 
 					if (RuntimeSolarSystemVerification::isActive())
 					{
@@ -587,6 +650,11 @@ namespace GL_RUNTIME
 						drawEditorSelectionOverlay(context, state);
 						drawEditorGizmoOverlay(context, state);
 						GL_EDITOR::drawSelectionRect(inputRouter.boxRect());
+						// A07: render inputs follow the committed World every
+						// frame. Commands, undo and redo change the World inside
+						// drawPanels above; projecting here makes the next frame's
+						// lights/camera agree without waiting for a save.
+						GL_RUNTIME::applyEditorCommittedRenderState(context, state.editorDocument().sceneAsset());
 					}
 
 					// Snapshot the frame that is being displayed so a click in
@@ -658,8 +726,10 @@ namespace GL_RUNTIME
 			return;
 		}
 		{
+			// WA rework A04: cancelling when the projection version moved keeps
+			// a drag from writing through a mapping built for an older screen.
 			const GL_EDITOR::WorldCommitStamp currentWorldCommit = GL_EDITOR::makeWorldCommitStamp(
-				GL_EDITOR::sharedDocumentGeneration(), &gGizmoState->editCommands());
+				GL_EDITOR::sharedDocumentGeneration(), &gGizmoState->editCommands(), GL_SCENE::worldProjectionVersion());
 			if (gDisplayedWorldIndex.built() && !gDisplayedWorldIndex.matchesCommit(currentWorldCommit))
 			{
 				controller.cancelDrag("world-mapping-changed");

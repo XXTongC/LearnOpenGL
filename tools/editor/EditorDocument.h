@@ -44,6 +44,12 @@ namespace GL_EDITOR
 		std::string error{};
 		std::string path{};
 		std::vector<std::string> warnings{};
+		// A05: the target file was replaced (the write succeeded) even though
+		// the save did not complete. When writtenNotVerified is set the new
+		// bytes are on disk but could not be read back; the caller must not
+		// silently retry over them, it has to verify the file first.
+		bool published{ false };
+		bool writtenNotVerified{ false };
 	};
 
 	// File actions stage a SceneDocument before publishing a new document or
@@ -60,14 +66,60 @@ namespace GL_EDITOR
 		using Projection = std::function<void(Asset&)>;
 		using Adoption = std::function<bool(Asset&, std::string*)>;
 		using Saved = std::function<void(const Asset&)>;
+		// A01 / ISS-W07: the committed World projection of a World-authority
+		// session. Unlike the per-frame runtime hooks above (which the editor
+		// releases whenever the file menu is not drawing), this provider stays
+		// installed for the lifetime of the session and is only cleared when the
+		// document is replaced (a new session) or invalidated explicitly. It is
+		// decoupled from setRuntimeHooks(): releasing the hooks keeps the
+		// provider valid so an autosave/save outside the menu still sees the
+		// latest committed World. Returning false (with a reason) makes the
+		// export fail closed ("committed-state-unavailable") instead of
+		// silently writing the stale document asset over a good copy.
+		using CommittedStateProvider = std::function<bool(Asset&, std::string*)>;
 		void setRuntimeHooks(Projection project, Adoption adopt, std::function<bool()> preview, Saved saved = {});
+		void setCommittedStateProvider(CommittedStateProvider provider);
+		// Ends the committed-state session: legacy/headless documents behave as
+		// before (the document asset is the source when no projection is bound).
+		void clearCommittedStateProvider();
+		// Keeps the session but marks the committed state unavailable: exports
+		// in that session fail closed and keep the previous copy.
+		void invalidateCommittedStateProvider();
+		bool hasCommittedStateProvider() const { return static_cast<bool>(mCommittedState); }
+		bool committedStateUnavailable() const { return mCommittedStatePending; }
 		bool previewActive() const { return mPreview && mPreview(); }
 		Asset snapshot() const;
 		bool replace(GLengine::Serialization::SceneDocument candidate, std::string* error);
 
+		// A05: the target file was replaced by a save whose read-back failed.
+		// Save/SaveAs candidate commits for that path are refused until the
+		// file is verified with verifyPendingWrite() (or a different path is
+		// chosen, or the document is replaced). This keeps an automatic retry
+		// from overwriting bytes that may be a valid new document.
+		bool writtenNotVerified() const { return mWrittenNotVerified; }
+		const std::string& writtenNotVerifiedPath() const { return mWrittenNotVerifiedPath; }
+		// Re-opens the pending target: clears the block when the written bytes
+		// are a valid scene document; keeps it and returns false otherwise.
+		bool verifyPendingWrite(std::string* error = nullptr);
+		// A05 test seam: runs right after the atomic write and before the
+		// read-back, so a scenario can simulate "published but unreadable".
+		using AfterWriteHook = std::function<void(const std::string& path)>;
+		void setAfterWriteHook(AfterWriteHook hook) { mAfterWriteHook = std::move(hook); }
+		const EditorSaveReceipt& lastSaveReceipt() const { return mLastSaveReceipt; }
+
 		void attachTransactions(EditTransactionLog* transactions);
 		EditTransactionLog* transactions() { return mTransactions; }
 		const EditTransactionLog* transactions() const { return mTransactions; }
+		EditCommandStack* commands() { return mCommands; }
+		const EditCommandStack* commands() const { return mCommands; }
+
+		// A02: while the session is input-quarantined (a reload commit finished
+		// with warnings) any further save/export is refused with an explicit
+		// reason instead of writing on top of an uncertain session. The next clean
+		// commit or a fresh document session lifts the block.
+		void setSaveQuarantined(bool quarantined, std::string reason = {});
+		bool saveQuarantined() const { return mSaveQuarantined; }
+		const std::string& saveQuarantineReason() const { return mSaveQuarantineReason; }
 
 		// Starts a fresh clean document, drops the current path and clears the
 		// undo history (a new document has no edits to undo).
@@ -126,6 +178,12 @@ namespace GL_EDITOR
 
 		std::size_t savedDepth() const { return mSavedDepth; }
 
+		// WA V15 (ISS-W14): observation-only count of full projected document
+		// exports (snapshot() and exportCommitted() both go through
+		// buildProjectedAsset). It never changes save/open behavior.
+		std::uint64_t fullExportCount() const { return mFullExportCount; }
+		void resetFullExportCount() { mFullExportCount = 0; }
+
 	private:
 		void recordSavePoint();
 		struct RemovedObjectRow
@@ -149,7 +207,10 @@ namespace GL_EDITOR
 		mutable std::vector<RemovedLightRow> mRemovedLightRows;
 		mutable std::uint64_t mNextCandidateSerial{ 0 };
 		mutable std::uint64_t mLastExportedSerial{ 0 };
+		mutable std::uint64_t mFullExportCount{ 0 };
 		Projection mProject{};
+		CommittedStateProvider mCommittedState{};
+		bool mCommittedStatePending{ false };
 		Adoption mAdopt{};
 		Saved mSaved{};
 		std::function<bool()> mPreview{};
@@ -157,9 +218,18 @@ namespace GL_EDITOR
 		void syncDirtyFlag();
 
 		GLengine::Serialization::SceneDocument mSceneDocument{};
+		// A05: state of a publish whose read-back failed ("written but not
+		// verified"). Cleared by verifyPendingWrite()/replace().
+		bool mWrittenNotVerified{ false };
+		std::string mWrittenNotVerifiedPath{};
+		AfterWriteHook mAfterWriteHook{};
+		EditorSaveReceipt mLastSaveReceipt{};
 		EditTransactionLog* mTransactions{ nullptr };
 		std::vector<std::string> mRecentPaths{};
 		std::size_t mSavedDepth{ 0 };
 		bool mAutosavePending{ false };
+		// A02: save/export block while the session is input-quarantined.
+		bool mSaveQuarantined{ false };
+		std::string mSaveQuarantineReason{};
 	};
 }

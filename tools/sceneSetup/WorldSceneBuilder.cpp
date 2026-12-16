@@ -70,6 +70,8 @@ namespace
 	}
 
 	std::atomic<std::uint64_t> gWorldProjectionVersion{ 0 };
+	std::atomic<std::uint64_t> gWorldProjectionStageCount{ 0 };
+	std::atomic<std::uint64_t> gWorldProjectionPublishCount{ 0 };
 
 	// W3: the one walker that turns the engine World into projection nodes. Both
 	// the full build and any candidate go through here, and the render Scene is
@@ -172,10 +174,27 @@ std::uint64_t GL_SCENE::worldProjectionVersion()
 	return gWorldProjectionVersion.load(std::memory_order_relaxed);
 }
 
+std::uint64_t GL_SCENE::worldProjectionStageCount()
+{
+	return gWorldProjectionStageCount.load(std::memory_order_relaxed);
+}
+
+std::uint64_t GL_SCENE::worldProjectionPublishCount()
+{
+	return gWorldProjectionPublishCount.load(std::memory_order_relaxed);
+}
+
+void GL_SCENE::resetWorldProjectionCounters()
+{
+	gWorldProjectionStageCount.store(0, std::memory_order_relaxed);
+	gWorldProjectionPublishCount.store(0, std::memory_order_relaxed);
+}
+
 GL_SCENE::WorldProjectionStageResult GL_SCENE::stageWorldProjection(
 	const GLengine::World& world,
 	const WorldProjectionStageOptions& options)
 {
+	gWorldProjectionStageCount.fetch_add(1, std::memory_order_relaxed);
 	// A stage starts valid: the walker clears ok (with an error) only when it
 	// aborts, and publishWorldProjection relies on that flag. A default-made
 	// result stays not-ok so an un-staged value can never be published.
@@ -361,6 +380,7 @@ bool GL_SCENE::publishWorldProjection(
 		*stats = published;
 	}
 	gWorldProjectionVersion.fetch_add(1, std::memory_order_relaxed);
+	gWorldProjectionPublishCount.fetch_add(1, std::memory_order_relaxed);
 	return true;
 }
 

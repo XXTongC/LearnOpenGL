@@ -273,6 +273,40 @@ namespace GL_EDITOR
 		mTrimmedCount = 0;
 	}
 
+	EditCommandStack::Snapshot EditCommandStack::detachState()
+	{
+		Snapshot snapshot{};
+		snapshot.commands = std::move(mCommands);
+		snapshot.redoCommands = std::move(mRedoCommands);
+		snapshot.stateRevision = mStateRevision;
+		snapshot.lastIssuedRevision = mLastIssuedRevision;
+		snapshot.savedStateRevision = mSavedStateRevision;
+		snapshot.operationSerial = mOperationSerial;
+		snapshot.transactionDepth = mTransactionDepth;
+		snapshot.blockedWhileTransacting = mBlockedWhileTransacting;
+		snapshot.trimmedCount = mTrimmedCount;
+		snapshot.byteBudgetLimit = mByteBudgetLimit;
+		snapshot.commandLimit = mCommandLimit;
+		mCommands.clear();
+		mRedoCommands.clear();
+		return snapshot;
+	}
+
+	void EditCommandStack::restoreState(Snapshot&& snapshot)
+	{
+		mCommands = std::move(snapshot.commands);
+		mRedoCommands = std::move(snapshot.redoCommands);
+		mStateRevision = snapshot.stateRevision;
+		mLastIssuedRevision = snapshot.lastIssuedRevision;
+		mSavedStateRevision = snapshot.savedStateRevision;
+		mOperationSerial = snapshot.operationSerial;
+		mTransactionDepth = snapshot.transactionDepth;
+		mBlockedWhileTransacting = snapshot.blockedWhileTransacting;
+		mTrimmedCount = snapshot.trimmedCount;
+		mByteBudgetLimit = snapshot.byteBudgetLimit;
+		mCommandLimit = snapshot.commandLimit;
+	}
+
 	std::size_t EditCommandStack::recordBytes(const std::vector<StackEntry>& entries) const
 	{
 		std::size_t bytes = 0;
