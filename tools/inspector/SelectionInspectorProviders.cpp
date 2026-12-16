@@ -44,9 +44,16 @@ namespace
 		assert(registered);
 	}
 
-	void renderLightInspector(const std::shared_ptr<GLframework::Light>& light, GL_EDITOR::SelectionContext& selection)
+	void renderLightInspector(const std::shared_ptr<GLframework::Light>& light, GL_EDITOR::SelectionContext& selection, bool editable)
 	{
-		const auto lightProperties = GL_EDITOR::buildLightPropertySchema(light);
+		// W7 (task-23): inside an editable World-authority session the legacy
+		// renderer Light is display-only; edits go through the Engine World
+		// Light component (WorldResolvedLight commands).
+		if (!editable)
+		{
+			ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.35f, 1.0f), "%s", GL_EDITOR::legacyLightInspectorReadOnlyHint());
+		}
+		const auto lightProperties = GL_EDITOR::buildLightPropertySchema(light, editable);
 		GL_EDITOR::drawProperties(lightProperties);
 
 		if (light->getShadow())
@@ -73,11 +80,18 @@ namespace
 		}
 	}
 
-	void renderCameraInspector(Camera* selectedCamera)
+	void renderCameraInspector(Camera* selectedCamera, bool editable)
 	{
 		if (!selectedCamera) return;
 
-		const auto cameraProperties = GL_EDITOR::buildCameraPropertySchema(selectedCamera);
+		// W7 (task-23): inside an editable World-authority session the legacy
+		// renderer Camera is display-only; edits go through the Engine World
+		// Camera component (WorldResolvedCamera commands).
+		if (!editable)
+		{
+			ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.35f, 1.0f), "%s", GL_EDITOR::legacyCameraInspectorReadOnlyHint());
+		}
+		const auto cameraProperties = GL_EDITOR::buildCameraPropertySchema(selectedCamera, editable);
 		GL_EDITOR::drawProperties(cameraProperties);
 	}
 
@@ -575,7 +589,7 @@ namespace
 		ImGui::Text("Name: %s", context.selection.label.c_str());
 		ImGui::Text("Type: %s", GL_EDITOR::getCameraTypeName(selectedCamera).c_str());
 		ImGui::Separator();
-		renderCameraInspector(selectedCamera);
+		renderCameraInspector(selectedCamera, GL_EDITOR::legacyInspectorEditable(context.panelContext));
 	}
 
 	bool hasSelectedObject(const GL_EDITOR::SelectionInspectorProviderContext& context)
@@ -616,7 +630,7 @@ namespace
 		{
 			ImGui::Spacing();
 			ImGui::Separator();
-			renderLightInspector(selectedLight, context.selection);
+			renderLightInspector(selectedLight, context.selection, GL_EDITOR::legacyInspectorEditable(context.panelContext));
 		}
 
 		auto selectedMesh = std::dynamic_pointer_cast<GLframework::Mesh>(selectedObject);
@@ -625,7 +639,17 @@ namespace
 			ImGui::Spacing();
 			ImGui::Text("Material: %s", GL_EDITOR::getMaterialTypeName(selectedMesh->getMaterial()->getMaterialType()).c_str());
 			ImGui::Separator();
-			GL_EDITOR::drawMaterialInspector(*selectedMesh->getMaterial());
+			// W7 (task-23): the legacy Material inspector writes the shared
+			// Material directly, so it is gated together with Light/Camera in an
+			// editable World-authority session.
+			if (GL_EDITOR::legacyInspectorEditable(context.panelContext))
+			{
+				GL_EDITOR::drawMaterialInspector(*selectedMesh->getMaterial());
+			}
+			else
+			{
+				ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.35f, 1.0f), "Read-only here: material editing is disabled in the World-authority session.");
+			}
 		}
 	}
 

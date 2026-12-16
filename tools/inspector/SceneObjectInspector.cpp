@@ -12,6 +12,7 @@
 #include "../../light/shadow/shadow.h"
 #include "../../light/spotLight.h"
 #include "../../framework/object.h"
+#include "../editor/EditorPanelContext.h"
 #include "../editor/WorldAuthority.h"
 
 namespace
@@ -69,11 +70,68 @@ namespace GL_EDITOR
 		return "Shadow";
 	}
 
-	PropertyBuilder buildCameraPropertySchema(Camera* camera)
+	bool legacyInspectorEditable(const GLengine::World* engineWorld, bool engineWorldEditable)
+	{
+		// W7 (task-23): an editable World-authority session owns Light/Camera
+		// edits through the Engine World components. The legacy renderer-object
+		// inspectors stay writable only for legacy scenes (no World) or when the
+		// session is read-only.
+		return engineWorld == nullptr || !engineWorldEditable;
+	}
+
+	bool legacyInspectorEditable(const EditorPanelContext& panelContext)
+	{
+		return legacyInspectorEditable(panelContext.engineWorld, panelContext.engineWorldEditable);
+	}
+
+	const char* legacyLightInspectorReadOnlyHint()
+	{
+		return "Read-only here: edit the Light through the Engine World Light component.";
+	}
+
+	const char* legacyCameraInspectorReadOnlyHint()
+	{
+		return "Read-only here: edit the Camera through the Engine World Camera component.";
+	}
+
+	PropertyBuilder buildCameraPropertySchema(Camera* camera, bool editable)
 	{
 		PropertyBuilder builder{};
 		if (!camera)
 		{
+			return builder;
+		}
+
+		if (!editable)
+		{
+			// W7 (task-23): legacy Camera inspector is display-only inside an
+			// editable World-authority session; every field is read-only and
+			// its setter is a no-op (no direct Camera::set* writes).
+			builder.addSection("Camera");
+			builder.addReadOnlyVec3("Position", [camera]() { return camera->mPosition; });
+			builder.addReadOnlyVec3("Up", [camera]() { return camera->mUp; });
+			builder.addReadOnlyVec3("Right", [camera]() { return camera->mRight; });
+			builder.addReadOnlyFloat("Near", [camera]() { return camera->mNear; });
+			builder.addReadOnlyFloat("Far", [camera]() { return camera->mFar; });
+
+			if (auto* perspective = dynamic_cast<PerspectiveCamera*>(camera))
+			{
+				builder.addSection("Perspective");
+				builder.addReadOnlyFloat("Fovy", [perspective]() { return perspective->getFovy(); });
+				builder.addReadOnlyFloat("Aspect", [perspective]() { return perspective->getAspect(); });
+			}
+
+			if (auto* orthographic = dynamic_cast<OrthographicCamera*>(camera))
+			{
+				builder.addSection("Orthographic");
+				builder.addReadOnlyFloat("Left", [orthographic]() { return orthographic->mL; });
+				builder.addReadOnlyFloat("Right", [orthographic]() { return orthographic->mR; });
+				builder.addReadOnlyFloat("Top", [orthographic]() { return orthographic->mT; });
+				builder.addReadOnlyFloat("Bottom", [orthographic]() { return orthographic->mB; });
+			}
+
+			builder.addSection("Editing");
+			builder.addReadOnlyString("Hint", legacyCameraInspectorReadOnlyHint());
 			return builder;
 		}
 
@@ -113,11 +171,49 @@ namespace GL_EDITOR
 		return builder;
 	}
 
-	PropertyBuilder buildLightPropertySchema(const std::shared_ptr<GLframework::Light>& light)
+	PropertyBuilder buildLightPropertySchema(const std::shared_ptr<GLframework::Light>& light, bool editable)
 	{
 		PropertyBuilder builder{};
 		if (!light)
 		{
+			return builder;
+		}
+
+		if (!editable)
+		{
+			// W7 (task-23): legacy Light inspector is display-only inside an
+			// editable World-authority session; every field is read-only and
+			// its setter is a no-op (no direct Light::set* writes).
+			builder.addSection("Light");
+			builder.addReadOnlyVec3("Light Color", [light]() { return light->getColor(); });
+			builder.addReadOnlyFloat("Intensity", [light]() { return light->getIntensity(); });
+			builder.addReadOnlyFloat("Specular", [light]() { return light->getSpecularIntensity(); });
+
+			if (auto pointLight = std::dynamic_pointer_cast<GLframework::PointLight>(light))
+			{
+				builder.addSection("Point Light");
+				builder.addReadOnlyVec3(
+					"Attenuation (k2,k1,k0)",
+					[pointLight]()
+					{
+						return glm::vec3{
+							pointLight->getK2(),
+							pointLight->getK1(),
+							pointLight->getK0()
+						};
+					}
+				);
+			}
+
+			if (auto spot = std::dynamic_pointer_cast<GLframework::SpotLight>(light))
+			{
+				builder.addSection("Spot Light");
+				builder.addReadOnlyFloat("Inner Angle", [spot]() { return spot->getInnerAngle(); });
+				builder.addReadOnlyFloat("Outer Angle", [spot]() { return spot->getOutAngle(); });
+			}
+
+			builder.addSection("Editing");
+			builder.addReadOnlyString("Hint", legacyLightInspectorReadOnlyHint());
 			return builder;
 		}
 
@@ -180,48 +276,6 @@ namespace GL_EDITOR
 				90.0f
 			);
 		}
-
-		return builder;
-	}
-
-	PropertyBuilder buildObjectTransformPropertySchema(const std::shared_ptr<GLframework::Object>& object)
-	{
-		PropertyBuilder builder{};
-		if (!object)
-		{
-			return builder;
-		}
-
-		builder.addSection("Transform");
-		builder.addVec3(
-			"Position",
-			[object]() { return object->getPosition(); },
-			[object](glm::vec3 value) { object->setPosition(value); }
-		);
-		builder.addSliderVec3(
-			"Rotation",
-			[object]()
-			{
-				return glm::vec3{
-					object->getAngleX(),
-					object->getAngleY(),
-					object->getAngleZ()
-				};
-			},
-			[object](glm::vec3 value)
-			{
-				object->setAngleX(value.x);
-				object->setAngleY(value.y);
-				object->setAngleZ(value.z);
-			},
-			-360.0f,
-			360.0f
-		);
-		builder.addVec3(
-			"Scale",
-			[object]() { return object->getScale(); },
-			[object](glm::vec3 value) { object->setScale(value); }
-		);
 
 		return builder;
 	}

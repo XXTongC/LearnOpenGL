@@ -916,13 +916,154 @@ bool reportWAEditor(GLframework::AppRuntimeContext& context)
 		}
 	}
 
+	// =====================================================================
+	// W7 (task-23): legacy renderer-object Light/Camera inspectors (B1/B2).
+	// Inside an editable World-authority session they are display-only: every
+	// field is read-only with a no-op setter and a hint pointing at the Engine
+	// World Light/Camera component (WorldResolved commands). Legacy scenes (no
+	// World, or a non-editable session) keep the original writable inspectors.
+	// =====================================================================
+	bool legacyLightInspectorReadOnlyOk = false;
+	bool legacyCameraInspectorReadOnlyOk = false;
+	bool legacyInspectorLegacyEditableOk = false;
+	{
+		GLengine::World legacyPolicyWorld("WA Editor Legacy Inspector Probe World");
+		// The panel-facing overload is a one-line delegate to this predicate
+		// (EditorPanelContext.h cannot be included from inside this anonymous
+		// namespace include site without nesting its forward declarations).
+		const bool legacyNoWorldEditable = GL_EDITOR::legacyInspectorEditable(static_cast<const GLengine::World*>(nullptr), false);
+		const bool legacyNoWorldStillEditable = GL_EDITOR::legacyInspectorEditable(static_cast<const GLengine::World*>(nullptr), true);
+		const bool legacyWorldReadOnlyEditable = GL_EDITOR::legacyInspectorEditable(&legacyPolicyWorld, false);
+		const bool legacyWorldEditableReadOnly = !GL_EDITOR::legacyInspectorEditable(&legacyPolicyWorld, true);
+
+		// --- legacy PointLight: read-only in an editable World session ---
+		const auto legacyLight = std::make_shared<GLframework::PointLight>();
+		const float legacyLightIntensityBefore = legacyLight->getIntensity();
+		const glm::vec3 legacyLightColorBefore = legacyLight->getColor();
+		const float legacyLightSpecularBefore = legacyLight->getSpecularIntensity();
+		const float legacyLightK0Before = legacyLight->getK0();
+		const float legacyLightK1Before = legacyLight->getK1();
+		const float legacyLightK2Before = legacyLight->getK2();
+		const PropertyBuilder legacyLightRo = GL_EDITOR::buildLightPropertySchema(legacyLight, false);
+		bool legacyLightAllReadOnly = !legacyLightRo.getProperties().empty();
+		for (const PropertyDescriptor& descriptor : legacyLightRo.getProperties())
+		{
+			if (descriptor.kind == PropertyKind::Section)
+			{
+				continue;
+			}
+			if (!descriptor.readOnly)
+			{
+				legacyLightAllReadOnly = false;
+			}
+			// Every read-only setter is a no-op; invoking them must not write.
+			if (descriptor.setFloat != nullptr) descriptor.setFloat(7.25f);
+			if (descriptor.setVec3 != nullptr) descriptor.setVec3(glm::vec3(9.0f, 8.0f, 7.0f));
+			if (descriptor.setBool != nullptr) descriptor.setBool(true);
+			if (descriptor.setInt != nullptr) descriptor.setInt(42);
+			if (descriptor.setText != nullptr) descriptor.setText("edited");
+		}
+		const PropertyDescriptor* legacyLightHint = findVec3Property(legacyLightRo, "Hint", PropertyKind::String);
+		const bool legacyLightReadOnlyOk = legacyWorldEditableReadOnly && legacyLightAllReadOnly
+			&& legacyLightHint != nullptr && legacyLightHint->readOnly
+			&& legacyLightHint->getText != nullptr
+			&& legacyLightHint->getText() == GL_EDITOR::legacyLightInspectorReadOnlyHint()
+			&& std::string(GL_EDITOR::legacyLightInspectorReadOnlyHint()).find("Engine World Light component") != std::string::npos
+			&& legacyLight->getIntensity() == legacyLightIntensityBefore
+			&& legacyLight->getColor() == legacyLightColorBefore
+			&& legacyLight->getSpecularIntensity() == legacyLightSpecularBefore
+			&& legacyLight->getK0() == legacyLightK0Before
+			&& legacyLight->getK1() == legacyLightK1Before
+			&& legacyLight->getK2() == legacyLightK2Before;
+
+		// --- legacy PointLight: writable without an editable World session ---
+		const PropertyBuilder legacyLightRw = GL_EDITOR::buildLightPropertySchema(legacyLight, true);
+		const PropertyDescriptor* legacyLightIntensity = findVec3Property(legacyLightRw, "Intensity", PropertyKind::Float);
+		const PropertyDescriptor* legacyLightColor = findVec3Property(legacyLightRw, "Light Color", PropertyKind::Color3);
+		const bool legacyLightWritableOk = legacyLightIntensity != nullptr && !legacyLightIntensity->readOnly
+			&& legacyLightIntensity->getFloat != nullptr && legacyLightIntensity->setFloat != nullptr
+			&& legacyLightColor != nullptr && !legacyLightColor->readOnly
+			&& legacyLightColor->getVec3 != nullptr && legacyLightColor->setVec3 != nullptr;
+		bool legacyLightWritableApplied = false;
+		if (legacyLightWritableOk)
+		{
+			legacyLightIntensity->setFloat(legacyLightIntensityBefore + 0.75f);
+			legacyLightWritableApplied = legacyLight->getIntensity() > legacyLightIntensityBefore + 0.5f;
+			legacyLightIntensity->setFloat(legacyLightIntensityBefore);
+		}
+
+		// --- legacy PerspectiveCamera: read-only in an editable World session ---
+		const auto legacyCamera = std::make_shared<PerspectiveCamera>(glm::vec3(0.0f, 0.0f, 5.0f));
+		const glm::vec3 legacyCameraPositionBefore = legacyCamera->mPosition;
+		const glm::vec3 legacyCameraUpBefore = legacyCamera->mUp;
+		const glm::vec3 legacyCameraRightBefore = legacyCamera->mRight;
+		const float legacyCameraNearBefore = legacyCamera->mNear;
+		const float legacyCameraFarBefore = legacyCamera->mFar;
+		const float legacyCameraFovyBefore = legacyCamera->getFovy();
+		const float legacyCameraAspectBefore = legacyCamera->getAspect();
+		const PropertyBuilder legacyCameraRo = GL_EDITOR::buildCameraPropertySchema(legacyCamera.get(), false);
+		bool legacyCameraAllReadOnly = !legacyCameraRo.getProperties().empty();
+		for (const PropertyDescriptor& descriptor : legacyCameraRo.getProperties())
+		{
+			if (descriptor.kind == PropertyKind::Section)
+			{
+				continue;
+			}
+			if (!descriptor.readOnly)
+			{
+				legacyCameraAllReadOnly = false;
+			}
+			if (descriptor.setFloat != nullptr) descriptor.setFloat(7.25f);
+			if (descriptor.setVec3 != nullptr) descriptor.setVec3(glm::vec3(9.0f, 8.0f, 7.0f));
+			if (descriptor.setBool != nullptr) descriptor.setBool(true);
+			if (descriptor.setInt != nullptr) descriptor.setInt(42);
+			if (descriptor.setText != nullptr) descriptor.setText("edited");
+		}
+		const PropertyDescriptor* legacyCameraHint = findVec3Property(legacyCameraRo, "Hint", PropertyKind::String);
+		const bool legacyCameraReadOnlyOk = legacyWorldEditableReadOnly && legacyCameraAllReadOnly
+			&& legacyCameraHint != nullptr && legacyCameraHint->readOnly
+			&& legacyCameraHint->getText != nullptr
+			&& legacyCameraHint->getText() == GL_EDITOR::legacyCameraInspectorReadOnlyHint()
+			&& std::string(GL_EDITOR::legacyCameraInspectorReadOnlyHint()).find("Engine World Camera component") != std::string::npos
+			&& legacyCamera->mPosition == legacyCameraPositionBefore
+			&& legacyCamera->mUp == legacyCameraUpBefore
+			&& legacyCamera->mRight == legacyCameraRightBefore
+			&& legacyCamera->mNear == legacyCameraNearBefore
+			&& legacyCamera->mFar == legacyCameraFarBefore
+			&& legacyCamera->getFovy() == legacyCameraFovyBefore
+			&& legacyCamera->getAspect() == legacyCameraAspectBefore;
+
+		// --- legacy PerspectiveCamera: writable without an editable World session ---
+		const PropertyBuilder legacyCameraRw = GL_EDITOR::buildCameraPropertySchema(legacyCamera.get(), true);
+		const PropertyDescriptor* legacyCameraNear = findVec3Property(legacyCameraRw, "Near", PropertyKind::InputFloat);
+		const PropertyDescriptor* legacyCameraPosition = findVec3Property(legacyCameraRw, "Position", PropertyKind::Vec3);
+		const bool legacyCameraWritableOk = legacyCameraNear != nullptr && !legacyCameraNear->readOnly
+			&& legacyCameraNear->getFloat != nullptr && legacyCameraNear->setFloat != nullptr
+			&& legacyCameraPosition != nullptr && !legacyCameraPosition->readOnly
+			&& legacyCameraPosition->getVec3 != nullptr && legacyCameraPosition->setVec3 != nullptr;
+		bool legacyCameraWritableApplied = false;
+		if (legacyCameraWritableOk)
+		{
+			legacyCameraNear->setFloat(legacyCameraNearBefore + 0.25f);
+			legacyCameraWritableApplied = legacyCamera->mNear > legacyCameraNearBefore + 0.1f;
+			legacyCameraNear->setFloat(legacyCameraNearBefore);
+		}
+
+		legacyLightInspectorReadOnlyOk = legacyLightReadOnlyOk;
+		legacyCameraInspectorReadOnlyOk = legacyCameraReadOnlyOk;
+		legacyInspectorLegacyEditableOk = legacyNoWorldEditable && legacyNoWorldStillEditable
+			&& legacyWorldReadOnlyEditable && legacyLightWritableOk && legacyLightWritableApplied
+			&& legacyCameraWritableOk && legacyCameraWritableApplied;
+	}
+
 	const bool passed = identityIndexOk && sameNameDistinctIdOk && readOnlyTableOk && unmappedAmbiguousOk
 		&& commitRevisionOk && stalePickRejectedOk && generationScopedOk && deleteUndoIdentityOk
 		&& routeEditableOk && inspectorSchemaOk && singleWritePathOk && objectOnlyIsolationOk
 		&& nonFiniteRejectedOk && readOnlyRouteOk && unmappedRouteOk && staleRouteRejectedOk
 		&& snapshotCommandOk && snapshotDirtyPreservedOk && snapshotNonFiniteOk
 		&& treeRouteOk && treeSameNameDistinctOk && treeStaleRejectedOk && treeDeleteUndoOk
-		&& treeReadOnlyOk && treeMissRejectedOk;
+		&& treeReadOnlyOk && treeMissRejectedOk
+		&& legacyLightInspectorReadOnlyOk && legacyCameraInspectorReadOnlyOk && legacyInspectorLegacyEditableOk;
 	reportLine(std::string("World authority editor stats: identityIndex=") + yesNo(identityIndexOk)
 		+ ", sameNameDistinctId=" + yesNo(sameNameDistinctIdOk)
 		+ ", readOnlyTable=" + yesNo(readOnlyTableOk)
@@ -948,6 +1089,9 @@ bool reportWAEditor(GLframework::AppRuntimeContext& context)
 		+ ", treeDeleteUndo=" + yesNo(treeDeleteUndoOk)
 		+ ", treeReadOnly=" + yesNo(treeReadOnlyOk)
 		+ ", treeMissRejected=" + yesNo(treeMissRejectedOk)
+		+ ", legacyLightInspectorReadOnly=" + yesNo(legacyLightInspectorReadOnlyOk)
+		+ ", legacyCameraInspectorReadOnly=" + yesNo(legacyCameraInspectorReadOnlyOk)
+		+ ", legacyInspectorLegacyEditable=" + yesNo(legacyInspectorLegacyEditableOk)
 		+ ", passed=" + yesNo(passed));
 	if (!passed)
 	{
