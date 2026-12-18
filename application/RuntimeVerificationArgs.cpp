@@ -93,6 +93,11 @@ bool sceneWorldMatrix{ false };
 		bool sceneEditorBatchEdit{ false };
 		bool sceneWorldAuthority{ false };
 		bool sceneWorldAuthorityPerf{ false };
+		bool vfxCore{ false };
+		bool vfxRender{ false };
+		bool vfxSolar{ false };
+		bool vfxEditor{ false };
+		bool vfxPerf{ false };
 	};
 
 	constexpr unsigned int kDeferredPbrOptions =
@@ -179,7 +184,12 @@ bool sceneWorldMatrix{ false };
 		{ "--verify-solar-system-timing", "out/solar_system_timing_verification.ppm", OptionSolarSystemScene, 0, 0.0f, true },
 		{ "--verify-solar-system-real-scale", "out/solar_system_real_scale_verification.ppm", OptionSolarSystemScene, 0, 0.0f, false, true },
 		{ "--verify-solar-system-belt", "out/solar_system_belt_verification.ppm", OptionSolarSystemScene, 0, 0.0f, false, false, true },
-		{ "--verify-solar-system-belt-timing", "out/solar_system_belt_timing_verification.ppm", OptionSolarSystemScene, 0, 0.0f, true, false, true }
+		{ "--verify-solar-system-belt-timing", "out/solar_system_belt_timing_verification.ppm", OptionSolarSystemScene, 0, 0.0f, true, false, true },
+		{ .argument = "--verify-vfx-core", .capturePath = "out/vfx_core_verification.ppm", .vfxCore = true },
+		{ .argument = "--verify-vfx-render", .capturePath = "out/vfx_render_verification.ppm", .vfxRender = true },
+		{ .argument = "--verify-vfx-solar", .capturePath = "out/vfx_solar_verification.ppm", .vfxSolar = true },
+		{ .argument = "--verify-vfx-editor", .capturePath = "out/vfx_editor_verification.ppm", .vfxEditor = true },
+		{ .argument = "--verify-vfx-perf", .capturePath = "out/vfx_perf_verification.ppm", .vfxPerf = true }
 	};
 
 	bool hasArgument(int argc, char** argv, const std::string& expected)
@@ -203,6 +213,29 @@ bool sceneWorldMatrix{ false };
 	void applyRuntimeVerificationDefaults(GL_RUNTIME::RuntimeApplicationShellConfig& config)
 	{
 		config.window = { 1280, 720 };
+		// VFX phase 1 performance sign-off: optional window size override so the
+		// Release A/B run can be taken at the reference 1920x1080 operating point
+		// without changing any other verification mode. Ignored unless both
+		// dimensions are sane; the default verification viewport stays 1280x720.
+		{
+			char* widthText = nullptr;
+			char* heightText = nullptr;
+			size_t widthLength = 0;
+			size_t heightLength = 0;
+			const bool hasWidth = _dupenv_s(&widthText, &widthLength, "DSH_VFX_VERIFY_WIDTH") == 0 && widthText != nullptr;
+			const bool hasHeight = _dupenv_s(&heightText, &heightLength, "DSH_VFX_VERIFY_HEIGHT") == 0 && heightText != nullptr;
+			if (hasWidth && hasHeight)
+			{
+				const int width = std::atoi(widthText);
+				const int height = std::atoi(heightText);
+				if (width >= 640 && width <= 3840 && height >= 360 && height <= 2160)
+				{
+					config.window = { width, height };
+				}
+			}
+			std::free(widthText);
+			std::free(heightText);
+		}
 		config.enableGui = false;
 		config.verification.enabled = true;
 		config.verification.maxFrames = 3;
@@ -340,6 +373,11 @@ scene.enableSceneWorldMatrix |= mode.sceneWorldMatrix;
 		scene.enableEditorBatchEdit |= mode.sceneEditorBatchEdit;
 		scene.enableWorldAuthority |= mode.sceneWorldAuthority;
 		scene.enableWorldAuthorityPerf |= mode.sceneWorldAuthorityPerf;
+		scene.enableVfxCore |= mode.vfxCore;
+		scene.enableVfxRender |= mode.vfxRender;
+		scene.enableVfxSolar |= mode.vfxSolar;
+		scene.enableVfxEditor |= mode.vfxEditor;
+		scene.enableVfxPerf |= mode.vfxPerf;
 	}
 
 	bool applyRequestedRuntimeVerificationModes(

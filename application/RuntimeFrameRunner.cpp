@@ -1,4 +1,5 @@
 #include "RuntimeFrameRunner.h"
+#include "RuntimeSolarSystemVerification.h"
 
 #include "AppRuntimeContext.h"
 #include "../camera/camera.h"
@@ -15,6 +16,8 @@
 #include "RuntimeFrameRunnerTypes.h"
 #include "RuntimeRendererFrameBridgeAdapter.h"
 #include "RuntimeRendererStateResourceAdapter.h"
+#include "VfxPreview.h"
+#include "VfxSolarHost.h"
 
 #include <algorithm>
 #include <chrono>
@@ -212,11 +215,29 @@ namespace GL_RUNTIME
 			config.engine->tick(config.deltaSeconds);
 		}
 
+		// View-dependent data must follow both camera controls and the world tick.
+		RuntimeSolarSystemVerification::prepareView(context);
+
 		// W3: remember what this frame is about to show (post-tick, pre-submit).
 		RuntimeFrameDisplayRecorder::record(
 			context,
 			config.framebufferWidth,
 			config.framebufferHeight);
+
+		// VFX: freeze this frame's snapshot once, before any render path reads
+		// the context, and publish it through AppRuntimeContext::frameExtras.
+		// The host returns nullptr while no VFX effect is active. While an
+		// editor preview is displayed its frozen frame replaces the official
+		// host's frame; closing the preview restores the official context.
+		const std::uint64_t vfxFrameId = RuntimeFrameDisplayRecorder::snapshot().frameId;
+		if (VfxPreview::instance().previewing())
+		{
+			context.frameExtras = VfxPreview::instance().frameExtras(vfxFrameId);
+		}
+		else
+		{
+			context.frameExtras = VfxSolarHost::instance().beginFrame(vfxFrameId);
+		}
 
 		if (config.engine && config.rendererSubsystem && config.rendererSubsystem->hasRendererBackend())
 		{

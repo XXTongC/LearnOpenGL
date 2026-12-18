@@ -106,7 +106,7 @@ namespace GL_SOLAR
 			std::vector<float> spinBase{};
 			std::vector<float> spinRate{};
 			// Per-instance world bounding spheres (xyz centre, w radius); the
-			// full matrix list is only filled by the no-camera fallback and the
+			// full matrix list is filled for unbounded views or shared shadow casters and the
 			// compacted visible list holds the matrices actually uploaded after
 			// the frustum test (ascending stable index order). The 3rd-party
 			// verification reads `visibleMatrices`/`beltVisibleInstances`.
@@ -115,7 +115,7 @@ namespace GL_SOLAR
 			std::vector<glm::mat4> visibleMatrices{};
 		};
 		std::vector<AsteroidInstanceGroup> asteroidGroups{};
-		// Instances that survived the frustum test on the last update.
+		// Uploaded instances, including offscreen casters when shadows share the stream.
 		int beltVisibleInstances{ 0 };
 		int asteroidCount{ 0 };
 		float beltInnerRadius{ 0.0f };
@@ -157,6 +157,9 @@ namespace GL_SOLAR
 	// Advances the orbital and spin animation by |deltaSeconds|. Called once
 	// per frame before rendering so the verification captures stay
 	// deterministic (fixed 1/60 s delta).
+	// A tracking camera needs the new body pose before instance visibility.
+	void advanceSolarBodies(SolarSystemBuildResult& build, float deltaSeconds);
+	void prepareSolarBelt(SolarSystemBuildResult& build, const Camera* camera);
 	void updateSolarSystem(
 			SolarSystemBuildResult& build,
 			float deltaSeconds,

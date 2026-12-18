@@ -7,10 +7,10 @@ layout(location = 4) in vec3 aTangent;
 
 // Per-instance model matrix, uploaded as four vec4 columns (see
 // mesh/instancedMesh.h, which binds "col0".."col3" with divisor 1).
-in vec4 col0;
-in vec4 col1;
-in vec4 col2;
-in vec4 col3;
+layout(location = 5) in vec4 col0;
+layout(location = 6) in vec4 col1;
+layout(location = 7) in vec4 col2;
+layout(location = 8) in vec4 col3;
 
 layout(std140, binding = 0) uniform PerObjectUniforms
 {

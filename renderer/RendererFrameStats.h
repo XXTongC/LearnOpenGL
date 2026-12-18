@@ -24,6 +24,9 @@ namespace GLframework
 		std::uint64_t rendererGpuPbrGBufferDebugTimeNs{ 0 };
 		std::uint64_t rendererGpuPbrOpaqueSceneTimeNs{ 0 };
 		std::uint64_t rendererGpuPbrTransparentSceneTimeNs{ 0 };
+		int cameraBoundsTested{ 0 };
+		int cameraBoundsRejected{ 0 };
+		int cameraBoundsBypassed{ 0 };
 		int shadowCasterCount{ 0 };
 		int directionalShadowLayerCount{ 0 };
 		int directionalShadowDrawCalls{ 0 };
@@ -94,5 +97,38 @@ namespace GLframework
 		int pbrSceneDrawCalls{ 0 };
 		int pbrTransparentDrawCalls{ 0 };
 		int iblDebugDrawCalls{ 0 };
+
+		// VFX additive scene-colour pass (VfxAdditive, 02 §3) — tracked
+		// independently from the regular scene pass counters. vfxExecuted is
+		// true only when draw commands were actually issued; a skipped pass
+		// records its reason in vfxSkipReason (static literal) and never
+		// reports a GPU time of zero as a measurement.
+		bool vfxExecuted{ false };
+		bool vfxSkipped{ false };
+		const char* vfxSkipReason{ "" };
+		const char* vfxErrorCode{ "None" };
+		std::uint64_t vfxSceneGeneration{ 0 };
+		std::uint64_t vfxFrameId{ 0 };
+		std::uint32_t vfxViewId{ 0 };
+		bool vfxDepthValid{ false };
+		bool vfxDeferredPath{ false };
+		int vfxActiveEffects{ 0 };
+		int vfxVisibleEffects{ 0 };
+		int vfxHistoryPoints{ 0 };
+		int vfxDropped{ 0 };
+		int vfxRibbonVertices{ 0 };
+		int vfxRibbonTriangles{ 0 };
+		int vfxRibbonDrawCalls{ 0 };
+		int vfxSpriteInstances{ 0 };
+		int vfxSpriteDrawCalls{ 0 };
+		int vfxDrawCalls{ 0 };
+		std::uint64_t vfxUploadedBytes{ 0 };
+		double vfxCpuBuildMs{ 0.0 };
+		double vfxCpuUploadMs{ 0.0 };
+		double vfxCpuDrawMs{ 0.0 };
+		bool vfxGpuTimingAvailable{ false };
+		bool vfxGpuTimingPending{ false };
+		double vfxGpuTimeMs{ 0.0 };
+		std::uint64_t vfxGpuSourceFrameId{ 0 };
 	};
 }

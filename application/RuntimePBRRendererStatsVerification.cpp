@@ -30,6 +30,9 @@ namespace GL_RUNTIME
 		const auto& stats = *rendererStats;
 		std::string statsLine =
 			"PBR verification renderer stats: rendererPasses=" + std::to_string(stats.rendererPassCount)
+			+ ", cameraBoundsTested=" + std::to_string(stats.cameraBoundsTested)
+			+ ", cameraBoundsRejected=" + std::to_string(stats.cameraBoundsRejected)
+			+ ", cameraBoundsBypassed=" + std::to_string(stats.cameraBoundsBypassed)
 			+ ", shadowCasters=" + std::to_string(stats.shadowCasterCount)
 			+ ", directionalShadowLayers=" + std::to_string(stats.directionalShadowLayerCount)
 			+ ", directionalShadowDrawCalls=" + std::to_string(stats.directionalShadowDrawCalls)

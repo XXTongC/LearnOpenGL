@@ -1,9 +1,11 @@
 #include "RuntimeApplicationShutdownCleanupBridge.h"
 
+#include "AppRuntimeContext.h"
 #include "RuntimeApplicationShutdownEngineBridge.h"
 #include "RuntimeApplicationShutdownVerificationBridge.h"
 #include "RuntimeApplicationState.h"
 #include "RuntimeEngineLifecycleCleanupRefs.h"
+#include "RuntimeFrameRenderResourceAdapter.h"
 
 namespace GL_RUNTIME
 {
@@ -14,6 +16,9 @@ namespace GL_RUNTIME
 	{
 		const RuntimeEngineLifecycleCleanupRefs cleanupRefs =
 			RuntimeApplicationShutdownEngineBridge::beginCleanup(state);
+		// VFX GL objects live on the renderer; release them while the GL
+		// context is still current (GL resources must die before the context).
+		RuntimeFrameRenderResourceAdapter::releaseVfxResources(state.runtime().renderResources);
 		RuntimeApplicationShutdownVerificationBridge::reportRendererSubsystemCleanup(
 			state.runtime(),
 			cleanupRefs,

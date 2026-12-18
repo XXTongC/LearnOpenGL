@@ -5,6 +5,12 @@
 
 namespace GLframework
 {
+	struct WorldBounds
+	{
+		glm::vec3 minimum{};
+		glm::vec3 maximum{};
+	};
+
 	class Mesh:public Object
 	{
 	public:
@@ -21,7 +27,12 @@ namespace GLframework
 		// Read-only view of the material slot without bumping the shared_ptr
 		// refcount; used by hot per-frame render loops that only need identity.
 		const std::shared_ptr<Material>& getMaterialRef() const;
+		// Null means the base geometry cannot conservatively bound this draw.
+		const WorldBounds* worldBounds() const;
 	private:
+		mutable glm::mat4 mBoundsModel{ 1.0f };
+		mutable WorldBounds mCachedBounds{};
+		mutable bool mBoundsValid{ false };
 		std::shared_ptr<Geometry> mGeometry{ nullptr };
 		std::shared_ptr<Material> mMaterial{ nullptr };
 	};

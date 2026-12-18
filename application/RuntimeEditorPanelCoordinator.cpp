@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <iostream>
 #include <memory>
 #include <string>
 
@@ -12,6 +13,7 @@
 #include "RuntimeEditorRenderResourceAdapter.h"
 #include "RuntimeSceneDocumentReload.h"
 #include "RuntimeSolarSystemVerification.h"
+#include "VfxPreview.h"
 #include "../engine/AssetSubsystem.h"
 #include "../tools/editor/DebugControllerContext.h"
 #include "../tools/editor/DebugControllerPanel.h"
@@ -712,7 +714,11 @@ namespace GL_RUNTIME
 		};
 		if (solar)
 		{
-			document.setCommittedStateProvider(RuntimeSolarSystemVerification::captureSceneState);
+			// A VFX outcome/drag preview keeps the document guarded: save,
+			// replace and F5 refuse until the preview is exited (docs/09 §C).
+			document.setCommittedStateProvider(
+				RuntimeSolarSystemVerification::captureSceneState,
+				[]() { return GL_RUNTIME::VfxPreview::instance().previewing(); });
 		}
 		else if (context.engineAttachments.engineWorld != nullptr && context.engineAttachments.engineWorldEditable)
 		{
@@ -743,6 +749,26 @@ namespace GL_RUNTIME
 				// Reject malformed recipes before the World transaction exchanges the session.
 				if (candidate.hasSolarGenerator
 					&& !RuntimeSolarSystemVerification::validateSceneState(candidate, context, error)) return false;
+				if (candidate.hasSolarGenerator)
+				{
+					// VFX settings must decode before the World transaction is touched:
+					// a bad ejection group (wrong type / range) rejects the open and
+					// keeps the old scene, generation and effect (docs/09 §B.2/§C).
+					const GL_VFX::Result<GL_SOLAR::EjectionSettings> ejectionCheck =
+						GL_SOLAR::decodeEjection(candidate.settings);
+					if (!ejectionCheck)
+					{
+						if (error) *error = ejectionCheck.error.toString();
+						return false;
+					}
+				}
+				// The candidate is valid: leave any VFX preview before the old
+				// generation is replaced, so a preview can never leak into the
+				// adopted scene. A failed reload keeps the old official effect.
+				if (RuntimeSolarSystemVerification::isActive())
+				{
+					GL_RUNTIME::VfxPreview::instance().shutdown();
+				}
 				const auto reload = GL_RUNTIME::reloadEditorSceneFromDocument(context, candidate, session, true);
 				if (!reload.ok)
 				{
@@ -752,8 +778,19 @@ namespace GL_RUNTIME
 				}
 				if (candidate.hasSolarGenerator)
 				{
-					RuntimeSolarSystemVerification::applySceneState(candidate, context, error);
-					document.setCommittedStateProvider(RuntimeSolarSystemVerification::captureSceneState);
+					std::string solarApplyError;
+					if (!RuntimeSolarSystemVerification::applySceneState(candidate, context, &solarApplyError))
+					{
+						LogError("Editor scene reload: solar scene apply failed: " + solarApplyError);
+						if (error != nullptr)
+						{
+							*error = solarApplyError;
+						}
+						return false;
+					}
+					document.setCommittedStateProvider(
+						RuntimeSolarSystemVerification::captureSceneState,
+						[]() { return GL_RUNTIME::VfxPreview::instance().previewing(); });
 				}
 				else if (RuntimeSolarSystemVerification::isActive())
 				{

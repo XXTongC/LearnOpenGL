@@ -19,6 +19,7 @@ namespace GLframework
 	class PointLight;
 	struct RendererFramePassProfile;
 	struct RendererFrameStats;
+	struct RendererVfxFrame;
 	class Scene;
 	class Shader;
 	class SpotLight;
@@ -56,8 +57,13 @@ namespace GLframework
 			std::shared_ptr < GLframework::SpotLight> spotLight,
 			const std::vector<std::shared_ptr<GLframework::PointLight>>& pointLights,
 			std::shared_ptr <GLframework::AmbientLight> ambient,
-			unsigned int fbo = 0
+			unsigned int fbo = 0,
+			const RendererVfxFrame* vfxFrame = nullptr
 		);
+		// Releases VFX-owned GL objects. Must be called while the GL context is
+		// still alive (application shutdown cleanup does this before the
+		// context goes away); safe to call more than once.
+		void releaseVfxResources();
 		void setClearColor(glm::vec3 color);
 
 	public:

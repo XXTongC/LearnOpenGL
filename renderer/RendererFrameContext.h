@@ -34,6 +34,7 @@ namespace GLframework
 	class ShadowRenderer;
 	class SpotLight;
 	struct RendererFramePassProfile;
+	struct RendererVfxFrame;
 
 	struct RendererFrameContext
 	{
@@ -71,5 +72,10 @@ namespace GLframework
 		// (the only consumers of the legacy shadow maps). Filled by Renderer from
 		// the resolved pass plan before the passes run.
 		bool legacyShadowMapsNeeded{ false };
+
+		// Optional VFX frame attachments (07 C7): the frozen world snapshot and
+		// the extra opaque mesh list to merge into this frame's render queue.
+		// nullptr preserves the original render path (no VFX work at all).
+		const RendererVfxFrame* vfxFrame{ nullptr };
 	};
 }

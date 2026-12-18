@@ -1,6 +1,7 @@
 #pragma once
 
 #include <glm/glm.hpp>
+#include <cmath>
 
 namespace GLframework
 {
@@ -22,10 +23,11 @@ namespace GLframework
 			for (auto& plane : frustum.mPlanes)
 			{
 				const float length = glm::length(glm::vec3(plane));
-				if (length > 0.0f)
+				if (!(length > 0.0f) || !std::isfinite(length) || !std::isfinite(plane.w))
 				{
-					plane /= length;
+					return Frustum{}; // Invalid view: fail open on every plane.
 				}
+				plane /= length;
 			}
 			return frustum;
 		}
@@ -34,7 +36,7 @@ namespace GLframework
 		{
 			for (const auto& plane : mPlanes)
 			{
-				if (glm::dot(glm::vec3(plane), center) + plane.w < -radius)
+				if (glm::dot(glm::vec3(plane), center) + plane.w < -radius - tolerance(plane, center))
 				{
 					return false;
 				}
@@ -55,7 +57,7 @@ namespace GLframework
 					plane.y >= 0.0f ? maximum.y : minimum.y,
 					plane.z >= 0.0f ? maximum.z : minimum.z,
 				};
-				if (glm::dot(glm::vec3(plane), positive) + plane.w < 0.0f)
+				if (glm::dot(glm::vec3(plane), positive) + plane.w < -tolerance(plane, positive))
 				{
 					return false;
 				}
@@ -64,6 +66,14 @@ namespace GLframework
 		}
 
 	private:
+		// Plane extraction and a world-space dot product can round a touching
+		// bound just outside. Keep a small scale-dependent safety margin.
+		static float tolerance(const glm::vec4& plane, const glm::vec3& point)
+		{
+			return 1e-6f * (1.0f + std::abs(plane.w)
+				+ std::abs(plane.x * point.x) + std::abs(plane.y * point.y) + std::abs(plane.z * point.z));
+		}
+
 		glm::vec4 mPlanes[6]{};
 	};
 }

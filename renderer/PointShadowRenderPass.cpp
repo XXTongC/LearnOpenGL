@@ -7,7 +7,7 @@
 #include "light/shadow/pointLightShadow/pointLightShadow.h"
 #include "mesh/mesh.h"
 #include "renderer/PBRAlphaShadowBinder.h"
-#include "renderer/ShadowCulling.h"
+#include "renderer/VisibilityView.h"
 #include "renderer/ShadowMeshDraw.h"
 #include "renderer/ShaderLibrary.h"
 #include "tools/tools.h"
@@ -76,8 +76,7 @@ ShadowRenderStats PointShadowRenderPass::render(
 			);
 			const glm::mat4 shadowMatrix = shadowProj * shadowView;
 
-			glm::vec4 frustumPlanes[6]{};
-			buildFrustumPlanes(shadowMatrix, frustumPlanes);
+			const VisibilityView lightView(shadowMatrix);
 
 			shadowDistanceShader->begin();
 			shadowDistanceShader->setMat4("lightSpaceMatrix", shadowMatrix);
@@ -91,13 +90,12 @@ ShadowRenderStats PointShadowRenderPass::render(
 					continue;
 				}
 
-				if (!isMeshVisibleInFrustum(mesh, frustumPlanes))
+				if (!mesh || !lightView.visible(*mesh))
 				{
 					continue;
 				}
 
-				shadowDistanceShader->setMat4("modelMatrix", mesh->getModelMatrix());
-				if (ShadowMeshDraw::draw(mesh))
+				if (ShadowMeshDraw::drawOpaque(mesh, *shadowDistanceShader))
 				{
 					++stats.pointDrawCalls;
 				}
@@ -110,7 +108,7 @@ ShadowRenderStats PointShadowRenderPass::render(
 				alphaPointShadowShader->begin();
 				for (const auto& mesh : meshes)
 				{
-					if (!isMeshVisibleInFrustum(mesh, frustumPlanes))
+					if (!mesh || !lightView.visible(*mesh))
 					{
 						continue;
 					}

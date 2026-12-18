@@ -41,6 +41,10 @@
 #include "../materials/phongMaterial.h"
 #include "../mesh/mesh.h"
 #include "../mesh/instancedMesh.h"
+#include "../renderer/RenderQueue.h"
+#include "../renderer/ShadowMeshDraw.h"
+#include "../renderer/renderer.h"
+#include "../renderer/VisibilityView.h"
 #include "../renderer/Renderer.h"
 #include "../renderer/PBRDeferredLightBuffer.h"
 #include "../light/shadow/pointLightShadow/pointLightShadow.h"
@@ -3143,6 +3147,163 @@ namespace
 			GL_RUNTIME::RuntimeVerificationOutcome::markFailed();
 		}
 	}
+	// The light sees a box only when its instance translation cancels the
+	// host translation. Query coverage without changing framebuffer contents.
+	bool verifyInstanceShadow(GLframework::AppRuntimeContext& context, bool point)
+	{
+		using namespace GLframework;
+		auto shader = context.renderResources.renderer()->getShader(MaterialType::PBRInstancedMaterial);
+		auto geometry = Geometry::createBox(shader, 1, 1, 1);
+		auto material = std::make_shared<Material>();
+		material->setMaterialType(MaterialType::PBRInstancedMaterial);
+		auto mesh = std::make_shared<InstancedMesh>(geometry, material, 1);
+		mesh->setPosition({ 4, 0, 0 });
+		Shader depth(point ? "shaders/shadowDistance/shadowDistance.vert" : "shaders/shadow/shadow.vert",
+			point ? "shaders/shadowDistance/shadowDistance.frag" : "shaders/shadow/shadow.frag");
+		GLboolean mask[4]{};
+		glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+		const bool depthTest = glIsEnabled(GL_DEPTH_TEST);
+		GLint previousProgram = 0;
+		glGetIntegerv(GL_CURRENT_PROGRAM, &previousProgram);
+		glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+		glDisable(GL_DEPTH_TEST);
+		GLuint query = 0;
+		glGenQueries(1, &query);
+		depth.begin();
+		depth.setMat4(point ? "lightSpaceMatrix" : "lightMatrix", glm::mat4(1));
+		if (point) depth.setFloat("far_plane", 10.0f);
+		auto covered = [&](float x)
+		{
+			mesh->uploadVisibleMatricesDirect({ glm::translate(glm::mat4(1), glm::vec3(x, 0, 0)) });
+			glBeginQuery(GL_ANY_SAMPLES_PASSED, query);
+			ShadowMeshDraw::drawOpaque(mesh, depth);
+			glEndQuery(GL_ANY_SAMPLES_PASSED);
+			GLuint result = 0;
+			glGetQueryObjectuiv(query, GL_QUERY_RESULT, &result);
+			return result != 0;
+		};
+		const bool inside = covered(-4);
+		const bool outside = covered(0);
+		depth.end();
+		glUseProgram(previousProgram);
+		glDeleteQueries(1, &query);
+		if (depthTest) glEnable(GL_DEPTH_TEST);
+		glColorMask(mask[0], mask[1], mask[2], mask[3]);
+		std::cout << "Instance shadow " << (point ? "point" : "directional")
+			<< " inside=" << inside << " outside=" << outside << std::endl;
+		return inside && !outside;
+	}
+
+	// A rejected parent must not hide a visible child. Reuse one queue to
+	// exercise cache invalidation, camera changes and unbounded views.
+	bool verifyRenderVisibility(const std::shared_ptr<GLframework::Geometry>& source)
+	{
+		using namespace GLframework;
+		auto scene = std::make_shared<Scene>();
+		auto geometry = Geometry::createBox(source->getShader(), 2, 2, 2);
+		auto pbr = std::make_shared<Material>();
+		pbr->setMaterialType(MaterialType::PBRMaterial);
+		auto parent = std::make_shared<Mesh>(geometry, pbr);
+		auto child = std::make_shared<Mesh>(geometry, pbr);
+		parent->setPosition({ 20, 0, -5 });
+		child->setPosition({ -20, 0, 0 });
+		parent->addChild(child);
+		scene->addChild(parent);
+		PerspectiveCamera camera({ 0, 0, 0 }, { 0, 1, 0 }, { 1, 0, 0 }, 90, 1, 1, 10);
+		RenderQueue queue;
+		bool ok = true;
+		auto check = [&](bool condition, const char* name)
+		{
+			if (!condition) std::cout << "Visibility check failed: " << name << std::endl;
+			ok &= condition;
+		};
+		queue.build(scene, &camera);
+		const auto& opaque = queue.getOpacityObjects();
+		check(opaque.size() == 1 && opaque.front() == child && queue.getPbrOpacityObjects() == opaque, "outside parent and inside child");
+		const auto& casters = queue.getShadowCandidates();
+		check(casters.size() == 2 && casters.front() == parent, "offscreen caster retained");
+		const VisibilityView light(camera.getProjectionMatrix()
+			* glm::lookAt(glm::vec3(20, 0, 0), glm::vec3(20, 0, -1), glm::vec3(0, 1, 0)));
+		check(light.visible(*parent) && !light.visible(*child), "independent light view");
+		check(queue.visibilityStats().rejected == 1 && queue.visibilityStats().tested == 2, "visibility counters");
+		parent->setPosition({ 0, 0, 5 });
+		queue.build(scene, &camera);
+		check(opaque.empty(), "behind camera");
+		parent->setPosition({ 0, 0, -11 });
+		queue.build(scene, &camera);
+		check(opaque.size() == 1 && opaque.front() == parent, "far plane contact");
+		parent->setPosition({ 0, 0, -12 });
+		queue.build(scene, &camera);
+		check(opaque.empty(), "past far plane");
+		parent->setScale({ 1, 1, -3 });
+		queue.build(scene, &camera);
+		check(opaque.size() == 1, "negative nonuniform scale");
+		queue.build(scene, nullptr);
+		check(opaque.size() == 2, "unbounded view");
+		auto legacy = std::make_shared<Material>();
+		legacy->setMaterialType(MaterialType::PhongMaterial);
+		legacy->setColorBlendState(true);
+		auto nearMesh = std::make_shared<Mesh>(geometry, legacy);
+		auto farMesh = std::make_shared<Mesh>(geometry, legacy);
+		auto hidden = std::make_shared<Mesh>(geometry, legacy);
+		nearMesh->setPosition({ 0, 0, -2 });
+		farMesh->setPosition({ 0, 0, -7 });
+		hidden->setPosition({ 0, 0, 4 });
+		scene->addChild(nearMesh);
+		scene->addChild(farMesh);
+		scene->addChild(hidden);
+		queue.build(scene, &camera);
+		const auto& alpha = queue.getTransparentObjects();
+		check(alpha.size() == 2 && alpha[0] == farMesh && alpha[1] == nearMesh
+			&& queue.getLegacyTransparentObjects() == alpha, "transparent cull before depth sort");
+		camera.mRight.x = -1;
+		queue.build(scene, &camera);
+		check(alpha.size() == 1 && alpha.front() == hidden, "rotated camera");
+		auto instanced = std::make_shared<InstancedMesh>(Geometry::createBox(source->getShader(), 1, 1, 1), pbr, 1);
+		instanced->setPosition({ 80, 0, 0 });
+		scene->addChild(instanced);
+		auto unknown = std::make_shared<Mesh>(nullptr, pbr);
+		unknown->setPosition({ 80, 0, 0 });
+		scene->addChild(unknown);
+		auto screen = std::make_shared<Material>();
+		screen->setMaterialType(MaterialType::ScreenMaterial);
+		auto overlay = std::make_shared<Mesh>(geometry, screen);
+		overlay->setPosition({ 80, 0, 0 });
+		scene->addChild(overlay);
+		queue.build(scene, &camera);
+		check(opaque.size() == 3 && opaque[0] == instanced && opaque[1] == unknown && opaque[2] == overlay
+			&& queue.visibilityStats().unbounded == 3, "unbounded meshes survive");
+		check(casters.size() == 5, "shadow list rebuilt without transparent meshes");
+		screen->setMaterialType(MaterialType::AtmosphereMaterial);
+		check(light.visible(*overlay), "shader overrides clip depth");
+		queue.build(nullptr, nullptr);
+		check(casters.empty() && opaque.empty() && alpha.empty() && queue.visibilityStats().tested == 0, "clear stale views");
+
+		// A camera-compacted belt VBO is shared by all render passes. A hidden
+		// instance can still cast a shadow into this camera.
+		GL_SOLAR::SolarSystemBuildResult belt{};
+		auto& group = belt.asteroidGroups.emplace_back();
+		group.mesh = instanced;
+		group.positions.emplace_back(0, 0, -4);
+		group.bounds.emplace_back(0, 0, -4, 1);
+		group.sizes.push_back(1);
+		group.tiltX.push_back(0);
+		group.tiltZ.push_back(0);
+		group.spinBase.push_back(0);
+		group.spinRate.push_back(1);
+		instanced->setCastShadow(false);
+		GL_SOLAR::updateSolarSystem(belt, 0, &camera);
+		check(instanced->getInstanceCount() == 0, "noncasting belt camera compaction");
+		instanced->setCastShadow(true);
+		GL_SOLAR::updateSolarSystem(belt, 0, &camera);
+		check(instanced->getInstanceCount() == 1, "retain offscreen belt caster");
+		camera.mRight.x = 1;
+		instanced->setCastShadow(false);
+		GL_SOLAR::updateSolarSystem(belt, 0, &camera);
+		check(instanced->getInstanceCount() == 1, "returning belt instance");
+		return ok;
+	}
+
 	// F5-V (06 §1/§8.5, S11): instanced mesh contract. Exercises InstancedMesh
 	// over the scene's shared geometry/material: VBO creation/upload/deletion,
 	// stable vs visible CPU views, slot -> stable-index mapping, revision/epoch,
@@ -3656,7 +3817,10 @@ namespace
 			}
 		}
 
-		const bool passed = sharedResources && vboCreated && vboUploadMatchesVisible
+		const bool directionalInstance = sharedResources && verifyInstanceShadow(context, false);
+		const bool pointInstance = sharedResources && verifyInstanceShadow(context, true);
+		const bool passed = sharedResources && verifyRenderVisibility(sharedGeometry)
+			&& directionalInstance && pointInstance && vboCreated && vboUploadMatchesVisible
 			&& stableRoundTrip && epochBumpedOnSet && epochStableOnVisible
 			&& visibleReorderOk && slotMappingOk
 			&& revisionBumpsOnContentChange && revisionStableOnSameContent

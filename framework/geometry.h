@@ -26,7 +26,9 @@ namespace GLframework
 		std::string mSourceRecipe{};
 
 		void ensureBounds() const;
-		void initializeBounds(const std::vector<float>& positions);
+		void initializeBounds(const float* positions, size_t count);
+		void initializeBounds(const std::vector<float>& positions) { initializeBounds(positions.data(), positions.size()); }
+		bool mHasPositionBounds{ false };
 
 		mutable bool mBoundsReady{ false };
 		mutable glm::vec3 mBoundsMin{ 0.0f };
@@ -127,6 +129,8 @@ namespace GLframework
 		// Local-space (model-space) bounds of the position buffer. Computed lazily
 		// once from the VBO and cached, so culling can use a stable AABB without
 		// keeping a second CPU copy of every mesh's vertices.
+		// Visibility never reads vertex buffers back from the GPU.
+		bool hasPositionBounds() const { return mHasPositionBounds; }
 		glm::vec3 getBoundsMin() const;
 		glm::vec3 getBoundsMax() const;
 		// FIX-3 / selection-design §6.4: warm the cached local bounds outside the

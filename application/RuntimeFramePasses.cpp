@@ -8,7 +8,7 @@ namespace GL_RUNTIME
 {
 	void RuntimeSceneColorPass::execute(GLframework::AppRuntimeContext& context)
 	{
-		RuntimeFrameRenderResourceAdapter::renderSceneColor(context.renderResources, context.cameraLights);
+		RuntimeFrameRenderResourceAdapter::renderSceneColor(context.renderResources, context.cameraLights, context.frameExtras);
 	}
 
 	void RuntimeSceneResolvePass::execute(GLframework::AppRuntimeContext& context)

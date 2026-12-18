@@ -609,9 +609,19 @@ void GL_EDITOR::drawEditorFileMenu(
 			}
 			if (ImGui::SmallButton("Restore Initial Scene  [F5]") || restore)
 			{
-				state.pendingKind = 4;
-				if (document.isDirty()) state.pendingPopup = PendingPopup::UnsavedChanges;
-				else applyPendingAction(document, recents, state, UnsavedDecision::Discard, beforeSave, afterOpen);
+				// An active edit preview (for example the VFX outcome preview)
+				// guards the document: F5 keeps the preview and refuses until the
+				// preview is exited or cancelled (docs/09 §C).
+				if (document.previewActive())
+				{
+					state.status = "Preview active: exit the preview before restoring (Esc / Exit preview)";
+				}
+				else
+				{
+					state.pendingKind = 4;
+					if (document.isDirty()) state.pendingPopup = PendingPopup::UnsavedChanges;
+					else applyPendingAction(document, recents, state, UnsavedDecision::Discard, beforeSave, afterOpen);
+				}
 			}
 		}
 		// F1: caller-provided menus (Edit / undo / redo plus their status text)

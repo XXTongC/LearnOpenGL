@@ -1,7 +1,7 @@
 #include "SolarSystemScene.h"
 
 #include "camera/camera.h"
-#include "renderer/Frustum.h"
+#include "renderer/VisibilityView.h"
 
 #include <algorithm>
 #include <cmath>
@@ -633,6 +633,13 @@ namespace GL_SOLAR
 
 	void updateSolarSystem(SolarSystemBuildResult& build, float deltaSeconds, const Camera* camera)
 	{
+		if (deltaSeconds < 0.0f) return;
+		advanceSolarBodies(build, deltaSeconds);
+		prepareSolarBelt(build, camera);
+	}
+
+	void advanceSolarBodies(SolarSystemBuildResult& build, float deltaSeconds)
+	{
 		// Zero refreshes the pose at the restored clock before the first frame.
 		if (deltaSeconds < 0.0f)
 		{
@@ -717,20 +724,20 @@ namespace GL_SOLAR
 			build.orbitLines[index]->setScale(glm::vec3{ scale });
 		}
 
+	}
+
+	void prepareSolarBelt(SolarSystemBuildResult& build, const Camera* camera)
+	{
+		if (build.asteroidGroups.empty()) return;
+		const float timeSeconds = build.simulationTimeSeconds;
 		// The belt only spins in place: orbiting thousands of rocks is much
 		// more CPU work than the render stress case needs, and a static ring
 		// keeps consecutive captures comparable. Each variant is one
 		// InstancedMesh, so the whole belt is three buffer updates instead of
 		// one Object transform per rock.
-		const GLframework::Frustum* beltFrustum = nullptr;
-		GLframework::Frustum beltFrustumStorage;
-		if (camera != nullptr)
-		{
-			beltFrustumStorage = GLframework::Frustum::fromViewProjection(
-				camera->getProjectionMatrix() * camera->getViewMatrix()
-			);
-			beltFrustum = &beltFrustumStorage;
-		}
+		const auto view = camera
+			? GLframework::VisibilityView(camera->getProjectionMatrix() * camera->getViewMatrix())
+			: GLframework::VisibilityView{};
 		// Reset the per-frame statistic: it is summed across the three groups.
 		build.beltVisibleInstances = 0;
 		for (auto& group : build.asteroidGroups)
@@ -751,7 +758,9 @@ namespace GL_SOLAR
 			// the ascending stable index order, so the uploaded slots and the
 			// pixel output are identical to the old path.
 			group.visibleMatrices.clear();
-			if (beltFrustum != nullptr && group.bounds.size() >= instanceCount)
+			// All views share this instance stream. Only compact to the camera
+			// when no shadow view can require an offscreen instance.
+			if (camera && !group.mesh->getCastShadow() && group.bounds.size() >= instanceCount)
 			{
 				if (group.visibleMatrices.capacity() < instanceCount)
 				{
@@ -760,7 +769,7 @@ namespace GL_SOLAR
 				for (std::size_t index = 0; index < instanceCount; ++index)
 				{
 					const glm::vec4& bound = group.bounds[index];
-					if (!beltFrustum->intersectsSphere(glm::vec3{ bound }, bound.w))
+					if (!view.intersectsSphere(glm::vec3{ bound }, bound.w))
 					{
 						continue;
 					}
@@ -779,8 +788,7 @@ namespace GL_SOLAR
 			}
 			else
 			{
-				// No camera/frustum (or missing bounds): every rock is drawn,
-				// exactly like the old fallback branch.
+				// Keep the entire stream for shadows or unknown visibility.
 				group.matrices.resize(instanceCount);
 				for (std::size_t index = 0; index < instanceCount; ++index)
 				{

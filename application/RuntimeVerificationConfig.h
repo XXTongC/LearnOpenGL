@@ -131,6 +131,14 @@ namespace GL_RUNTIME
   // F2-5: [scene.ids] high-water marks, builder persistentId write-back and the
   // nextAvailable monotonicity rules (FR-E9, ADR-E015) for --verify-scene-ids.
   bool enableSceneIds{ false };
+  // VFX system phase 1 (docs/vfx-system): --verify-vfx-core / -render / -solar /
+  // -editor / -perf. Each mode prints `VFX check id=... case=... passed=yes/no`
+  // lines and marks failure through RuntimeVerificationOutcome::markFailed().
+  bool enableVfxCore{ false };
+  bool enableVfxRender{ false };
+  bool enableVfxSolar{ false };
+  bool enableVfxEditor{ false };
+  bool enableVfxPerf{ false };
 };
 
 	struct RuntimeSolarSystemVerificationConfig

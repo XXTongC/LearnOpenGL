@@ -1,8 +1,5 @@
 #include "RenderQueue.h"
 
-#include "framework/geometry.h"
-#include "renderer/Frustum.h"
-
 #include <algorithm>
 #include <limits>
 
@@ -34,13 +31,33 @@ namespace
 
 void RenderQueue::build(const std::shared_ptr<Scene>& scene, Camera* camera)
 {
+	static const std::vector<std::shared_ptr<Mesh>> noExtraMeshes;
+	build(scene, camera, noExtraMeshes);
+}
+
+void RenderQueue::build(const std::shared_ptr<Scene>& scene, Camera* camera, const std::vector<std::shared_ptr<Mesh>>& extraOpaqueMeshes)
+{
 	clear();
-	if (scene == nullptr)
+	if (scene == nullptr && extraOpaqueMeshes.empty())
 	{
 		return;
 	}
 
-	projectObject(scene);
+	const VisibilityView view = camera
+		? VisibilityView(camera->getProjectionMatrix() * camera->getViewMatrix())
+		: VisibilityView{};
+	if (scene != nullptr)
+	{
+		projectObject(scene, view);
+	}
+	// C7: VFX attachment meshes are frame-local opaque draw entries. They are
+	// merged before the camera grouping (after scene objects) and get the same
+	// visibility test and PBR / legacy classification, but they are never
+	// shadow candidates and transparent extras are rejected.
+	for (const auto& mesh : extraOpaqueMeshes)
+	{
+		enqueueExtra(mesh, view);
+	}
 
 	sortTransparentObjects(camera, mTransparentObjects);
 	sortTransparentObjects(camera, mLegacyTransparentObjects);
@@ -49,6 +66,9 @@ void RenderQueue::build(const std::shared_ptr<Scene>& scene, Camera* camera)
 
 void RenderQueue::clear()
 {
+	mVisibility = {};
+	mShadowCandidates.clear();
+	mExtraOpaqueObjects.clear();
 	mOpacityObjects.clear();
 	mTransparentObjects.clear();
 	mLegacyOpacityObjects.clear();
@@ -87,44 +107,65 @@ const std::vector<std::shared_ptr<Mesh>>& RenderQueue::getPbrTransparentObjects(
 	return mPbrTransparentObjects;
 }
 
-void RenderQueue::projectObject(const std::shared_ptr<Object>& object)
+void RenderQueue::projectObject(const std::shared_ptr<Object>& object, const VisibilityView& view)
 {
 	if (object->getType() == ObjectType::Mesh || object->getType() == ObjectType::InstancedMesh)
 	{
-		std::shared_ptr<Mesh> mesh = std::static_pointer_cast<Mesh>(object);
-		const bool pbr = isPbrMesh(mesh);
-		const bool transparent = isTransparentMesh(mesh);
-
-		if (transparent)
-		{
-			mTransparentObjects.push_back(mesh);
-			if (pbr)
-			{
-				mPbrTransparentObjects.push_back(mesh);
-			}
-			else
-			{
-				mLegacyTransparentObjects.push_back(mesh);
-			}
-		}
-		else
-		{
-			mOpacityObjects.push_back(mesh);
-			if (pbr)
-			{
-				mPbrOpacityObjects.push_back(mesh);
-			}
-			else
-			{
-				mLegacyOpacityObjects.push_back(mesh);
-			}
-		}
+		enqueue(std::static_pointer_cast<Mesh>(object), view);
 	}
-
-	for (auto& child : object->getChildren())
+	// A mesh bound does not cover its children.
+	for (const auto& child : object->getChildren())
 	{
-		projectObject(child);
+		projectObject(child, view);
 	}
+}
+
+void RenderQueue::enqueue(const std::shared_ptr<Mesh>& mesh, const VisibilityView& view)
+{
+	const bool transparent = isTransparentMesh(mesh);
+	if (!transparent)
+	{
+		mShadowCandidates.push_back(mesh);
+	}
+	if (!view.visible(*mesh, &mVisibility))
+	{
+		return;
+	}
+	const bool pbr = isPbrMesh(mesh);
+	if (transparent)
+	{
+		mTransparentObjects.push_back(mesh);
+		(pbr ? mPbrTransparentObjects : mLegacyTransparentObjects).push_back(mesh);
+	}
+	else
+	{
+		mOpacityObjects.push_back(mesh);
+		(pbr ? mPbrOpacityObjects : mLegacyOpacityObjects).push_back(mesh);
+	}
+}
+
+void RenderQueue::enqueueExtra(const std::shared_ptr<Mesh>& mesh, const VisibilityView& view)
+{
+	if (mesh == nullptr)
+	{
+		return;
+	}
+	// The extra list only accepts opaque, non-shadow temporary meshes. A
+	// transparent or missing-material mesh is rejected and counted as a
+	// visibility rejection so callers can audit it.
+	if (mesh->getMaterial() == nullptr || isTransparentMesh(mesh))
+	{
+		++mVisibility.rejected;
+		return;
+	}
+	if (!view.visible(*mesh, &mVisibility))
+	{
+		return;
+	}
+	const bool pbr = isPbrMesh(mesh);
+	mExtraOpaqueObjects.push_back(mesh);
+	mOpacityObjects.push_back(mesh);
+	(pbr ? mPbrOpacityObjects : mLegacyOpacityObjects).push_back(mesh);
 }
 
 void RenderQueue::sortTransparentObjects(Camera* camera, std::vector<std::shared_ptr<Mesh>>& objects)

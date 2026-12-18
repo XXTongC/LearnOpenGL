@@ -2,17 +2,28 @@
 
 #include "RuntimeCameraLightState.h"
 #include "RuntimeRenderResourceState.h"
+#include "VfxSession.h"
 #include "../materials/MaterialTypes.h"
 #include "../renderer/FrameRenderTargets.h"
 #include "../renderer/PostProcessPass.h"
 #include "../renderer/PostProcessSettings.h"
+#include "../renderer/RendererVfxFrame.h"
 #include "../renderer/renderer.h"
 
 void GL_RUNTIME::RuntimeFrameRenderResourceAdapter::renderSceneColor(
 	RuntimeRenderResourceState& renderResources,
-	const RuntimeCameraLightState& cameraLights
+	const RuntimeCameraLightState& cameraLights,
+	const FrameExtras* frameExtras
 )
 {
+	const GLframework::FrameRenderTargets& targets = renderResources.frameRenderTargets();
+	GLframework::RendererVfxFrame vfxFrame{};
+	vfxFrame.snapshot = (frameExtras != nullptr && frameExtras->hasVfx()) ? frameExtras->snapshot : nullptr;
+	vfxFrame.extraOpaqueMeshes = frameExtras != nullptr ? &frameExtras->extraMeshes : nullptr;
+	vfxFrame.sceneGeneration = frameExtras != nullptr ? frameExtras->sceneGeneration : 0;
+	vfxFrame.frameId = frameExtras != nullptr ? frameExtras->frameId : 0;
+	vfxFrame.viewportWidth = static_cast<int>(targets.getWidth());
+	vfxFrame.viewportHeight = static_cast<int>(targets.getHeight());
 	renderResources.renderer()->render(
 		renderResources.sceneOffScreen(),
 		cameraLights.camera,
@@ -20,8 +31,19 @@ void GL_RUNTIME::RuntimeFrameRenderResourceAdapter::renderSceneColor(
 		cameraLights.spotLight,
 		cameraLights.pointLights,
 		cameraLights.ambientLight,
-		renderResources.frameRenderTargets().getSceneFbo()
+		targets.getSceneFbo(),
+		&vfxFrame
 	);
+}
+
+void GL_RUNTIME::RuntimeFrameRenderResourceAdapter::releaseVfxResources(
+	RuntimeRenderResourceState& renderResources
+)
+{
+	if (renderResources.renderer())
+	{
+		renderResources.renderer()->releaseVfxResources();
+	}
 }
 
 void GL_RUNTIME::RuntimeFrameRenderResourceAdapter::resolveSceneColor(

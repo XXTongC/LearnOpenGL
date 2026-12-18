@@ -37,6 +37,8 @@ namespace GL_RUNTIME
 			const RuntimeVerificationConfig& verification
 		);
 
+		static void prepareView(GLframework::AppRuntimeContext& context);
+
 		// Advances the orbital/spin animation and the orbit camera. Called once
 		// per frame with the frame delta, before rendering, so captures stay
 		// deterministic. |frameNumber| is 1-based for the frame being rendered;
@@ -114,6 +116,37 @@ namespace GL_RUNTIME
 		static void setExposure(float value);
 		static int toneMappingMode();
 		static void setToneMappingMode(int value);
+
+		// VFX solar ejection controls (docs/09 §B/§C). The inspector edits a
+		// staged copy of the committed plan; a single edit is one undoable
+		// commit, a slider drag previews through the independent preview host
+		// and is committed once on release (cancelled on Esc or failure). The
+		// outcome previews force a guaranteed impact or escape on a copy and
+		// never touch the document or the official simulation.
+		struct SolarEjectionValues
+		{
+			bool enabled = false;
+			int seed = 2468;
+			int intervalTicks = 1080;
+			float fallProbability = 0.5f;
+			float sizeRatio = 0.15f;
+			float intensity = 1.0f;
+		};
+
+		static SolarEjectionValues ejectionValues();
+		static bool ejectionCommit(const SolarEjectionValues& values, bool anchorEpoch, std::string* error);
+		static bool ejectionPreviewDraft(const SolarEjectionValues& values, bool anchorEpoch, std::string* error);
+		static bool ejectionEndDrag(bool commit, std::string* error);
+		static bool ejectionBeginOutcomePreview(int mode, std::string* error);
+		static void ejectionClosePreview();
+		static bool ejectionUndo(std::string* error);
+		static bool ejectionRedo(std::string* error);
+		static bool ejectionCanUndo();
+		static bool ejectionCanRedo();
+		static bool ejectionDragging();
+		static bool ejectionPreviewActive();
+		static int ejectionPreviewMode();
+		static std::string ejectionStatus();
 
 		// P1-4: [scene.generator.solar] + [scene.camera] persistence.
 		// captureSceneState writes the live generator parameters (options, belt

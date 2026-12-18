@@ -22,6 +22,7 @@
 #include "RendererFrameContext.h"
 #include "RendererFramePassProfile.h"
 #include "RendererGpuTimerQueryPool.h"
+#include "RendererVfxFrame.h"
 #include "SceneRenderPass.h"
 #include "ShaderLibrary.h"
 #include "ShadowRenderer.h"
@@ -104,10 +105,23 @@ namespace
 
 		if (context.renderQueue)
 		{
-			context.renderQueue->build(context.scene, context.camera);
+			// C7: merge this frame's VFX attachment meshes into the queues before
+			// the camera grouping; with no attachments the original path is used.
+			if (context.vfxFrame != nullptr && context.vfxFrame->extraOpaqueMeshes != nullptr)
+			{
+				context.renderQueue->build(context.scene, context.camera, *context.vfxFrame->extraOpaqueMeshes);
+			}
+			else
+			{
+				context.renderQueue->build(context.scene, context.camera);
+			}
 			if (context.stats)
 			{
-				context.stats->shadowCasterCount = static_cast<int>(context.renderQueue->getOpacityObjects().size());
+				const auto& visibility = context.renderQueue->visibilityStats();
+				context.stats->cameraBoundsTested = visibility.tested;
+				context.stats->cameraBoundsRejected = visibility.rejected;
+				context.stats->cameraBoundsBypassed = visibility.unbounded;
+				context.stats->shadowCasterCount = static_cast<int>(context.renderQueue->getShadowCandidates().size());
 			}
 		}
 	}
@@ -135,7 +149,7 @@ namespace
 
 		const auto stats = context.shadowRenderer->render(
 			context.camera,
-			context.renderQueue->getOpacityObjects(),
+			context.renderQueue->getShadowCandidates(),
 			context.dirLight,
 			pointLightsOrEmpty(context),
 			*context.shaderLibrary
@@ -161,7 +175,7 @@ namespace
 
 		const auto atlasStats = context.pbrShadowAtlasPass->render(
 			context.camera,
-			context.renderQueue->getOpacityObjects(),
+			context.renderQueue->getShadowCandidates(),
 			context.dirLight,
 			pointLightsOrEmpty(context),
 			*context.pbrShadowAtlasTargets,

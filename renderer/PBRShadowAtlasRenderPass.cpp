@@ -14,7 +14,7 @@
 #include "mesh/instancedMesh.h"
 #include "mesh/mesh.h"
 #include "renderer/PBRAlphaShadowBinder.h"
-#include "renderer/ShadowCulling.h"
+#include "renderer/VisibilityView.h"
 #include "renderer/ShaderLibrary.h"
 #include "renderer/ShadowMeshDraw.h"
 #include "tools/tools.h"
@@ -260,8 +260,7 @@ int PBRShadowAtlasRenderPass::renderDirectionalAtlas(
 		shadowShader->begin();
 		shadowShader->setMat4("lightMatrix", lightMatrices[static_cast<std::size_t>(layer)]);
 
-		glm::vec4 frustumPlanes[6]{};
-		buildFrustumPlanes(lightMatrices[static_cast<std::size_t>(layer)], frustumPlanes);
+		const VisibilityView lightView(lightMatrices[static_cast<std::size_t>(layer)]);
 
 		for (const auto& mesh : meshes)
 		{
@@ -278,13 +277,12 @@ int PBRShadowAtlasRenderPass::renderDirectionalAtlas(
 				continue;
 			}
 
-			if (!isMeshVisibleInFrustum(mesh, frustumPlanes))
+			if (!lightView.visible(*mesh))
 			{
 				continue;
 			}
 
-			shadowShader->setMat4("modelMatrix", mesh->getModelMatrix());
-			if (ShadowMeshDraw::draw(mesh))
+			if (ShadowMeshDraw::drawOpaque(mesh, *shadowShader))
 			{
 				++drawCalls;
 			}
@@ -301,7 +299,7 @@ int PBRShadowAtlasRenderPass::renderDirectionalAtlas(
 					continue;
 				}
 
-				if (!isMeshVisibleInFrustum(mesh, frustumPlanes))
+				if (!lightView.visible(*mesh))
 				{
 					continue;
 				}
@@ -419,8 +417,7 @@ int PBRShadowAtlasRenderPass::renderPointAtlas(
 			);
 			const glm::mat4 shadowMatrix = shadowProj * shadowView;
 
-			glm::vec4 frustumPlanes[6]{};
-			buildFrustumPlanes(shadowMatrix, frustumPlanes);
+			const VisibilityView lightView(shadowMatrix);
 
 			// Content fingerprint of this face: light matrix plus identity and
 			// transform of every caster that passes the face frustum. A moving
@@ -438,14 +435,7 @@ int PBRShadowAtlasRenderPass::renderPointAtlas(
 					continue;
 				}
 
-				if (!isShadowCullable(mesh))
-				{
-					contentHash = hashCaster(contentHash, mesh);
-					++visibleCasterCount;
-					continue;
-				}
-
-				if (!isMeshVisibleInFrustum(mesh, frustumPlanes))
+				if (!lightView.visible(*mesh))
 				{
 					continue;
 				}
@@ -494,13 +484,12 @@ int PBRShadowAtlasRenderPass::renderPointAtlas(
 					continue;
 				}
 
-				if (!isMeshVisibleInFrustum(mesh, frustumPlanes))
+				if (!lightView.visible(*mesh))
 				{
 					continue;
 				}
 
-				shadowDistanceShader->setMat4("modelMatrix", mesh->getModelMatrix());
-				if (ShadowMeshDraw::draw(mesh))
+				if (ShadowMeshDraw::drawOpaque(mesh, *shadowDistanceShader))
 				{
 					++drawCalls;
 				}
@@ -517,7 +506,7 @@ int PBRShadowAtlasRenderPass::renderPointAtlas(
 						continue;
 					}
 
-					if (!isMeshVisibleInFrustum(mesh, frustumPlanes))
+					if (!lightView.visible(*mesh))
 					{
 						continue;
 					}

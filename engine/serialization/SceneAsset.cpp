@@ -404,6 +404,35 @@ namespace
 		return id;
 	}
 
+	// VFX settings round-trip: `readSetting` infers the kind of an unquoted
+	// value from its text (0/1 -> Bool, integer -> Int, triple -> Vec3,
+	// number -> Float). A String whose content looks like one of those must
+	// therefore be written quoted, otherwise e.g. the canonical decimal tick
+	// strings (`ejectEpochTick="31422"`) would come back as Int after saving.
+	std::string settingStringText(const std::string& value)
+	{
+		if (value == "0" || value == "1")
+		{
+			return "\"" + escapeText(value) + "\"";
+		}
+		int integer = 0;
+		if (parseInteger(value, &integer))
+		{
+			return "\"" + escapeText(value) + "\"";
+		}
+		GLengine::Vector3 vector{ 0.0f };
+		if (parseVec3(value, vector))
+		{
+			return "\"" + escapeText(value) + "\"";
+		}
+		double number = 0.0;
+		if (parseNumber(value, &number))
+		{
+			return "\"" + escapeText(value) + "\"";
+		}
+		return stringText(value);
+	}
+
 	void writeSetting(std::ostringstream& stream, const GLengine::Serialization::PropertyValue& value)
 	{
 		using GLengine::Serialization::PropertyKind;
@@ -452,12 +481,16 @@ namespace
 		GLengine::Serialization::PropertyBag& bag)
 	{
 		using GLengine::Serialization::PropertyBag;
-		const std::string value = valueText(text);
-		if (value.size() >= 2 && value.front() == '"' && value.back() == '"')
+		// VFX settings round-trip: an explicitly quoted token is always a
+		// String. `valueText` unquotes it, so the quote test must look at the
+		// raw token first; otherwise `"10726"` would still be sniffed as Int.
+		const std::string rawValue = trimmed(text);
+		if (rawValue.size() >= 2 && rawValue.front() == '"' && rawValue.back() == '"')
 		{
-			bag.setString(key, value.substr(1, value.size() - 2));
+			bag.setString(key, valueText(rawValue));
 			return;
 		}
+		const std::string value = rawValue;
 
 		bool boolean = false;
 		if (parseBool(value, &boolean) && (value == "0" || value == "1"))
@@ -810,7 +843,18 @@ namespace GLengine
 			for (const std::pair<std::string, PropertyValue>& entry : settings.entries())
 			{
 				stream << entry.first << '=';
-				writeSetting(stream, entry.second);
+				// Canonical string settings (e.g. the VFX decimal tick keys) keep
+				// their kind across a save/open round trip: numeric-looking
+				// strings must be quoted or readSetting would infer Int/Float.
+				if (entry.second.kind == PropertyKind::String || entry.second.kind == PropertyKind::Enum
+					|| entry.second.kind == PropertyKind::AssetRef)
+				{
+					stream << settingStringText(entry.second.s);
+				}
+				else
+				{
+					writeSetting(stream, entry.second);
+				}
 				stream << '\n';
 			}
 			stream << '\n';

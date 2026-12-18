@@ -4,12 +4,32 @@
 #include <string>
 
 #include "../third_party/imgui/imgui.h"
+#include "../third_party/imgui/imgui_internal.h"
+#include "VfxPreview.h"
+#include "VfxSolarHost.h"
 #include "RuntimeSolarSystemVerification.h"
 
 namespace
 {
 	constexpr float kOrbitDegreesPerPixel = 0.25f;
 	constexpr float kScrollZoomStep = 1.0f;
+
+	// A layout saved on a larger screen would otherwise leave a panel mostly
+	// off-screen (ImGui only keeps a few pixels visible). Pull it back into the
+	// current viewport every frame in which it is out of bounds.
+	void clampWindowToDisplay(const ImVec2& display)
+	{
+		const ImVec2 pos = ImGui::GetWindowPos();
+		const ImVec2 size = ImGui::GetWindowSize();
+		const float maxX = std::max(0.0f, display.x - size.x);
+		const float maxY = std::max(0.0f, display.y - size.y);
+		const float x = std::clamp(pos.x, 0.0f, maxX);
+		const float y = std::clamp(pos.y, 0.0f, maxY);
+		if (x != pos.x || y != pos.y)
+		{
+			ImGui::SetWindowPos(ImVec2(x, y), ImGuiCond_Always);
+		}
+	}
 
 	void applyInput(const ImGuiIO& io, bool& edited)
 	{
@@ -29,6 +49,68 @@ namespace
 				GL_RUNTIME::RuntimeSolarSystemVerification::zoomBy(
 					io.MouseWheel * kScrollZoomStep
 				);
+			}
+		}
+
+		// Escape cancels a parameter drag or leaves an outcome preview even
+		// while ImGui holds keyboard capture for the active widget
+		// (WantCaptureKeyboard is true whenever any item is active, which is
+		// exactly when a drag is in progress). A text field being edited keeps
+		// its own Escape handling.
+		const bool ejectionDraggingNow = GL_RUNTIME::RuntimeSolarSystemVerification::ejectionDragging();
+		const bool ejectionPreviewNow = GL_RUNTIME::RuntimeSolarSystemVerification::ejectionPreviewActive();
+		if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+		{
+			if (ejectionDraggingNow)
+			{
+				// Cancel the drag: restore the previous values, record nothing.
+				GL_RUNTIME::RuntimeSolarSystemVerification::ejectionEndDrag(false, nullptr);
+				// ImGui keeps the slider active while the mouse button is still
+				// held; without dropping the active id it would immediately
+				// recompute the value from the pointer position and start a new
+				// drag, undoing the cancellation. Clearing it lets the control
+				// fall back to the restored committed value until the mouse is
+				// released and pressed again.
+				ImGui::ClearActiveID();
+				return;
+			}
+			if (ejectionPreviewNow)
+			{
+				// Leave the outcome preview without touching the document.
+				GL_RUNTIME::RuntimeSolarSystemVerification::ejectionClosePreview();
+				return;
+			}
+		}
+
+		// Ctrl+Z / Ctrl+Y (and Ctrl+Shift+Z) undo/redo the committed ejection
+		// parameters. The generic editor shortcuts are skipped in solar mode, so
+		// these never fight with the World command stack. They stay available
+		// while a slider is active so an accidental drag commit can be undone
+		// right away; ejectionUndo() cancels a drag in progress first.
+		if (!io.WantTextInput && !io.KeyAlt && io.KeyCtrl)
+		{
+			if (ImGui::IsKeyPressed(ImGuiKey_Z, false))
+			{
+				const bool wasDragging = ejectionDraggingNow;
+				const bool changed = io.KeyShift
+					? GL_RUNTIME::RuntimeSolarSystemVerification::ejectionRedo(nullptr)
+					: GL_RUNTIME::RuntimeSolarSystemVerification::ejectionUndo(nullptr);
+				if (changed)
+				{
+					edited = true;
+				}
+				// Undo/redo cancel an in-progress drag; drop the active widget
+				// too so the held slider cannot immediately restart the drag.
+				if (wasDragging) ImGui::ClearActiveID();
+			}
+			if (ImGui::IsKeyPressed(ImGuiKey_Y, false))
+			{
+				const bool wasDragging = ejectionDraggingNow;
+				if (GL_RUNTIME::RuntimeSolarSystemVerification::ejectionRedo(nullptr))
+				{
+					edited = true;
+				}
+				if (wasDragging) ImGui::ClearActiveID();
 			}
 		}
 
@@ -60,6 +142,8 @@ namespace
 			edited = true;
 			GL_RUNTIME::RuntimeSolarSystemVerification::requestFocus(0);
 		}
+		// Escape here means "back to the overview": drag cancel and preview
+		// exit were already handled above.
 		if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
 		{
 			edited = true;
@@ -76,6 +160,7 @@ namespace
 		ImGui::SetNextWindowSize(ImVec2(258.0f, std::min(available, 345.0f)), ImGuiCond_FirstUseEver);
 		if (ImGui::Begin("Hierarchy##solar"))
 		{
+			clampWindowToDisplay(display);
 			ImGui::TextColored(ImVec4(0.5f, 0.85f, 1.0f, 1.0f), "Solar System  /  Generator");
 			const int planetCount = GL_RUNTIME::RuntimeSolarSystemVerification::bodyCount() - 1;
 			ImGui::TextUnformatted("Left drag: orbit   Wheel: zoom");
@@ -117,12 +202,13 @@ namespace
 
 		const float width = std::min(335.0f, display.x * 0.42f);
 		ImGui::SetNextWindowPos(ImVec2(display.x - width - 10.0f, top), ImGuiCond_FirstUseEver);
-		ImGui::SetNextWindowSize(ImVec2(width, std::min(available, 465.0f)), ImGuiCond_FirstUseEver);
+		ImGui::SetNextWindowSize(ImVec2(width, std::min(available, 700.0f)), ImGuiCond_FirstUseEver);
 		if (!ImGui::Begin("Inspector##solar"))
 		{
 			ImGui::End();
 			return;
 		}
+		clampWindowToDisplay(display);
 		ImGui::TextColored(ImVec4(0.5f, 0.85f, 1.0f, 1.0f), "Solar generator");
 		ImGui::Separator();
 		ImGui::TextUnformatted("Camera transition");
@@ -280,6 +366,255 @@ namespace
 		{
 			ImGui::SetTooltip("Exposure = plain clamp; Reinhard keeps highlight detail");
 		}
+
+		// ---- Random ejection source (docs/09 §B/§C) ---------------------
+		ImGui::Separator();
+		ImGui::TextUnformatted("VFX / Random ejection");
+
+		using Solar = GL_RUNTIME::RuntimeSolarSystemVerification;
+		const bool beltOn = Solar::beltEnabled();
+		const bool ejectionDragging = Solar::ejectionDragging();
+		const bool ejectionPreviewing = Solar::ejectionPreviewActive();
+		const bool outcomePreview = ejectionPreviewing && !ejectionDragging;
+		Solar::SolarEjectionValues ejection = Solar::ejectionValues();
+
+		// A parameter gesture previews the draft while the control is held and
+		// merges the whole gesture into ONE committed change on release. Esc
+		// cancels the drag and restores the previous values.
+		const auto finishEjectionGesture = [&edited]()
+		{
+			// Esc (or undo while dragging) already ended the drag and dropped
+			// the active widget; nothing to commit or cancel here.
+			if (!Solar::ejectionDragging())
+			{
+				return;
+			}
+			if (ImGui::IsItemDeactivatedAfterEdit())
+			{
+				if (Solar::ejectionEndDrag(true, nullptr))
+				{
+					edited = true;
+				}
+			}
+			else if (ImGui::IsItemDeactivated())
+			{
+				if (Solar::ejectionDragging())
+				{
+					Solar::ejectionEndDrag(false, nullptr);
+				}
+			}
+		};
+
+		if (outcomePreview)
+		{
+			ImGui::BeginDisabled();
+		}
+		bool ejectionEnabled = ejection.enabled;
+		if (ImGui::Checkbox("random ejection", &ejectionEnabled))
+		{
+			ejection.enabled = ejectionEnabled;
+			if (Solar::ejectionCommit(ejection, true, nullptr))
+			{
+				edited = true;
+			}
+		}
+		if (ImGui::IsItemHovered())
+		{
+			ImGui::SetTooltip("Automatic ejection source: one in-flight rock with a ribbon trail (needs the asteroid belt)");
+		}
+
+		ImGui::SetNextItemWidth(130.0f);
+		int seed = ejection.seed;
+		if (ImGui::InputInt("seed", &seed, 1, 100))
+		{
+			seed = std::clamp(seed, 0, 2147483647);
+			ejection.seed = seed;
+			Solar::ejectionPreviewDraft(ejection, true, nullptr);
+		}
+		finishEjectionGesture();
+		if (ImGui::IsItemHovered())
+		{
+			ImGui::SetTooltip("PRNG seed of the ejection source (independent from beltSeed)");
+		}
+
+		ImGui::SetNextItemWidth(130.0f);
+		int intervalTicks = ejection.intervalTicks;
+		if (ImGui::SliderInt("interval ticks", &intervalTicks, 1080, 36000, "%d", ImGuiSliderFlags_Logarithmic))
+		{
+			ejection.intervalTicks = intervalTicks;
+			Solar::ejectionPreviewDraft(ejection, true, nullptr);
+		}
+		finishEjectionGesture();
+		if (ImGui::IsItemHovered())
+		{
+			ImGui::SetTooltip("Ticks between two scheduled ejections (60 ticks = 1 s); committing restarts the period");
+		}
+
+		ImGui::SetNextItemWidth(130.0f);
+		float fallProbability = ejection.fallProbability;
+		if (ImGui::SliderFloat("fall probability", &fallProbability, 0.0f, 1.0f, "%.2f"))
+		{
+			ejection.fallProbability = fallProbability;
+			Solar::ejectionPreviewDraft(ejection, true, nullptr);
+		}
+		finishEjectionGesture();
+		if (ImGui::IsItemHovered())
+		{
+			ImGui::SetTooltip("1 = always falls into the Sun, 0 = always escapes");
+		}
+
+		ImGui::SetNextItemWidth(130.0f);
+		float sizeRatio = ejection.sizeRatio;
+		if (ImGui::SliderFloat("size ratio", &sizeRatio, 0.05f, 0.25f, "%.3f"))
+		{
+			ejection.sizeRatio = sizeRatio;
+			Solar::ejectionPreviewDraft(ejection, true, nullptr);
+		}
+		finishEjectionGesture();
+		if (ImGui::IsItemHovered())
+		{
+			ImGui::SetTooltip("Rock size as a fraction of the smallest belt rock");
+		}
+
+		ImGui::SetNextItemWidth(130.0f);
+		float intensity = ejection.intensity;
+		if (ImGui::SliderFloat("intensity", &intensity, 0.0f, 4.0f, "%.2f"))
+		{
+			ejection.intensity = intensity;
+			Solar::ejectionPreviewDraft(ejection, false, nullptr);
+		}
+		finishEjectionGesture();
+		if (ImGui::IsItemHovered())
+		{
+			ImGui::SetTooltip("Emission multiplier only; keeps the trajectory and the random stream");
+		}
+
+		if (ImGui::Button("Undo"))
+		{
+			if (Solar::ejectionUndo(nullptr))
+			{
+				edited = true;
+			}
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Redo"))
+		{
+			if (Solar::ejectionRedo(nullptr))
+			{
+				edited = true;
+			}
+		}
+		ImGui::SameLine();
+		ImGui::TextDisabled("Ctrl+Z / Ctrl+Y");
+		if (outcomePreview)
+		{
+			ImGui::EndDisabled();
+		}
+
+		if (outcomePreview)
+		{
+			if (ImGui::Button("Exit preview"))
+			{
+				Solar::ejectionClosePreview();
+			}
+			ImGui::SameLine();
+			ImGui::TextDisabled("Esc: exit preview");
+		}
+		else
+		{
+			if (!beltOn)
+			{
+				ImGui::BeginDisabled();
+			}
+			if (ImGui::Button("Preview impact"))
+			{
+				Solar::ejectionBeginOutcomePreview(0, nullptr);
+			}
+			ImGui::SameLine();
+			if (ImGui::Button("Preview escape"))
+			{
+				Solar::ejectionBeginOutcomePreview(1, nullptr);
+			}
+			if (!beltOn)
+			{
+				ImGui::EndDisabled();
+				ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.35f, 1.0f), "Waiting for the asteroid belt to preview");
+			}
+		}
+
+		// Live state line: drag hint, preview frame, or official host status.
+		if (ejectionDragging)
+		{
+			ImGui::TextColored(ImVec4(0.8f, 0.85f, 1.0f, 1.0f), "Dragging: previewing draft; release commits, Esc cancels");
+		}
+		else if (outcomePreview)
+		{
+			const GL_RUNTIME::PreviewFrame frame = GL_RUNTIME::VfxPreview::instance().frame();
+			ImGui::TextColored(
+				ImVec4(0.8f, 0.85f, 1.0f, 1.0f),
+				"Previewing %s ending: tick %lld",
+				frame.outcome.empty() ? (Solar::ejectionPreviewMode() == 1 ? "escape" : "impact") : frame.outcome.c_str(),
+				static_cast<long long>(frame.tick)
+			);
+			if (frame.hasSnapshot)
+			{
+				ImGui::Text(
+					"emit %lld  effects %d  particles %d  samples %d",
+					static_cast<long long>(frame.emitTick),
+					frame.liveEffects,
+					frame.liveParticles,
+					frame.centerlineSamples
+				);
+			}
+		}
+		else if (!ejectionEnabled && !beltOn)
+		{
+			ImGui::TextDisabled("Ejection: disabled, asteroid belt is off");
+		}
+		else if (!beltOn)
+		{
+			ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.35f, 1.0f), "Waiting: asteroid belt is off");
+		}
+		else if (!ejectionEnabled)
+		{
+			ImGui::TextDisabled("Ejection: disabled");
+		}
+		else
+		{
+			const GL_RUNTIME::SolarEjectionStatus status = GL_RUNTIME::VfxSolarHost::instance().status();
+			if (status.active && !status.outcome.empty())
+			{
+				ImGui::Text(
+					"flying: %s  tick %lld  emit %lld  live %d  particles %d",
+					status.outcome.c_str(),
+					static_cast<long long>(status.currentTick),
+					static_cast<long long>(status.emitTick),
+					status.effectLive,
+					status.liveParticles
+				);
+			}
+			else if (status.hasNextEmit)
+			{
+				// Requirement 01: in the gap between flights show the
+				// simulated seconds remaining until the next emission.
+				const double remaining = std::max(0.0, GL_VFX::secondsFromTick(status.nextEmitTick - status.currentTick));
+				ImGui::Text(
+					"armed: next ejection in %.1f s  (tick %lld, emit tick %lld)",
+					remaining,
+					static_cast<long long>(status.currentTick),
+					static_cast<long long>(status.nextEmitTick)
+				);
+			}
+			else
+			{
+				ImGui::Text("armed: waiting for the next ejection (tick %lld)", static_cast<long long>(status.currentTick));
+			}
+		}
+		const std::string ejectionStatus = Solar::ejectionStatus();
+		if (!ejectionStatus.empty())
+		{
+			ImGui::TextWrapped("%s", ejectionStatus.c_str());
+		}
 		ImGui::End();
 	}
 }
@@ -296,8 +631,3 @@ namespace GL_RUNTIME
 		return edited;
 	}
 }
-
-
-
-
-

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <iostream>
 #include <memory>
+#include <vector>
 
 #include "../camera/camera.h"
 #include "../camera/perspectiveCamera.h"
@@ -24,6 +25,8 @@
 #include "RuntimeRendererStateResourceAdapter.h"
 #include "../renderer/RendererFramePassProfile.h"
 #include "RuntimeVerificationConfig.h"
+#include "VfxPreview.h"
+#include "VfxSolarHost.h"
 
 namespace
 {
@@ -585,6 +588,52 @@ namespace
 
 		GL_SOLAR::applyRigToCamera(cameraState.rig, *camera);
 	}
+
+	// VFX solar ejection inspector state (task book 09 §C). The undo/redo
+	// stacks hold committed EjectionSettings values (the host is the single
+	// source of truth while the scene is alive); the drag fields hold the
+	// staged baseline/draft while a slider is being dragged through the
+	// independent preview host. The preview mode tracks the outcome preview
+	// ("impact" / "escape") opened from the panel so Esc/Exit can close it.
+	struct SolarEjectionEditingState
+	{
+		std::vector<GL_SOLAR::EjectionSettings> undo{};
+		std::vector<GL_SOLAR::EjectionSettings> redo{};
+		bool dragging{ false };
+		GL_SOLAR::EjectionSettings dragBaseline{};
+		GL_SOLAR::EjectionSettings dragDraft{};
+		GL_RUNTIME::PreviewToken dragToken{};
+		bool dragAnchorEpoch{ false };
+		int previewMode{ -1 };
+		std::string status{};
+		std::uint64_t sceneGeneration{ 0 };
+	};
+
+	SolarEjectionEditingState& ejectionEditing()
+	{
+		static SolarEjectionEditingState state;
+		return state;
+	}
+
+	GL_VFX::Tick ejectionNowTick()
+	{
+		return GL_VFX::tickFromSeconds(runtimeState().build.simulationTimeSeconds);
+	}
+
+	void resetEjectionEditing()
+	{
+		auto& edit = ejectionEditing();
+		++edit.sceneGeneration;
+		edit.undo.clear();
+		edit.redo.clear();
+		edit.dragging = false;
+		edit.dragBaseline = GL_SOLAR::EjectionSettings{};
+		edit.dragDraft = GL_SOLAR::EjectionSettings{};
+		edit.dragToken = GL_RUNTIME::PreviewToken{};
+		edit.dragAnchorEpoch = false;
+		edit.previewMode = -1;
+		edit.status.clear();
+	}
 }
 
 namespace GL_RUNTIME
@@ -593,9 +642,9 @@ namespace GL_RUNTIME
 	// live tuning values. |resetView| restores the overview pose (used by the
 	// layout switch); otherwise the current orbit pose is kept so a density
 	// change does not yank the camera away from a focused body.
-	static void rebuildSolarScene(bool resetView);
+	static void rebuildSolarScene(bool resetView, bool reanchorEjection);
 
-	static void rebuildSolarScene(bool resetView)
+	static void rebuildSolarScene(bool resetView, bool reanchorEjection)
 	{
 		auto& state = runtimeState();
 		if (!state.active || state.context == nullptr)
@@ -631,6 +680,28 @@ namespace GL_RUNTIME
 		build.orbitRadiusScale = orbitRadiusScale;
 		build.orbitSpacing = orbitSpacing;
 		state.build = build;
+
+		// VFX ejection follows the rebuilt geometry (09 §C): a layout, belt
+		// density or scale rebuild cancels the old flight and re-anchors the
+		// committed plan at the current tick; a pure shadow-toggle rebuild keeps
+		// the epoch. A disabled / absent plan simply keeps the host idle.
+		{
+			GL_SOLAR::EjectionSettings committed = VfxSolarHost::instance().committedSettings();
+			if (committed.present && committed.enabled && reanchorEjection)
+			{
+				committed.epochTick = GL_VFX::tickFromSeconds(build.simulationTimeSeconds);
+			}
+			const GL_VFX::Result<void> vfx = VfxSolarHost::instance().applySceneState(
+				committed,
+				state.build,
+				state.beltEnabled,
+				state.build.simulationTimeSeconds,
+				state.options.beltSeed);
+			if (!vfx)
+			{
+				std::cout << "VFX solar host: " << vfx.error.toString() << std::endl;
+			}
+		}
 
 		auto& cameraState = cameraRuntime();
 		cameraState.transitioning = false;
@@ -700,6 +771,22 @@ namespace GL_RUNTIME
 		state.build = build;
 		state.context = &context;
 		state.realScale = solar.realScale;
+		resetEjectionEditing();
+
+		// A freshly built verification scene has no document of its own: the
+		// default (absent) ejection group keeps the VFX host idle for it.
+		{
+			const GL_VFX::Result<void> vfx = VfxSolarHost::instance().applySceneState(
+				GL_SOLAR::EjectionSettings{},
+				state.build,
+				state.beltEnabled,
+				state.build.simulationTimeSeconds,
+				state.options.beltSeed);
+			if (!vfx)
+			{
+				std::cout << "VFX solar host: " << vfx.error.toString() << std::endl;
+			}
+		}
 
 		// Solar tone mapping: Reinhard + a raised exposure keeps the sun disc
 		// from flattening into a clipped white blob while leaving the PBR
@@ -778,6 +865,24 @@ namespace GL_RUNTIME
 			nearClip,
 			farClip);
 
+		// Committed-state provider: the document that is about to be saved must
+		// carry the ejection settings the VFX host has actually committed (09
+		// §B), never a stale copy from the last edit.
+		if (VfxSolarHost::instance().committedSettings().present)
+		{
+			const GL_VFX::Result<void> captured = VfxSolarHost::instance().capture(
+				document.settings,
+				state.build.simulationTimeSeconds);
+			if (!captured)
+			{
+				if (error != nullptr)
+				{
+					*error = captured.error.toString();
+				}
+				return false;
+			}
+		}
+
 		if (error != nullptr)
 		{
 			error->clear();
@@ -839,6 +944,16 @@ namespace GL_RUNTIME
 		GLframework::AppRuntimeContext& context, std::string* error)
 	{
 		if (!validateSceneState(document, context, error)) return false;
+		const GL_VFX::Result<GL_SOLAR::EjectionSettings> ejection =
+			GL_SOLAR::decodeEjection(document.settings);
+		if (!ejection)
+		{
+			if (error != nullptr)
+			{
+				*error = ejection.error.toString();
+			}
+			return false;
+		}
 		auto renderer = context.renderResources.renderer();
 		const auto options = GL_SOLAR::buildOptionsFromDocument(document.solarGenerator);
 
@@ -854,7 +969,7 @@ namespace GL_RUNTIME
 		build.timeScale = document.solarGenerator.timeScale;
 		build.orbitRadiusScale = document.solarGenerator.orbitRadiusScale;
 		build.orbitSpacing = document.solarGenerator.orbitSpacing;
-		GL_SOLAR::updateSolarSystem(build, 0.0f, context.cameraLights.camera);
+		GL_SOLAR::advanceSolarBodies(build, 0.0f);
 
 		configureSunLighting(context);
 
@@ -919,6 +1034,29 @@ namespace GL_RUNTIME
 			GL_SOLAR::applyRigToCamera(cameraState.rig, camera);
 		}
 
+		GL_SOLAR::prepareSolarBelt(state.build, context.cameraLights.camera);
+		// VFX solar ejection: the host validates settings + recipe + belt into a
+		// candidate first and only then swaps generations, so a rejected value
+		// leaves the previous committed generation untouched (07 C4/C7).
+		{
+			const GL_VFX::Result<void> vfx = VfxSolarHost::instance().applySceneState(
+				ejection.value,
+				state.build,
+				state.beltEnabled,
+				state.build.simulationTimeSeconds,
+				state.options.beltSeed);
+			if (!vfx)
+			{
+				if (error != nullptr)
+				{
+					*error = vfx.error.toString();
+				}
+				return false;
+			}
+		}
+		// A new document starts a fresh ejection editing history; the committed
+		// settings live in the host from here on.
+		resetEjectionEditing();
 		std::cout << GL_SOLAR::formatSolarSystemStats(build) << std::endl;
 		if (error != nullptr)
 		{
@@ -1012,8 +1150,28 @@ namespace GL_RUNTIME
 				static_cast<float>(frameNumber) * (1.0f / 60.0f);
 		}
 
-		GL_SOLAR::updateSolarSystem(state.build, deltaSeconds, context.cameraLights.camera);
+		GL_SOLAR::advanceSolarBodies(state.build, deltaSeconds);
+		if (VfxPreview::instance().active())
+		{
+			// Editor preview: only the independent preview host's clock moves.
+			// The official VFX host stays frozen until the preview closes.
+			if (VfxPreview::instance().previewing())
+			{
+				VfxPreview::instance().advance(deltaSeconds);
+			}
+		}
+		else
+		{
+			VfxSolarHost::instance().advance(state.build, state.beltEnabled, &context);
+		}
 		updateCamera(context, deltaSeconds);
+	}
+
+	void RuntimeSolarSystemVerification::prepareView(GLframework::AppRuntimeContext& context)
+	{
+		auto& state = runtimeState();
+		if (!state.active || state.context != &context) return;
+		GL_SOLAR::prepareSolarBelt(state.build, context.cameraLights.camera);
 		if (!state.beltCullLogged && state.build.asteroidCount > 0)
 		{
 			state.beltCullLogged = true;
@@ -1039,6 +1197,9 @@ namespace GL_RUNTIME
 
 	void RuntimeSolarSystemVerification::deactivate()
 	{
+		VfxPreview::instance().shutdown();
+		VfxSolarHost::instance().shutdown();
+		resetEjectionEditing();
 		auto& state = runtimeState();
 		if (state.context)
 		{
@@ -1290,7 +1451,7 @@ namespace GL_RUNTIME
 			return;
 		}
 		state.realScale = enabled;
-		rebuildSolarScene(true);
+		rebuildSolarScene(true, true);
 	}
 
 	bool RuntimeSolarSystemVerification::beltEnabled()
@@ -1306,7 +1467,7 @@ namespace GL_RUNTIME
 			return;
 		}
 		state.beltEnabled = enabled;
-		rebuildSolarScene(false);
+		rebuildSolarScene(false, enabled);
 	}
 
 	float RuntimeSolarSystemVerification::beltDensity()
@@ -1325,7 +1486,7 @@ namespace GL_RUNTIME
 		state.beltDensity = density;
 		if (state.beltEnabled)
 		{
-			rebuildSolarScene(false);
+			rebuildSolarScene(false, true);
 		}
 	}
 
@@ -1344,7 +1505,7 @@ namespace GL_RUNTIME
 		state.beltCastShadows = enabled;
 		if (state.beltEnabled)
 		{
-			rebuildSolarScene(false);
+			rebuildSolarScene(false, false);
 		}
 	}
 
@@ -1397,12 +1558,410 @@ namespace GL_RUNTIME
 				value == 1 ? GLframework::ToneMappingMode::Reinhard : GLframework::ToneMappingMode::Exposure;
 		}
 	}
+
+	// =========================================================================
+	// VFX solar ejection panel (task book 09 §B/§C, 05/06 V10)
+	// =========================================================================
+
+	namespace
+	{
+		GL_SOLAR::EjectionSettings ejectionSettingsFromValues(
+			const GL_SOLAR::EjectionSettings& committed,
+			const RuntimeSolarSystemVerification::SolarEjectionValues& values)
+		{
+			GL_SOLAR::EjectionSettings next = committed;
+			next.present = true;
+			next.version = GL_SOLAR::kEjectVersion;
+			next.enabled = values.enabled;
+			next.seed = values.seed;
+			next.intervalTicks = values.intervalTicks;
+			next.fallProbability = values.fallProbability;
+			next.sizeRatio = values.sizeRatio;
+			next.intensity = values.intensity;
+			return next;
+		}
+
+		// Commits |candidate| to the official host. The host validates the
+		// settings (range checks, recipe path) before it adopts them, so a
+		// rejected value leaves the previous committed state untouched.
+		bool ejectionApplyToHost(const GL_SOLAR::EjectionSettings& candidate, bool recordUndo, std::string* error)
+		{
+			auto& state = runtimeState();
+			auto& edit = ejectionEditing();
+			const GL_SOLAR::EjectionSettings previous = VfxSolarHost::instance().committedSettings();
+			const GL_VFX::Result<void> applied = VfxSolarHost::instance().applySceneState(
+				candidate,
+				state.build,
+				state.beltEnabled,
+				state.build.simulationTimeSeconds,
+				state.options.beltSeed);
+			if (!applied)
+			{
+				if (error != nullptr) *error = applied.error.toString();
+				return false;
+			}
+			if (recordUndo)
+			{
+				edit.undo.push_back(previous);
+				edit.redo.clear();
+			}
+			return true;
+		}
+	}
+
+	RuntimeSolarSystemVerification::SolarEjectionValues RuntimeSolarSystemVerification::ejectionValues()
+	{
+		const auto& edit = ejectionEditing();
+		const GL_SOLAR::EjectionSettings source = edit.dragging
+			? edit.dragDraft
+			: VfxSolarHost::instance().committedSettings();
+		SolarEjectionValues values;
+		values.enabled = source.enabled;
+		values.seed = source.seed;
+		values.intervalTicks = source.intervalTicks;
+		values.fallProbability = source.fallProbability;
+		values.sizeRatio = source.sizeRatio;
+		values.intensity = source.intensity;
+		return values;
+	}
+
+	bool RuntimeSolarSystemVerification::ejectionCommit(const SolarEjectionValues& values, bool anchorEpoch, std::string* error)
+	{
+		auto& state = runtimeState();
+		if (!state.active)
+		{
+			if (error != nullptr) *error = "no active solar scene";
+			return false;
+		}
+		auto& edit = ejectionEditing();
+		if (edit.dragging)
+		{
+			ejectionEndDrag(false, nullptr);
+		}
+		GL_SOLAR::EjectionSettings next = ejectionSettingsFromValues(
+			VfxSolarHost::instance().committedSettings(), values);
+		if (anchorEpoch)
+		{
+			next.epochTick = ejectionNowTick();
+		}
+		next.savedTickExplicit = false;
+		std::string failure;
+		if (!ejectionApplyToHost(next, true, &failure))
+		{
+			edit.status = "Rejected: " + failure;
+			if (error != nullptr) *error = failure;
+			return false;
+		}
+		edit.status = "Committed";
+		if (error != nullptr) error->clear();
+		return true;
+	}
+
+	bool RuntimeSolarSystemVerification::ejectionPreviewDraft(const SolarEjectionValues& values, bool anchorEpoch, std::string* error)
+	{
+		auto& state = runtimeState();
+		if (!state.active)
+		{
+			if (error != nullptr) *error = "no active solar scene";
+			return false;
+		}
+		auto& edit = ejectionEditing();
+		const GL_SOLAR::EjectionSettings committed = VfxSolarHost::instance().committedSettings();
+		if (!edit.dragging)
+		{
+			edit.dragging = true;
+			edit.dragBaseline = committed;
+			edit.dragDraft = committed;
+			edit.dragToken = GL_RUNTIME::PreviewToken{};
+			edit.dragAnchorEpoch = anchorEpoch;
+			edit.previewMode = -1;
+			// A drag preview needs an asteroid belt. Without one the values are
+			// still staged and committed on release; nothing is previewed.
+			if (state.beltEnabled)
+			{
+				const GL_SOLAR::BeltSnapshot belt = snapshotBeltFromBuild(state.build);
+				const GL_VFX::Result<GL_RUNTIME::PreviewToken> begun = VfxPreview::instance().beginDrag(
+					committed,
+					belt,
+					state.build.simulationTimeSeconds,
+					edit.sceneGeneration);
+				if (begun)
+				{
+					edit.dragToken = begun.value;
+				}
+			}
+		}
+		edit.dragAnchorEpoch = edit.dragAnchorEpoch || anchorEpoch;
+
+		GL_SOLAR::EjectionSettings draft = ejectionSettingsFromValues(committed, values);
+		draft.epochTick = edit.dragAnchorEpoch ? ejectionNowTick() : committed.epochTick;
+		draft.savedTickExplicit = false;
+		edit.dragDraft = draft;
+
+		if (edit.dragToken.valid)
+		{
+			const GL_VFX::Result<GL_RUNTIME::PreviewToken> updated = VfxPreview::instance().updateDrag(
+				edit.dragToken, draft, state.build.simulationTimeSeconds);
+			if (!updated)
+			{
+				const std::string failure = updated.error.toString();
+				edit.status = "Preview failed: " + failure;
+				if (error != nullptr) *error = failure;
+				return false;
+			}
+			edit.dragToken = updated.value;
+		}
+		edit.status = edit.dragToken.valid ? "Previewing draft..." : "Staging draft (belt off: no preview)";
+		if (error != nullptr) error->clear();
+		return true;
+	}
+
+	bool RuntimeSolarSystemVerification::ejectionEndDrag(bool commit, std::string* error)
+	{
+		auto& edit = ejectionEditing();
+		if (!edit.dragging)
+		{
+			if (error != nullptr) error->clear();
+			return true;
+		}
+		const GL_RUNTIME::PreviewToken token = edit.dragToken;
+		edit.dragging = false;
+		edit.dragToken = GL_RUNTIME::PreviewToken{};
+		if (!commit)
+		{
+			if (token.valid)
+			{
+				VfxPreview::instance().cancelDrag(token);
+			}
+			edit.dragDraft = edit.dragBaseline;
+			edit.status = "Drag cancelled; previous values restored";
+			if (error != nullptr) error->clear();
+			return true;
+		}
+		if (!token.valid)
+		{
+			const bool unchanged = edit.dragBaseline.present
+				&& edit.dragDraft.enabled == edit.dragBaseline.enabled
+				&& edit.dragDraft.seed == edit.dragBaseline.seed
+				&& edit.dragDraft.intervalTicks == edit.dragBaseline.intervalTicks
+				&& edit.dragDraft.fallProbability == edit.dragBaseline.fallProbability
+				&& edit.dragDraft.sizeRatio == edit.dragBaseline.sizeRatio
+				&& edit.dragDraft.intensity == edit.dragBaseline.intensity;
+			if (unchanged)
+			{
+				// Dragged back to the committed values: nothing to commit and
+				// nothing to record in the undo history.
+				edit.dragDraft = edit.dragBaseline;
+				edit.status = "No change";
+				if (error != nullptr) error->clear();
+				return true;
+			}
+			// No preview host (for example the belt is disabled): commit the
+			// staged draft directly.
+			GL_SOLAR::EjectionSettings next = edit.dragDraft;
+			next.present = true;
+			next.version = GL_SOLAR::kEjectVersion;
+			std::string failure;
+			if (!ejectionApplyToHost(next, true, &failure))
+			{
+				edit.dragDraft = edit.dragBaseline;
+				edit.status = "Rejected: " + failure;
+				if (error != nullptr) *error = failure;
+				return false;
+			}
+			edit.status = "Committed";
+			if (error != nullptr) error->clear();
+			return true;
+		}
+
+		// Merge the whole drag into ONE undoable commit. The callback receives
+		// the validated effective draft (preview forces present/enabled = true
+		// and anchors the epoch); the panel's own enabled flag and epoch rule
+		// win over that preview-only forcing.
+		const GL_SOLAR::EjectionSettings draft = edit.dragDraft;
+		const bool unchanged = edit.dragBaseline.present
+			&& draft.enabled == edit.dragBaseline.enabled
+			&& draft.seed == edit.dragBaseline.seed
+			&& draft.intervalTicks == edit.dragBaseline.intervalTicks
+			&& draft.fallProbability == edit.dragBaseline.fallProbability
+			&& draft.sizeRatio == edit.dragBaseline.sizeRatio
+			&& draft.intensity == edit.dragBaseline.intensity;
+		const auto commitCallback = [](const GL_SOLAR::EjectionSettings& effective, std::string* commitError) -> bool
+		{
+			auto& state = ejectionEditing();
+			GL_SOLAR::EjectionSettings next = effective;
+			next.present = true;
+			next.version = GL_SOLAR::kEjectVersion;
+			next.enabled = state.dragDraft.enabled;
+			next.epochTick = state.dragAnchorEpoch ? ejectionNowTick() : state.dragBaseline.epochTick;
+			next.savedTickExplicit = false;
+			// The preview forces enabled = true for display. When the panel is
+			// still disabled and nothing else changed, the forced enable must
+			// not turn into a commit or an undo entry.
+			const GL_SOLAR::EjectionSettings& baseline = state.dragBaseline;
+			const bool sameAsBaseline = baseline.present
+				&& next.enabled == baseline.enabled
+				&& next.seed == baseline.seed
+				&& next.intervalTicks == baseline.intervalTicks
+				&& next.fallProbability == baseline.fallProbability
+				&& next.sizeRatio == baseline.sizeRatio
+				&& next.intensity == baseline.intensity
+				&& next.epochTick == baseline.epochTick;
+			if (sameAsBaseline)
+			{
+				return true;
+			}
+			return ejectionApplyToHost(next, true, commitError);
+		};
+		std::string failure;
+		const GL_VFX::Result<void> ended = VfxPreview::instance().endDrag(token, draft, commitCallback, &failure);
+		if (!ended)
+		{
+			edit.dragDraft = edit.dragBaseline;
+			edit.status = "Rejected: " + failure;
+			if (error != nullptr) *error = failure;
+			return false;
+		}
+		edit.status = unchanged ? "No change" : "Committed";
+		if (error != nullptr) error->clear();
+		return true;
+	}
+
+	bool RuntimeSolarSystemVerification::ejectionBeginOutcomePreview(int mode, std::string* error)
+	{
+		auto& state = runtimeState();
+		if (!state.active)
+		{
+			if (error != nullptr) *error = "no active solar scene";
+			return false;
+		}
+		auto& edit = ejectionEditing();
+		if (edit.dragging)
+		{
+			ejectionEndDrag(false, nullptr);
+		}
+		const GL_SOLAR::EjectionSettings committed = VfxSolarHost::instance().committedSettings();
+		const PreviewMode previewMode = mode == 1 ? PreviewMode::Escape : PreviewMode::Impact;
+		const GL_VFX::Result<GL_RUNTIME::PreviewToken> begun = VfxPreview::instance().begin(
+			committed,
+			previewMode,
+			state.build,
+			state.build.simulationTimeSeconds,
+			edit.sceneGeneration);
+		if (!begun)
+		{
+			const std::string failure = begun.error.toString();
+			edit.status = "Preview failed: " + failure;
+			if (error != nullptr) *error = failure;
+			return false;
+		}
+		edit.previewMode = mode == 1 ? 1 : 0;
+		edit.status = std::string("Previewing ") + previewModeName(previewMode) + " ending";
+		if (error != nullptr) error->clear();
+		return true;
+	}
+
+	void RuntimeSolarSystemVerification::ejectionClosePreview()
+	{
+		auto& edit = ejectionEditing();
+		VfxPreview::instance().shutdown();
+		edit.previewMode = -1;
+		edit.dragging = false;
+		edit.dragToken = GL_RUNTIME::PreviewToken{};
+		edit.status = "Preview closed";
+	}
+
+	bool RuntimeSolarSystemVerification::ejectionUndo(std::string* error)
+	{
+		auto& edit = ejectionEditing();
+		if (edit.dragging)
+		{
+			ejectionEndDrag(false, nullptr);
+		}
+		if (edit.undo.empty())
+		{
+			if (error != nullptr) *error = "nothing to undo";
+			return false;
+		}
+		const GL_SOLAR::EjectionSettings target = edit.undo.back();
+		const GL_SOLAR::EjectionSettings current = VfxSolarHost::instance().committedSettings();
+		std::string failure;
+		if (!ejectionApplyToHost(target, false, &failure))
+		{
+			edit.status = "Undo rejected: " + failure;
+			if (error != nullptr) *error = failure;
+			return false;
+		}
+		edit.undo.pop_back();
+		edit.redo.push_back(current);
+		edit.status = "Undone";
+		if (error != nullptr) error->clear();
+		return true;
+	}
+
+	bool RuntimeSolarSystemVerification::ejectionRedo(std::string* error)
+	{
+		auto& edit = ejectionEditing();
+		if (edit.dragging)
+		{
+			ejectionEndDrag(false, nullptr);
+		}
+		if (edit.redo.empty())
+		{
+			if (error != nullptr) *error = "nothing to redo";
+			return false;
+		}
+		const GL_SOLAR::EjectionSettings target = edit.redo.back();
+		const GL_SOLAR::EjectionSettings current = VfxSolarHost::instance().committedSettings();
+		std::string failure;
+		if (!ejectionApplyToHost(target, false, &failure))
+		{
+			edit.status = "Redo rejected: " + failure;
+			if (error != nullptr) *error = failure;
+			return false;
+		}
+		edit.redo.pop_back();
+		edit.undo.push_back(current);
+		edit.status = "Redone";
+		if (error != nullptr) error->clear();
+		return true;
+	}
+
+	bool RuntimeSolarSystemVerification::ejectionCanUndo()
+	{
+		return !ejectionEditing().undo.empty();
+	}
+
+	bool RuntimeSolarSystemVerification::ejectionCanRedo()
+	{
+		return !ejectionEditing().redo.empty();
+	}
+
+	bool RuntimeSolarSystemVerification::ejectionDragging()
+	{
+		return ejectionEditing().dragging;
+	}
+
+	bool RuntimeSolarSystemVerification::ejectionPreviewActive()
+	{
+		return VfxPreview::instance().active();
+	}
+
+	int RuntimeSolarSystemVerification::ejectionPreviewMode()
+	{
+		auto& edit = ejectionEditing();
+		if (!VfxPreview::instance().active() || edit.previewMode < 0)
+		{
+			return -1;
+		}
+		return edit.previewMode;
+	}
+
+	std::string RuntimeSolarSystemVerification::ejectionStatus()
+	{
+		return ejectionEditing().status;
+	}
 }
-
-
-
-
-
 
 
 

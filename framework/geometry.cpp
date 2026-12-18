@@ -147,20 +147,29 @@ const std::string& Geometry::getSourceRecipe() const
 	return mSourceRecipe;
 }
 
-void Geometry::initializeBounds(const std::vector<float>& positions)
+void Geometry::initializeBounds(const float* positions, size_t count)
 {
 	mBoundsReady = true;
 	mBoundsMin = glm::vec3(0.0f);
 	mBoundsMax = glm::vec3(0.0f);
 
-	const size_t vertexCount = positions.size() / 3;
-	if (vertexCount == 0)
+	const size_t vertexCount = count / 3;
+	mHasPositionBounds = vertexCount != 0 && count % 3 == 0;
+	if (!mHasPositionBounds)
 	{
 		return;
 	}
 
 	mBoundsMin = glm::vec3(positions[0], positions[1], positions[2]);
 	mBoundsMax = mBoundsMin;
+	for (size_t i = 0; i < count; ++i)
+	{
+		if (!std::isfinite(positions[i]))
+		{
+			mHasPositionBounds = false;
+			return;
+		}
+	}
 	for (size_t i = 1; i < vertexCount; ++i)
 	{
 		const glm::vec3 position(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]);
@@ -534,6 +543,7 @@ std::shared_ptr<Geometry> Geometry::createPlane(std::shared_ptr<GLframework::Sha
     glGenVertexArrays(1, &vao);
     glBindVertexArray(vao);
 
+    geometry->initializeBounds(positions, sizeof(positions) / sizeof(float));
     bindFloatAttribute(posVbo, positionLocation, 3, positions, sizeof(positions));
     bindFloatAttribute(uvVbo, uvLocation, 2, uvs, sizeof(uvs));
 
@@ -803,7 +813,8 @@ std::shared_ptr<Geometry> Geometry::createBox(std::shared_ptr<GLframework::Shade
 	glGenVertexArrays(1, &vao);
     glBindVertexArray(vao);
 
-	bindFloatAttribute(posVbo, positionLocation, 3, position, sizeof(position));
+	geometry->initializeBounds(position, sizeof(position) / sizeof(float));
+    bindFloatAttribute(posVbo, positionLocation, 3, position, sizeof(position));
     bindFloatAttribute(uvVbo, uvLocation, 2, uvs, sizeof(uvs));
 
     bindFloatAttribute(colorVbo, colorLocation, 4, colors, sizeof(colors));
@@ -1086,6 +1097,7 @@ std::shared_ptr<Geometry> Geometry::createSphere(std::shared_ptr< GLframework::S
 	glGenVertexArrays(1, &vao);
     glBindVertexArray(vao);
 
+    geometry->initializeBounds(vertices);
     bindFloatAttribute(posVbo, positionLocation, 3, vertices.data(), static_cast<GLsizeiptr>(vertices.size() * sizeof(float)));
     bindFloatAttribute(uvVbo, uvLocation, 2, uvs.data(), static_cast<GLsizeiptr>(uvs.size() * sizeof(float)));
 

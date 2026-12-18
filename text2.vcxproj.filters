@@ -1853,7 +1853,10 @@
     <ClInclude Include="renderer\ShadowMeshDraw.h">
       <Filter>include\GLframework\renderer</Filter>
     </ClInclude>
-    <ClInclude Include="renderer\ShadowCulling.h">
+    <ClInclude Include="renderer\Frustum.h">
+      <Filter>include\GLframework\renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="renderer\VisibilityView.h">
       <Filter>include\GLframework\renderer</Filter>
     </ClInclude>
     <ClInclude Include="renderer\ShadowRenderStats.h">
@@ -4271,4 +4274,116 @@
       <Filter>资源文件\fbx</Filter>
     </Object>
   </ItemGroup>
+    <ClCompile Include="engine\vfx\EffectRecipe.cpp">
+      <Filter>cppfile\GLengine</Filter>
+    </ClCompile>
+    <ClCompile Include="engine\vfx\RecipeStore.cpp">
+      <Filter>cppfile\GLengine</Filter>
+    </ClCompile>
+    <ClCompile Include="engine\vfx\EffectWorld.cpp">
+      <Filter>cppfile\GLengine</Filter>
+    </ClCompile>
+    <ClCompile Include="engine\trajectory\Trajectory.cpp">
+      <Filter>cppfile\GLengine</Filter>
+    </ClCompile>
+    <ClCompile Include="application\VfxSession.cpp">
+      <Filter>cppfile\GLengine</Filter>
+    </ClCompile>
+  <ClCompile Include="application\RuntimeVfxCoreCases.cpp">
+    <Filter>cppfile\GLengine</Filter>
+  </ClCompile>
+    <ClInclude Include="engine\vfx\VfxTypes.h">
+      <Filter>include\GLengine</Filter>
+    </ClInclude>
+    <ClInclude Include="engine\vfx\VfxVec3.h">
+      <Filter>include\GLengine</Filter>
+    </ClInclude>
+    <ClInclude Include="engine\vfx\EffectRecipe.h">
+      <Filter>include\GLengine</Filter>
+    </ClInclude>
+    <ClInclude Include="engine\vfx\RecipeStore.h">
+      <Filter>include\GLengine</Filter>
+    </ClInclude>
+    <ClInclude Include="engine\vfx\EffectWorld.h">
+      <Filter>include\GLengine</Filter>
+    </ClInclude>
+    <ClInclude Include="engine\trajectory\Trajectory.h">
+      <Filter>include\GLengine</Filter>
+    </ClInclude>
+    <ClInclude Include="application\VfxSession.h">
+      <Filter>include\GLengine</Filter>
+    </ClInclude>
+  <ClInclude Include="application\RuntimeVfxCoreCases.h">
+    <Filter>include\GLengine</Filter>
+  </ClInclude>
+e>
+  <ClInclude Include="renderer\RendererVfxFrame.h">
+    <Filter>include\GLframework\renderer</Filter>
+  </ClInclude>
+  <ClInclude Include="renderer\vfx\VfxViewBuilder.h">
+    <Filter>include\GLframework\renderer</Filter>
+  </ClInclude>
+  <ClCompile Include="renderer\vfx\VfxViewBuilder.cpp">
+    <Filter>cppfile\GLframework\renderer</Filter>
+  </ClCompile>
+  <ClInclude Include="renderer\vfx\VfxRenderer.h">
+    <Filter>include\GLframework\renderer</Filter>
+  </ClInclude>
+  <ClCompile Include="renderer\vfx\VfxRenderer.cpp">
+    <Filter>cppfile\GLframework\renderer</Filter>
+  </ClCompile>
+  <ClInclude Include="application\RuntimeVfxVerification.h">
+    <Filter>include\GLengine</Filter>
+  </ClInclude>
+  <ClCompile Include="application\RuntimeVfxVerification.cpp">
+    <Filter>cppfile\GLengine</Filter>
+  </ClCompile>
+  <ClInclude Include="application\RuntimeVfxPerfVerification.h">
+    <Filter>include\GLengine</Filter>
+  </ClInclude>
+  <ClCompile Include="application\RuntimeVfxPerfVerification.cpp">
+    <Filter>cppfile\GLengine</Filter>
+  </ClCompile>
+  <ClInclude Include="scene\solar\SolarEjectionSettings.h">
+    <Filter>include\GLframework</Filter>
+  </ClInclude>
+  <ClCompile Include="scene\solar\SolarEjectionSettings.cpp">
+    <Filter>cppfile\GLframework</Filter>
+  </ClCompile>
+  <ClInclude Include="scene\solar\SolarEjectionSource.h">
+    <Filter>include\GLframework</Filter>
+  </ClInclude>
+  <ClCompile Include="scene\solar\SolarEjectionSource.cpp">
+    <Filter>cppfile\GLframework</Filter>
+  </ClCompile>
+  <ClInclude Include="application\RuntimeVfxSolarVerification.h">
+    <Filter>include\GLengine</Filter>
+  </ClInclude>
+  <ClCompile Include="application\RuntimeVfxSolarVerification.cpp">
+    <Filter>cppfile\GLengine</Filter>
+  </ClCompile>
+  <ClInclude Include="application\RuntimeVfxEditorVerification.h">
+    <Filter>include\GLengine</Filter>
+  </ClInclude>
+  <ClInclude Include="application\VfxSolarHost.h">
+    <Filter>include\GLengine</Filter>
+  </ClInclude>
+  <ClCompile Include="application\VfxSolarHost.cpp">
+    <Filter>cppfile\GLengine</Filter>
+  </ClCompile>
+  <ClCompile Include="application\VfxPreview.cpp">
+    <Filter>cppfile\GLengine</Filter>
+  </ClCompile>
+  <ClInclude Include="application\VfxPreview.h">
+    <Filter>include\GLengine</Filter>
+  </ClInclude>
+  <ClInclude Include="application\RuntimeVfxRenderVerification.h">
+    <Filter>include\GLengine</Filter>
+  </ClInclude>
+  <ClCompile Include="application\RuntimeVfxRenderVerification.cpp">
+    <Filter>cppfile\GLengine</Filter>
+  </ClCompile>
+  <ClCompile Include="application\RuntimeVfxEditorVerification.cpp">
+    <Filter>cppfile\GLengine</Filter>
+  </ClCompile>
 </Project>
