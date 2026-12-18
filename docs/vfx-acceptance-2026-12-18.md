@@ -1,7 +1,7 @@
 # VFX 特效系统一期验收报告（2026-12-18）
 
 - 依据：`C:\Users\asus\Desktop\works\Render\vfx-system`（README、`docs/01`–`docs/10`、`examples/README.md`）的任务书。
-- 代码仓库：`C:\Code\CodeOfC++\OpenGL_test\text2-refactor`；基线 `7e8ed0c` + 既有未提交的通用可见性工作区改动（全部保留）；本轮全部改动随本轮提交入库（`git log -1`），未改写历史。
+- 代码仓库：`C:\Code\CodeOfC++\OpenGL_test\text2-refactor`；基线 `7e8ed0c` + 既有未提交的通用可见性工作区改动（全部保留）；本轮交付提交 **`c2e0584`**（父 `7e8ed0c`，90 个文件、+20361/−263），已推送 `origin` 与 `github` 的 `codex/text2-refactor` 分支；未改写历史。
 - 执行日期：2026-12-18（Asia/Shanghai）。执行：lead + 子代理 save-p1 / save-p2 / e41-impl / f56-impl。
 - 结论：**VFX 一期交付通过自动验收（Debug + Release 全模式）与 Debug 既有回归全绿；Release 既有回归见 §6。** 性能项中 CPU 更新/构建成本与 GPU 通道达标，整帧 P95 增量在干净轮达标（0.947 ms ≤ 1.0 ms），三轮合成值受同机 100 ms 级整进程停顿主导不达标（`overall=exceeded strict=no`，脚本按设计 PASS）。人工 B 的两项（行星后方遮挡/掠过边缘观感、窗口宽高比切换）未做专门人工签收，自动项 V07/V08 已覆盖深度与视角独立；详见 §8「未测与遗留」。
 
