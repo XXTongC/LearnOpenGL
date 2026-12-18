@@ -226,7 +226,7 @@ void Renderer::render(
 		&mImpl->lastFrameStats
 	};
 
-	const auto passPlan = RendererFramePassRegistry::buildPassPlan(
+	const auto& passPlan = RendererFramePassRegistry::buildPassPlan(
 		mGlobalMaterial
 			? mImpl->framePassProfile.globalMaterialOverridePassOrder
 			: mImpl->framePassProfile.defaultPassOrder

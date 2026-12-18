@@ -13,7 +13,7 @@ bool MeshDraw::drawIndexed(const std::shared_ptr<Mesh>& mesh)
 		return false;
 	}
 
-	++ProfileCounters::meshDraws;
+	ProfileCounters::addMeshDraws();
 	const auto geometry = mesh->getGeometry();
 	glBindVertexArray(geometry->getVao());
 

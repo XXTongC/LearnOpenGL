@@ -10,6 +10,8 @@
 #include "light/pointLight.h"
 #include "light/shadow/directionalLightCSMShadow/directionalLightCSMShadow.h"
 #include "light/shadow/pointLightShadow/pointLightShadow.h"
+#include "materials/pbrMaterial/PBRMaterial.h"
+#include "mesh/instancedMesh.h"
 #include "mesh/mesh.h"
 #include "renderer/PBRAlphaShadowBinder.h"
 #include "renderer/ShadowCulling.h"
@@ -25,9 +27,16 @@ namespace
 	{
 		for (const auto& mesh : meshes)
 		{
-			if (mesh && mesh->getType() == ObjectType::InstancedMesh)
+			if (mesh && mesh->getType() == ObjectType::InstancedMesh && mesh->getCastShadow())
 			{
-				// Per-instance transforms are not covered by the object revision.
+				// OPT-01: an InstancedMesh that casts shadows keeps the old
+				// conservative path. Its per-instance matrices can change
+				// through paths that do not bump a single revision (direct
+				// uploads, legacy loaders writing mInstanceMatrices), so a
+				// missed invalidation would leave stale shadows. Instanced
+				// meshes that opted out of shadow casting (the default solar
+				// belt) never contribute texels to the atlas, so they must
+				// not disable the cache for everything else.
 				return false;
 			}
 		}
@@ -67,6 +76,59 @@ namespace
 		seed = hashMatrix(seed, mesh->getModelMatrix());
 		return hashCombine(seed, PBRAlphaShadowBinder::isAlphaMaskedPbrMesh(mesh) ? 1u : 0u);
 	}
+
+	// OPT-01: fingerprint of everything about the caster SET that the shadow
+	// pass reads but the transform revision does not cover: which meshes are
+	// casters (setCastShadow() does not bump Object::getTransformRevision),
+	// their geometry/material identity and the PBR alpha-mask parameters that
+	// decide whether the alpha-tested shadow shader draws them. Non-casters are
+	// skipped on purpose: a rotating belt that does not cast shadows must not
+	// invalidate the atlas. Instanced casters keep the atlas non-cacheable (see
+	// isShadowCacheable), but their instance revisions are still folded in so
+	// the fingerprint is complete if that policy changes.
+	std::uint64_t computeCasterSignature(const std::vector<std::shared_ptr<Mesh>>& meshes)
+	{
+		std::uint64_t signature = 0x5bf03635u;
+		std::uint64_t casterCount = 0;
+		for (const auto& mesh : meshes)
+		{
+			if (!mesh || !mesh->getCastShadow())
+			{
+				continue;
+			}
+
+			++casterCount;
+			signature = hashCombine(signature, static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(mesh.get())));
+			const auto geometry = mesh->getGeometry();
+			signature = hashCombine(signature, geometry
+				? static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(geometry.get()))
+				: 0u);
+			const auto& material = mesh->getMaterialRef();
+			signature = hashCombine(signature, material
+				? static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(material.get()))
+				: 0u);
+			if (material && material->getMaterialType() == MaterialType::PBRMaterial)
+			{
+				const auto pbrMaterial = std::static_pointer_cast<PBRMaterial>(material);
+				const auto alphaMask = pbrMaterial->alphaMaskState();
+				signature = hashCombine(signature, alphaMask.useAlphaMask ? 1u : 0u);
+				signature = hashFloatBits(signature, alphaMask.alphaCutoff);
+				const auto textures = pbrMaterial->textureState();
+				const auto& albedoMap = textures.albedoMap ? *textures.albedoMap : nullptr;
+				signature = hashCombine(signature, albedoMap
+					? static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(albedoMap.get()))
+					: 0u);
+			}
+			if (mesh->getType() == ObjectType::InstancedMesh)
+			{
+				const auto instanced = std::static_pointer_cast<InstancedMesh>(mesh);
+				signature = hashCombine(signature, instanced->getInstanceRevision());
+				signature = hashCombine(signature, instanced->getInstanceSetEpoch());
+				signature = hashCombine(signature, instanced->getVisibleRevision());
+			}
+		}
+		return hashCombine(signature, casterCount);
+	}
 }
 
 
@@ -98,13 +160,15 @@ PBRShadowAtlasStats PBRShadowAtlasRenderPass::render(
 	glDrawBuffer(GL_NONE);
 	glReadBuffer(GL_NONE);
 
+	const std::uint64_t casterSignature = computeCasterSignature(meshes);
 	stats.directionalDrawCalls = renderDirectionalAtlas(
 		camera,
 		meshes,
 		dirLight,
 		targets,
 		stats,
-		shaderLibrary
+		shaderLibrary,
+		casterSignature
 	);
 	stats.pointDrawCalls = renderPointAtlas(
 		meshes,
@@ -112,7 +176,8 @@ PBRShadowAtlasStats PBRShadowAtlasRenderPass::render(
 		targets,
 		stats,
 		shaderLibrary,
-		stats.pointFacesRendered
+		stats.pointFacesRendered,
+		casterSignature
 	);
 
 	glBindFramebuffer(GL_FRAMEBUFFER, previousFbo);
@@ -126,7 +191,8 @@ int PBRShadowAtlasRenderPass::renderDirectionalAtlas(
 	const std::shared_ptr<DirectionalLight>& dirLight,
 	const PBRShadowAtlasRenderTargets& targets,
 	PBRShadowAtlasStats& stats,
-	ShaderLibrary& shaderLibrary
+	ShaderLibrary& shaderLibrary,
+	std::uint64_t casterSignature
 ) const
 {
 	if (camera == nullptr || !dirLight || !dirLight->getCastShadow() || !dirLight->getShadow() || targets.getDirectionalDepthTexture() == 0)
@@ -172,7 +238,8 @@ int PBRShadowAtlasRenderPass::renderDirectionalAtlas(
 		mCache.directionalLightDirection == lightDirection &&
 		mCache.directionalDepthTexture == depthTexture &&
 		mCache.directionalResolution == stats.directionalResolution &&
-		mCache.directionalLayerCount == layerCount)
+		mCache.directionalLayerCount == layerCount &&
+		mCache.directionalCasterSignature == casterSignature)
 	{
 		return 0;
 	}
@@ -198,6 +265,14 @@ int PBRShadowAtlasRenderPass::renderDirectionalAtlas(
 
 		for (const auto& mesh : meshes)
 		{
+			// Non-casters never write depth: skipping them early is identical to
+			// the old flow (ShadowMeshDraw::draw rejected them) without paying
+			// for frustum tests and uniform uploads.
+			if (!mesh || !mesh->getCastShadow())
+			{
+				continue;
+			}
+
 			if (PBRAlphaShadowBinder::isAlphaMaskedPbrMesh(mesh))
 			{
 				continue;
@@ -221,6 +296,11 @@ int PBRShadowAtlasRenderPass::renderDirectionalAtlas(
 			alphaShadowShader->begin();
 			for (const auto& mesh : meshes)
 			{
+				if (!mesh || !mesh->getCastShadow())
+				{
+					continue;
+				}
+
 				if (!isMeshVisibleInFrustum(mesh, frustumPlanes))
 				{
 					continue;
@@ -253,6 +333,7 @@ int PBRShadowAtlasRenderPass::renderDirectionalAtlas(
 	mCache.directionalDepthTexture = depthTexture;
 	mCache.directionalResolution = stats.directionalResolution;
 	mCache.directionalLayerCount = layerCount;
+	mCache.directionalCasterSignature = casterSignature;
 
 	return drawCalls;
 }
@@ -263,7 +344,8 @@ int PBRShadowAtlasRenderPass::renderPointAtlas(
 	const PBRShadowAtlasRenderTargets& targets,
 	PBRShadowAtlasStats& stats,
 	ShaderLibrary& shaderLibrary,
-	int& renderedFaceCount
+	int& renderedFaceCount,
+	std::uint64_t casterSignature
 ) const
 {
 	renderedFaceCount = 0;
@@ -288,7 +370,8 @@ int PBRShadowAtlasRenderPass::renderPointAtlas(
 		mCache.pointValid &&
 		mCache.pointDepthTexture == depthTexture &&
 		mCache.pointResolution == stats.pointResolution &&
-		mCache.pointLightCount == static_cast<int>(pointLights.size());
+		mCache.pointLightCount == static_cast<int>(pointLights.size()) &&
+		mCache.pointCasterSignature == casterSignature;
 
 	// Fast path: nothing in the scene moved and the atlas layout is unchanged,
 	// so every face still holds the depth it was rendered with. The per-face
@@ -343,10 +426,18 @@ int PBRShadowAtlasRenderPass::renderPointAtlas(
 			// transform of every caster that passes the face frustum. A moving
 			// object only changes the hash of the faces it overlaps, so only
 			// those faces are redrawn.
-			std::uint64_t contentHash = hashMatrix(0, shadowMatrix);
+			// The caster signature seeds the per-face hash so that caster-set
+			// and material/alpha-mask changes refresh every face even when the
+			// transform revision and the model matrices stayed the same.
+			std::uint64_t contentHash = hashMatrix(hashCombine(0, casterSignature), shadowMatrix);
 			int visibleCasterCount = 0;
 			for (const auto& mesh : meshes)
 			{
+				if (!mesh || !mesh->getCastShadow())
+				{
+					continue;
+				}
+
 				if (!isShadowCullable(mesh))
 				{
 					contentHash = hashCaster(contentHash, mesh);
@@ -393,6 +484,11 @@ int PBRShadowAtlasRenderPass::renderPointAtlas(
 
 			for (const auto& mesh : meshes)
 			{
+				if (!mesh || !mesh->getCastShadow())
+				{
+					continue;
+				}
+
 				if (PBRAlphaShadowBinder::isAlphaMaskedPbrMesh(mesh))
 				{
 					continue;
@@ -416,6 +512,11 @@ int PBRShadowAtlasRenderPass::renderPointAtlas(
 				alphaPointShadowShader->begin();
 				for (const auto& mesh : meshes)
 				{
+					if (!mesh || !mesh->getCastShadow())
+					{
+						continue;
+					}
+
 					if (!isMeshVisibleInFrustum(mesh, frustumPlanes))
 					{
 						continue;
@@ -454,6 +555,7 @@ int PBRShadowAtlasRenderPass::renderPointAtlas(
 	mCache.pointLightCount = static_cast<int>(pointLights.size());
 	mCache.pointDepthTexture = depthTexture;
 	mCache.pointResolution = stats.pointResolution;
+	mCache.pointCasterSignature = casterSignature;
 
 	return drawCalls;
 }

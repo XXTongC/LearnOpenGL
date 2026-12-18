@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "../../third_party/glm/glm.hpp"
+#include "../../engine/ActorAdapters.h"
 #include "../../engine/Transform.h"
 #include "EditCommand.h"
 #include "EditorSelectionState.h"
@@ -50,6 +51,7 @@ namespace GL_EDITOR
 		std::string persistentId{};
 		GLengine::Transform relativeTransform{};
 		std::shared_ptr<GLframework::Mesh> mesh{};
+		GLengine::MeshAssetBinding meshBinding{};
 		std::shared_ptr<GLframework::Light> light{};
 		std::shared_ptr<GLframework::Object> legacyObject{};
 		std::shared_ptr<GLframework::Object> mirror{};

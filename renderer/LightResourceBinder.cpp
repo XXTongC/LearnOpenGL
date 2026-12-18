@@ -1,5 +1,6 @@
 #include "LightResourceBinder.h"
 
+#include <cstdio>
 #include <string>
 
 #include "framework/shader.h"
@@ -34,14 +35,28 @@ void LightResourceBinder::bindForwardLights(
 	for (size_t i = 0; i < pointLights.size(); i++)
 	{
 		const auto& pointLight = pointLights[i];
-		std::string baseName = "pointLights[" + std::to_string(i) + "]";
+		// OPT-03: build the uniform names in stack buffers instead of
+		// concatenating std::string temporaries per light per bind; the
+		// string_view setters hash the buffer in place (no allocation).
+		char colorName[64];
+		char positionName[64];
+		char specularIntensityName[64];
+		char k2Name[64];
+		char k1Name[64];
+		char k0Name[64];
+		std::snprintf(colorName, sizeof(colorName), "pointLights[%zu].color", i);
+		std::snprintf(positionName, sizeof(positionName), "pointLights[%zu].position", i);
+		std::snprintf(specularIntensityName, sizeof(specularIntensityName), "pointLights[%zu].specularIntensity", i);
+		std::snprintf(k2Name, sizeof(k2Name), "pointLights[%zu].k2", i);
+		std::snprintf(k1Name, sizeof(k1Name), "pointLights[%zu].k1", i);
+		std::snprintf(k0Name, sizeof(k0Name), "pointLights[%zu].k0", i);
 
-		shader->setVector3(baseName + ".color", pointLight->getColor());
-		shader->setVector3(baseName + ".position", pointLight->getPosition());
-		shader->setFloat(baseName + ".specularIntensity", pointLight->getSpecularIntensity());
-		shader->setFloat(baseName + ".k2", pointLight->getK2());
-		shader->setFloat(baseName + ".k1", pointLight->getK1());
-		shader->setFloat(baseName + ".k0", pointLight->getK0());
+		shader->setVector3(colorName, pointLight->getColor());
+		shader->setVector3(positionName, pointLight->getPosition());
+		shader->setFloat(specularIntensityName, pointLight->getSpecularIntensity());
+		shader->setFloat(k2Name, pointLight->getK2());
+		shader->setFloat(k1Name, pointLight->getK1());
+		shader->setFloat(k0Name, pointLight->getK0());
 	}
 	shader->setInt("POINT_LIGHT_NUM", PointLightShadow::getMAX_POINT_LIGHT());
 

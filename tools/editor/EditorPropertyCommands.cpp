@@ -590,6 +590,15 @@ namespace GL_EDITOR
 		return result.ok;
 	}
 
+	bool projectWorldTransformsForExport(
+		GLengine::World& world, GLengine::Serialization::SceneAsset& candidate, std::string* error)
+	{
+		const auto stats = captureWorldTransformsIntoDocument(world, candidate);
+		if (stats.meshSourcesRejected == 0) return true;
+		if (error) *error = stats.meshSourceDiagnostic;
+		return false;
+	}
+
 	WorldTransformWriteBackStats captureWorldTransformsIntoDocument(
 		GLengine::World& world,
 		GLengine::Serialization::SceneAsset& asset)
@@ -750,46 +759,6 @@ namespace GL_EDITOR
 			++stats.objectsRemoved;
 		}
 
-		struct MeshRowSource
-		{
-			int rowId{ 0 };
-			std::string actorName{};
-			const void* geometry{ nullptr };
-			const void* material{ nullptr };
-			int geometryId{ 0 };
-			int materialId{ 0 };
-		};
-		std::vector<MeshRowSource> meshRowSources{};
-		const auto rememberMeshRow = [&](const GLengine::Serialization::SceneAssetObject& row, const GLengine::SceneComponent* root)
-		{
-			const auto* meshComponent = dynamic_cast<const GLengine::MeshComponent*>(root);
-			if (meshComponent == nullptr)
-			{
-				return;
-			}
-			const std::shared_ptr<GLframework::Mesh>& mesh = meshComponent->getMesh();
-			if (!mesh)
-			{
-				return;
-			}
-			MeshRowSource source{};
-			source.rowId = row.id;
-			source.actorName = row.name;
-			source.geometry = mesh->getGeometry().get();
-			source.material = mesh->getMaterial().get();
-			source.geometryId = row.geometry;
-			source.materialId = row.material;
-			meshRowSources.push_back(std::move(source));
-		};
-		for (const GLengine::Serialization::SceneAssetObject& object : keptObjects)
-		{
-			const auto rootFound = rootByObjectRowId.find(object.id);
-			if (rootFound != rootByObjectRowId.end())
-			{
-				rememberMeshRow(object, rootFound->second);
-			}
-		}
-
 		int maxObjectId = 0;
 		for (const GLengine::Serialization::SceneAssetObject& object : asset.objects)
 		{
@@ -835,133 +804,20 @@ namespace GL_EDITOR
 			row.castShadow = true;
 			if (const auto* meshComponent = dynamic_cast<const GLengine::MeshComponent*>(root))
 			{
-				row.className = "Mesh";
-				const std::shared_ptr<GLframework::Mesh>& mesh = meshComponent->getMesh();
-				if (mesh)
+				const auto binding = meshComponent->assetBinding();
+				const auto& mesh = meshComponent->getMesh();
+				if (!mesh || binding.geometry <= 0 || binding.material < 0)
 				{
-					row.castShadow = mesh->getCastShadow();
-					const void* geometry = mesh->getGeometry().get();
-					const void* material = mesh->getMaterial().get();
-					// WA rework A03: inherit geometry/material references only from
-					// complete, unambiguous evidence. Geometry-only, material-only and
-					// stripped " Copy" name matches are no longer enough on their own:
-					// a pointer that matches no row, a pointer that matches several rows,
-					// geometry and material pointing at different rows, or a name suffix
-					// that disagrees with (or cannot disambiguate) the pointer-selected
-					// row all reject the binding and leave the row unbound (geometry=0,
-					// material=0) with a diagnostic instead of guessing.
-					std::vector<const MeshRowSource*> geometryMatches{};
-					std::vector<const MeshRowSource*> materialMatches{};
-					if (geometry != nullptr)
-					{
-						for (const MeshRowSource& source : meshRowSources)
-						{
-							if (source.geometry == geometry)
-							{
-								geometryMatches.push_back(&source);
-							}
-						}
-					}
-					if (material != nullptr)
-					{
-						for (const MeshRowSource& source : meshRowSources)
-						{
-							if (source.material == material)
-							{
-								materialMatches.push_back(&source);
-							}
-						}
-					}
-					std::string strippedName = actor->getName();
-					bool hadCopySuffix = false;
-					while (strippedName.size() > 5 && strippedName.compare(strippedName.size() - 5, 5, " Copy") == 0)
-					{
-						strippedName.erase(strippedName.size() - 5);
-						hadCopySuffix = true;
-					}
-					const MeshRowSource* chosen = nullptr;
-					std::string rejectReason{};
-					if (geometry != nullptr && geometryMatches.empty())
-					{
-						rejectReason = "geometry pointer matches no source row";
-					}
-					else if (geometry != nullptr && geometryMatches.size() > 1u)
-					{
-						rejectReason = "geometry evidence matches " + std::to_string(geometryMatches.size()) + " source rows (ambiguous)";
-					}
-					else if (material != nullptr && materialMatches.empty())
-					{
-						rejectReason = "material pointer matches no source row";
-					}
-					else if (material != nullptr && materialMatches.size() > 1u)
-					{
-						rejectReason = "material evidence matches " + std::to_string(materialMatches.size()) + " source rows (ambiguous)";
-					}
-					else if (geometry != nullptr && material != nullptr && geometryMatches[0]->rowId != materialMatches[0]->rowId)
-					{
-						rejectReason = "geometry evidence points at row " + std::to_string(geometryMatches[0]->rowId) + " ('" + geometryMatches[0]->actorName + "') but material evidence points at row " + std::to_string(materialMatches[0]->rowId) + " ('" + materialMatches[0]->actorName + "')";
-					}
-					else if (geometry != nullptr || material != nullptr)
-					{
-						const MeshRowSource* candidate = geometry != nullptr ? geometryMatches[0] : materialMatches[0];
-						// A renamed copy still ends in " Copy"; its suffix must agree with
-						// the row the pointers selected, otherwise the names crossed.
-						if (hadCopySuffix && strippedName != candidate->actorName)
-						{
-							rejectReason = "name suffix '" + strippedName + "' does not match pointer-selected source row '" + candidate->actorName + "'";
-						}
-						else
-						{
-							chosen = candidate;
-						}
-					}
-					else
-					{
-						// No pointer evidence at all. The old fallback picked the first
-						// row whose name matched the stripped copy name; require the
-						// suffix to exist and to match exactly one source row.
-						if (!hadCopySuffix)
-						{
-							rejectReason = "no pointer evidence and the actor name has no ' Copy' suffix";
-						}
-						else
-						{
-							std::vector<const MeshRowSource*> nameMatches{};
-							for (const MeshRowSource& source : meshRowSources)
-							{
-								if (source.actorName == strippedName)
-								{
-									nameMatches.push_back(&source);
-								}
-							}
-							if (nameMatches.empty())
-							{
-								rejectReason = "name suffix '" + strippedName + "' matches no source row";
-							}
-							else if (nameMatches.size() > 1u)
-							{
-								rejectReason = "name suffix '" + strippedName + "' matches " + std::to_string(nameMatches.size()) + " source rows (ambiguous)";
-							}
-							else
-							{
-								chosen = nameMatches[0];
-							}
-						}
-					}
-					if (chosen != nullptr)
-					{
-						row.geometry = chosen->geometryId;
-						row.material = chosen->materialId;
-						++stats.meshSourcesResolved;
-					}
-					else
-					{
-						row.geometry = 0;
-						row.material = 0;
-						++stats.meshSourcesRejected;
-						stats.meshSourceDiagnostic = actor->getName() + ": " + rejectReason;
-					}
+					++stats.meshSourcesRejected;
+					stats.meshSourceDiagnostic = actor->getName() + " (" + actor->getPersistentId()
+						+ "): missing or invalid mesh asset binding";
+					continue;
 				}
+				row.className = "Mesh";
+				row.geometry = binding.geometry;
+				row.material = binding.material;
+				row.castShadow = mesh->getCastShadow();
+				++stats.meshSourcesResolved;
 			}
 			else
 			{
@@ -984,7 +840,6 @@ namespace GL_EDITOR
 			rootByObjectRowId[row.id] = root;
 			newObjectRowIds.insert(row.id);
 			liveRootByOwner[ownerKey("object", row.id)] = root;
-			rememberMeshRow(row, root);
 			keptObjects.push_back(std::move(row));
 			++stats.objectsAdded;
 		}

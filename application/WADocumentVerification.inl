@@ -170,6 +170,8 @@ bool reportWADocument(GLframework::AppRuntimeContext& context)
 
 	EditCommandStack stack{};
 	EditorDocument document(nullptr, &stack);
+	GL_EDITOR::EditorGizmoController gizmo(stack);
+	const auto sessionPreview = [&gizmo]() { return gizmo.active(); };
 	bool previewFlag = false;
 	const EditorDocument::Projection project = [&world](SceneAsset& candidate)
 	{
@@ -182,8 +184,7 @@ bool reportWADocument(GLframework::AppRuntimeContext& context)
 	// must not degrade exports to the stale saved document asset.
 	const EditorDocument::CommittedStateProvider committedState = [&world](SceneAsset& candidate, std::string* stateError)
 	{
-		(void)stateError;
-		GL_EDITOR::captureWorldTransformsIntoDocument(world, candidate);
+		if (!GL_EDITOR::projectWorldTransformsForExport(world, candidate, stateError)) return false;
 		GL_EDITOR::captureLightAndCameraFieldsIntoDocument(world, candidate);
 		return true;
 	};
@@ -191,7 +192,7 @@ bool reportWADocument(GLframework::AppRuntimeContext& context)
 	document.newDocument("WA Document Probe");
 	// A new document session invalidates the previous session's provider; the
 	// editor registers the provider for the new session right after the switch.
-	document.setCommittedStateProvider(committedState);
+	document.setCommittedStateProvider(committedState, sessionPreview);
 	{
 		SceneAssetLight lightRow{};
 		lightRow.id = 1;
@@ -678,18 +679,38 @@ bool reportWADocument(GLframework::AppRuntimeContext& context)
 		// A01: while unbound an active preview still cannot overwrite the copy,
 		// and the committed-state provider stays valid with the hooks released.
 		const std::string unboundCopyBefore = readAll(autosavePath);
-		// Keep only the preview predicate bound (as the per-frame editor does):
-		// projection/adoption/saved hooks stay released.
-		document.setRuntimeHooks({}, {}, [&previewFlag]() { return previewFlag; }, {});
-		previewFlag = true;
+		// Drive the real controller without any frame hooks. Neither a fresh
+		// export nor a candidate prepared before the drag may publish a preview.
+		EditorExportCandidate prior{};
+		const bool prepared = document.exportCommitted(autosavePath, &prior, &error);
+		GL_EDITOR::EditorGizmoTarget target{};
+		GL_EDITOR::EditorGizmoView view{};
+		view.valid = true;
+		view.documentGeneration = GL_EDITOR::sharedDocumentGeneration();
+		view.contentRect.width = 800;
+		view.contentRect.height = 600;
+		view.view = glm::lookAt(glm::vec3(0, 4, 10), glm::vec3(0), glm::vec3(0, 1, 0));
+		view.projection = glm::perspective(glm::radians(60.0f), 800.0f / 600.0f, 0.1f, 100.0f);
+		GL_EDITOR::EditorGizmoScreenLayout layout{};
+		const bool ready = GL_EDITOR::resolveEditorGizmoTarget(&world, true, siblingMirror, &target)
+			&& GL_EDITOR::computeEditorGizmoScreenLayout(view, target.worldPosition, &layout);
+		const auto tip = layout.axisTip[0];
+		auto* previewRoot = siblingActor->getRootComponent();
+		const auto beforeX = previewRoot->getRelativeTransform().location.x;
+		const bool dragged = ready && gizmo.beginDrag(view, target, GL_EDITOR::EditorGizmoHandle::TranslateX, tip.x, tip.y, &error)
+			&& gizmo.updateDrag(tip.x + 40, tip.y).ok && gizmo.active()
+			&& previewRoot->getRelativeTransform().location.x != beforeX;
+		const auto blocked = document.commitCandidate(prior, autosavePath, EditorSaveMode::Autosave, &error);
+		const bool commitDenied = !blocked.ok && !blocked.published && error.find("PreviewActive") != std::string::npos;
 		std::string unboundPreviewError;
 		const bool unboundPreviewWrite = autosave.writeAutosave(document, 102.5, &unboundPreviewError);
-		previewFlag = false;
-		document.setRuntimeHooks({}, {}, {});
-		autosaveUnboundPreviewKeepsOld = !unboundPreviewWrite
-			&& unboundPreviewError.find("PreviewActive") != std::string::npos
-			&& readAll(autosavePath) == unboundCopyBefore
-			&& document.isDirty();
+		const bool keptOld = readAll(autosavePath) == unboundCopyBefore;
+		const bool cancelled = gizmo.cancelDrag("WA autosave") && !gizmo.active()
+			&& previewRoot->getRelativeTransform().location.x == beforeX && stack.getDepth() == depthBefore;
+		autosaveUnboundPreviewKeepsOld = prepared && dragged && commitDenied && !unboundPreviewWrite
+			&& unboundPreviewError.find("PreviewActive") != std::string::npos && keptOld && cancelled
+			&& autosave.writeAutosave(document, 103.0, &error)
+			&& readAll(autosavePath) == unboundCopyBefore && document.isDirty();
 
 		// A01: recover directly from the second copy (the one written after the
 		// hooks were released): name, structure and light binding must be intact
@@ -755,7 +776,7 @@ bool reportWADocument(GLframework::AppRuntimeContext& context)
 			committedStateInvalidationOk = !blockedExport
 				&& invalidationError.find("committed-state-unavailable") != std::string::npos
 				&& readAll(autosavePath) == copyBeforeInvalidation;
-			document.setCommittedStateProvider(committedState);
+			document.setCommittedStateProvider(committedState, sessionPreview);
 		}
 
 		// Source file missing: recovery from the copy yields an unsaved document.

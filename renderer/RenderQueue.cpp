@@ -1,4 +1,4 @@
-﻿#include "RenderQueue.h"
+#include "RenderQueue.h"
 
 #include "framework/geometry.h"
 #include "renderer/Frustum.h"
@@ -129,25 +129,49 @@ void RenderQueue::projectObject(const std::shared_ptr<Object>& object)
 
 void RenderQueue::sortTransparentObjects(Camera* camera, std::vector<std::shared_ptr<Mesh>>& objects)
 {
-	if (camera == nullptr)
+	if (camera == nullptr || objects.size() < 2)
 	{
 		return;
 	}
 
+	// OPT-07 + OPT-13: the old comparator called camera->getViewMatrix() (a
+	// full glm::lookAt) plus two mesh getModelMatrix() calls on every
+	// comparison, i.e. O(n log n) redundant matrix work per transparent queue.
+	// Fetch the (cached) view matrix once per queue and precompute each mesh's
+	// camera-space z once (decorate-sort-undecorate). The key expression is
+	// exactly the previous one, in the same evaluation order, so the sort keys
+	// are bit-identical to the uncached comparator's values. std::sort is kept
+	// (not stable_sort) so ordering semantics for equal depths are unchanged:
+	// the comparator compares only the precomputed z values, in the same
+	// initial traversal order as before.
+	const glm::mat4 viewMatrix = camera->getViewMatrix();
+
+	struct TransparentSortEntry
+	{
+		float cameraSpaceZ;
+		std::shared_ptr<Mesh> mesh;
+	};
+
+	std::vector<TransparentSortEntry> entries;
+	entries.reserve(objects.size());
+	for (const auto& mesh : objects)
+	{
+		const auto worldPosition = mesh->getModelMatrix() * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
+		const auto cameraPosition = viewMatrix * worldPosition;
+		entries.push_back(TransparentSortEntry{ cameraPosition.z, mesh });
+	}
+
 	std::sort(
-		objects.begin(),
-		objects.end(),
-		[camera](const std::shared_ptr<Mesh>& a, const std::shared_ptr<Mesh>& b)
+		entries.begin(),
+		entries.end(),
+		[](const TransparentSortEntry& a, const TransparentSortEntry& b)
 		{
-			const auto viewMatrix = camera->getViewMatrix();
-
-			const auto worldPositionA = a->getModelMatrix() * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
-			const auto cameraPositionA = viewMatrix * worldPositionA;
-
-			const auto worldPositionB = b->getModelMatrix() * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
-			const auto cameraPositionB = viewMatrix * worldPositionB;
-
-			return cameraPositionA.z < cameraPositionB.z;
+			return a.cameraSpaceZ < b.cameraSpaceZ;
 		}
 	);
+
+	for (std::size_t i = 0; i < objects.size(); ++i)
+	{
+		objects[i] = std::move(entries[i].mesh);
+	}
 }

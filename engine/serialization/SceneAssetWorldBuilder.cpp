@@ -968,6 +968,7 @@ namespace GLengine
 					if (mesh)
 					{
 						MeshActor& actor = level.spawnActor<MeshActor>(mesh, actorName);
+						actor.getMeshComponent()->setAssetBinding({ source.geometry, source.material });
 						component = actor.getRootComponent();
 						++local.meshesCreated;
 					}

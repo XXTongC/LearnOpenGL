@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <utility>
@@ -363,7 +364,7 @@ namespace
 
 	struct FileMenuUiState
 	{
-		int pendingKind{ 0 }; // 1 = new, 2 = open, 3 = close
+		int pendingKind{ 0 }; // 1 = new, 2 = open, 3 = close, 4 = restore solar
 		PendingPopup pendingPopup{ PendingPopup::None };
 		std::string pendingName{};
 		std::string pendingPath{};
@@ -372,6 +373,7 @@ namespace
 		char saveAsPath[512]{ "" };
 		std::string status{};
 		bool recoveryHandled{ false };
+		bool continueAfterSaveAs{ false };
 	};
 
 	FileMenuUiState& fileMenuUiState()
@@ -394,7 +396,18 @@ namespace
 		{
 			beforeSave(document);
 		}
-		if (state.pendingKind == 1)
+		if (state.pendingKind == 4)
+		{
+			if (decision == GL_EDITOR::UnsavedDecision::Cancel) result.cancelled = true;
+			else if (decision == GL_EDITOR::UnsavedDecision::SaveAndContinue
+				&& !(result = GL_EDITOR::performSave(document, &recents)).ok)
+			{
+				state.status = actionStatus(result, "Saved");
+				return;
+			}
+			else result.ok = document.restoreInitialSolarScene(&result.error);
+		}
+		else if (state.pendingKind == 1)
 		{
 			result = GL_EDITOR::performNewDocument(
 				document,
@@ -515,6 +528,26 @@ void GL_EDITOR::drawEditorFileMenu(
 		}
 	}
 
+	const bool solar = document.sceneAsset().hasSolarGenerator;
+	const bool restoreKey = solar && !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive()
+		&& !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)
+		&& ImGui::IsKeyPressed(ImGuiKey_F5, false);
+	const auto requestSaveAs = [&](bool resume)
+	{
+		const bool sample = EditorDocument::isSolarSample(document.path());
+		std::string suggested = document.hasPath() ? document.path() : "out/untitled.scene";
+		if (solar && (sample || !document.hasPath()))
+		{
+			suggested = "out/solar_copy.scene";
+			std::error_code ec;
+			for (int i = 2; std::filesystem::exists(suggested, ec); ++i)
+				suggested = "out/solar_copy_" + std::to_string(i) + ".scene";
+		}
+		std::snprintf(state.saveAsPath, sizeof(state.saveAsPath), "%s", suggested.c_str());
+		state.continueAfterSaveAs = resume;
+		state.pendingPopup = PendingPopup::SaveAsScene;
+	};
+
 	if (ImGui::BeginMainMenuBar())
 	{
 		if (ImGui::BeginMenu("File"))
@@ -533,7 +566,7 @@ void GL_EDITOR::drawEditorFileMenu(
 				);
 				state.pendingPopup = PendingPopup::OpenScene;
 			}
-			if (ImGui::MenuItem("Save", nullptr, false, document.hasPath()))
+			if (ImGui::MenuItem("Save", nullptr, false, document.hasPath() && !EditorDocument::isSolarSample(document.path())))
 			{
 				if (beforeSave)
 				{
@@ -544,13 +577,7 @@ void GL_EDITOR::drawEditorFileMenu(
 			}
 			if (ImGui::MenuItem("Save As..."))
 			{
-				std::snprintf(
-					state.saveAsPath,
-					sizeof(state.saveAsPath),
-					"%s",
-					document.hasPath() ? document.path().c_str() : "out/untitled.scene"
-				);
-				state.pendingPopup = PendingPopup::SaveAsScene;
+				requestSaveAs(false);
 			}
 			if (ImGui::BeginMenu("Recent"))
 			{
@@ -572,6 +599,21 @@ void GL_EDITOR::drawEditorFileMenu(
 			ImGui::EndMenu();
 		}
 
+		if (solar)
+		{
+			bool restore = restoreKey;
+			if (ImGui::BeginMenu("Edit"))
+			{
+				restore |= ImGui::MenuItem("Restore Initial Scene", "F5");
+				ImGui::EndMenu();
+			}
+			if (ImGui::SmallButton("Restore Initial Scene  [F5]") || restore)
+			{
+				state.pendingKind = 4;
+				if (document.isDirty()) state.pendingPopup = PendingPopup::UnsavedChanges;
+				else applyPendingAction(document, recents, state, UnsavedDecision::Discard, beforeSave, afterOpen);
+			}
+		}
 		// F1: caller-provided menus (Edit / undo / redo plus their status text)
 		// are drawn into this same bar so they continue after File instead of
 		// restarting the cursor in a second BeginMainMenuBar.
@@ -650,6 +692,15 @@ void GL_EDITOR::drawEditorFileMenu(
 				&recents
 			);
 			state.status = actionStatus(result, "Saved");
+			if (result.ok && state.continueAfterSaveAs)
+			{
+				if (state.pendingKind == 3)
+				{
+					if (requestWindowClose) requestWindowClose();
+				}
+				else applyPendingAction(document, recents, state, UnsavedDecision::Discard, beforeSave, afterOpen);
+			}
+			state.continueAfterSaveAs = false;
 			ImGui::CloseCurrentPopup();
 		}
 		ImGui::SameLine();
@@ -702,9 +753,12 @@ void GL_EDITOR::drawEditorFileMenu(
 	))
 	{
 		ImGui::TextUnformatted("The current scene has unsaved changes.");
-		if (ImGui::Button("Save and Continue"))
+		if (state.pendingKind == 4) ImGui::TextUnformatted("Restore the camera, simulation and generator settings?");
+		const bool needsCopy = solar && (!document.hasPath() || EditorDocument::isSolarSample(document.path()));
+		if (ImGui::Button(needsCopy ? "Save As and Continue" : "Save and Continue"))
 		{
-			resolveUnsavedAction(UnsavedDecision::SaveAndContinue);
+			if (needsCopy) requestSaveAs(true);
+			else resolveUnsavedAction(UnsavedDecision::SaveAndContinue);
 			ImGui::CloseCurrentPopup();
 		}
 		ImGui::SameLine();

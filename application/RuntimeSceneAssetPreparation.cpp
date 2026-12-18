@@ -84,15 +84,13 @@ namespace GL_RUNTIME
 					return false;
 				}
 			}
-			GL_SOLAR::SolarSystemBuildResult solarBuild{};
-			if (!RuntimeSolarSystemVerification::loadSolarSceneDocument(
-				context, resolvedScenePath, &solarBuild, &error))
+			if (!RuntimeSolarSystemVerification::applySceneState(document, context, &error))
 			{
 				LogError("Solar scene prepare failed, path=" + resolvedScenePath + ", error=" + error);
 				return false;
 			}
-			LogInfo("Solar scene prepared: path=" + resolvedScenePath
-				+ ", " + GL_SOLAR::formatSolarSystemStats(solarBuild));
+			if (config.openedDocument) *config.openedDocument = std::move(opened);
+			LogInfo("Solar scene prepared: path=" + resolvedScenePath);
 			return true;
 		}
 

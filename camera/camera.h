@@ -9,8 +9,15 @@ public:
 	{}
 	virtual ~Camera();
 
-	glm::mat4 getViewMatrix() const;
-	virtual glm::mat4 getProjectionMatrix() const;
+	// OPT-07: the view matrix is a pure function of mPosition/mUp/mRight.
+	// Those fields are public and written directly (orbit/trackball controls,
+	// scene reload, editor tools, verification probes), so the cache
+	// revalidates the raw input values on each call instead of relying on a
+	// dirty flag that such writes would have to remember to set. The returned
+	// reference points at the cached matrix and stays valid until the camera is
+	// modified again (single-threaded render/main thread use).
+	const glm::mat4& getViewMatrix() const;
+	virtual const glm::mat4& getProjectionMatrix() const;
 	virtual void scale(float deltaScale);
 public:
 	glm::vec3 mPosition;
@@ -18,4 +25,15 @@ public:
 	glm::vec3 mRight;
 	float mNear;
 	float mFar;
+private:
+	struct ViewInputs
+	{
+		glm::vec3 position;
+		glm::vec3 up;
+		glm::vec3 right;
+	};
+
+	mutable glm::mat4 mViewMatrix{ 1.0f };
+	mutable ViewInputs mViewInputs{};
+	mutable bool mViewMatrixValid{ false };
 };

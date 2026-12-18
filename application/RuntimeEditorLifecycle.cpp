@@ -633,19 +633,13 @@ namespace GL_RUNTIME
 					// F5-4b: consume click completions queued by the window layer.
 					applyEditorViewportClicks(context, state, gDisplayedWorldIndex);
 
+					RuntimeEditorPanelCoordinator::drawPanels(context, state, config.editorOrbitAngle);
 					if (RuntimeSolarSystemVerification::isActive())
 					{
-						// The solar-system demo replaces the editor panels with its
-						// own overlay; the two would overlap otherwise.
-						RuntimeSolarSystemUi::draw();
+						if (RuntimeSolarSystemUi::draw()) state.editorDocument().markDirty();
 					}
 					else
 					{
-						RuntimeEditorPanelCoordinator::drawPanels(
-							context,
-							state,
-							config.editorOrbitAngle
-						);
 						state.applyPendingEditorUiModuleReconfiguration();
 						drawEditorSelectionOverlay(context, state);
 						drawEditorGizmoOverlay(context, state);

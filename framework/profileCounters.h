@@ -8,11 +8,42 @@ namespace GLframework
 {
 	// Lightweight per-run counters used to attribute the cost of the per-object
 	// render submission path (kept out of release builds unless requested).
+	//
+	// OPT-03: counting is opt-in. `DSH_PROFILE_COUNTERS` is read once (first
+	// use) and only when it is set do the hot loops touch the atomics; in the
+	// default disabled case each `add...` call is a single relaxed load of a
+	// plain bool. `reset()` and the reporter keep the same semantics.
 	struct ProfileCounters
 	{
 		static std::atomic<std::uint64_t> shaderUses;
 		static std::atomic<std::uint64_t> uniformUploads;
 		static std::atomic<std::uint64_t> meshDraws;
+
+		static bool enabled();
+
+		static void addShaderUses(std::uint64_t count = 1)
+		{
+			if (enabled())
+			{
+				shaderUses.fetch_add(count, std::memory_order_relaxed);
+			}
+		}
+
+		static void addUniformUploads(std::uint64_t count = 1)
+		{
+			if (enabled())
+			{
+				uniformUploads.fetch_add(count, std::memory_order_relaxed);
+			}
+		}
+
+		static void addMeshDraws(std::uint64_t count = 1)
+		{
+			if (enabled())
+			{
+				meshDraws.fetch_add(count, std::memory_order_relaxed);
+			}
+		}
 
 		static void reset()
 		{
@@ -26,12 +57,7 @@ namespace GLframework
 	{
 		~ProfileCountersReporter()
 		{
-			char* countersEnv = nullptr;
-			size_t countersEnvSize = 0;
-			_dupenv_s(&countersEnv, &countersEnvSize, "DSH_PROFILE_COUNTERS");
-			const bool enabled = countersEnv != nullptr;
-			free(countersEnv);
-			if (!enabled)
+			if (!ProfileCounters::enabled())
 			{
 				return;
 			}

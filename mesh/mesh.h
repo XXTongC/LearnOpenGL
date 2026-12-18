@@ -18,6 +18,9 @@ namespace GLframework
 		void setMaterial(std::shared_ptr<Material> material);
 		std::shared_ptr<Geometry> getGeometry() const;
 		std::shared_ptr<Material> getMaterial() const;
+		// Read-only view of the material slot without bumping the shared_ptr
+		// refcount; used by hot per-frame render loops that only need identity.
+		const std::shared_ptr<Material>& getMaterialRef() const;
 	private:
 		std::shared_ptr<Geometry> mGeometry{ nullptr };
 		std::shared_ptr<Material> mMaterial{ nullptr };

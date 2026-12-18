@@ -87,6 +87,7 @@
 
 #include "RuntimeSceneDocumentReload.h"
 #include "RuntimeSolarSystemVerification.h"
+#include "RuntimeVerificationConfig.h"
 #include "RuntimeVerificationOutcome.h"
 
 namespace
@@ -3174,6 +3175,17 @@ namespace
 		bool legacyUpdatePath = false;
 		bool kMaxInstancesRejected = false;
 		bool vboDeletedAfterDestroy = false;
+		// P-2 (task-32): uploadVisibleMatricesDirect fast path + legacy tail clear.
+		bool directUploadMatchesLegacy = false;
+		bool directEpochStable = false;
+		bool directRevisionBumps = false;
+		bool directMappingOk = false;
+		bool directTruncatesToCapacity = false;
+		bool directShrinkClearsTail = false;
+		bool directEmptyClearsUpload = false;
+		bool directUpdatePathOk = false;
+		bool directRefillAfterEmptyOk = false;
+		bool tailClearsStaleSlots = false;
 
 		std::shared_ptr<GLframework::Geometry> sharedGeometry;
 		std::shared_ptr<GLframework::Material> sharedMaterial;
@@ -3407,6 +3419,203 @@ namespace
 					&& legacy.getInstanceCount() == 2u;
 			}
 
+			// ---- P-2: uploadVisibleMatricesDirect must be observably identical
+			// to the legacy uploadMatrices(visible) path, without its extra
+			// copies, and shrink must clear only the stale VBO tail ----
+			{
+				// Reads the whole VBO allocation of an arbitrary capacity.
+				const auto readVboOf = [](GLframework::InstancedMesh& mesh, unsigned int capacity, std::vector<glm::mat4>& out) -> bool
+				{
+					const unsigned int vbo = mesh.getMatrixVbo();
+					if (vbo == 0)
+					{
+						return false;
+					}
+					GLint previousBuffer = 0;
+					glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &previousBuffer);
+					out.assign(capacity, glm::mat4(0.0f));
+					glBindBuffer(GL_ARRAY_BUFFER, vbo);
+					glGetBufferSubData(GL_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(sizeof(glm::mat4) * capacity), out.data());
+					glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(previousBuffer));
+					return true;
+				};
+				const auto allZeroFrom = [](const std::vector<glm::mat4>& upload, std::size_t first) -> bool
+				{
+					for (std::size_t index = first; index < upload.size(); ++index)
+					{
+						if (upload[index] != glm::mat4(0.0f))
+						{
+							return false;
+						}
+					}
+					return true;
+				};
+				constexpr unsigned int kDirectCapacity = 4;
+				const std::vector<glm::mat4> visibleA{
+					glm::translate(glm::mat4(1.0f), glm::vec3(-3.0f, 0.0f, 0.0f)),
+					glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, 0.0f)),
+					glm::translate(glm::mat4(1.0f), glm::vec3(3.0f, 0.0f, 0.0f)),
+				};
+				const std::vector<glm::mat4> visibleB{
+					glm::translate(glm::mat4(1.0f), glm::vec3(6.0f, 0.0f, 0.0f)),
+					glm::translate(glm::mat4(1.0f), glm::vec3(9.0f, 0.0f, 0.0f)),
+				};
+
+				GLframework::InstancedMesh legacy(sharedGeometry, sharedMaterial, kDirectCapacity);
+				GLframework::InstancedMesh direct(sharedGeometry, sharedMaterial, kDirectCapacity);
+				legacy.uploadMatrices(visibleA);
+				const std::uint64_t directBaseEpoch = direct.getInstanceSetEpoch();
+				const std::uint64_t directBaseRevision = direct.getInstanceRevision();
+				const std::uint64_t directBaseVisibleRevision = direct.getVisibleRevision();
+				direct.uploadVisibleMatricesDirect(visibleA);
+				std::vector<glm::mat4> legacyUploadA;
+				std::vector<glm::mat4> directUploadA;
+				const bool readA = readVboOf(legacy, kDirectCapacity, legacyUploadA)
+					&& readVboOf(direct, kDirectCapacity, directUploadA);
+				directUploadMatchesLegacy = readA
+					&& direct.getCpuInstanceMatrices() == legacy.getCpuInstanceMatrices()
+					&& direct.getVisibleMatrices() == legacy.getVisibleMatrices()
+					&& direct.getVisibleInstanceIndices() == legacy.getVisibleInstanceIndices()
+					&& direct.getInstanceCount() == legacy.getInstanceCount()
+					&& direct.getStableInstanceCount() == legacy.getStableInstanceCount()
+					&& direct.getLastError().empty()
+					&& direct.getMatricesUpdateState() == legacy.getMatricesUpdateState()
+					&& directUploadA == legacyUploadA
+					&& directUploadA.size() == kDirectCapacity
+					&& directUploadA[0] == visibleA[0] && directUploadA[1] == visibleA[1]
+					&& directUploadA[2] == visibleA[2] && directUploadA[3] == glm::mat4(0.0f);
+				directEpochStable = direct.getInstanceSetEpoch() == directBaseEpoch;
+				directRevisionBumps = direct.getInstanceRevision() > directBaseRevision
+					&& direct.getVisibleRevision() > directBaseVisibleRevision;
+				std::uint32_t directMapped = 0xFFFFFFFFu;
+				const bool map0 = direct.getStableIndexForVisibleSlot(0u, &directMapped) && directMapped == 0u;
+				const bool map1 = direct.getStableIndexForVisibleSlot(1u, &directMapped) && directMapped == 1u;
+				const bool map2 = direct.getStableIndexForVisibleSlot(2u, &directMapped) && directMapped == 2u;
+				const bool map3Rejected = !direct.getStableIndexForVisibleSlot(3u, &directMapped);
+				directMappingOk = map0 && map1 && map2 && map3Rejected;
+
+				// Shrink 3 -> 2: front slots replaced, the old slot 2 zeroed.
+				const std::uint64_t revisionBeforeShrink = direct.getInstanceRevision();
+				direct.uploadVisibleMatricesDirect(visibleB);
+				std::vector<glm::mat4> directUploadB;
+				const bool readB = readVboOf(direct, kDirectCapacity, directUploadB);
+				directShrinkClearsTail = readB
+					&& direct.getInstanceCount() == 2u
+					&& direct.getVisibleMatrices() == visibleB
+					&& direct.getCpuInstanceMatrices() == visibleB
+					&& direct.getVisibleInstanceIndices() == std::vector<std::uint32_t>({ 0u, 1u })
+					&& direct.getInstanceRevision() > revisionBeforeShrink
+					&& direct.getInstanceSetEpoch() == directBaseEpoch
+					&& directUploadB.size() == kDirectCapacity
+					&& directUploadB[0] == visibleB[0] && directUploadB[1] == visibleB[1]
+					&& directUploadB[2] == glm::mat4(0.0f) && directUploadB[3] == glm::mat4(0.0f);
+
+				// Empty list (n == 0): accepted as "draw nothing" -- empty
+				// stable/visible lists, instanceCount 0, revision bump, epoch
+				// kept, error cleared, and the whole VBO zeroed (the previous
+				// visible prefix is cleared, the tail was already zero).
+				const std::uint64_t revisionBeforeEmpty = direct.getInstanceRevision();
+				direct.uploadVisibleMatricesDirect({});
+				std::vector<glm::mat4> directUploadEmpty;
+				const bool readEmpty = readVboOf(direct, kDirectCapacity, directUploadEmpty);
+				directEmptyClearsUpload = readEmpty
+					&& direct.getInstanceCount() == 0u
+					&& direct.getStableInstanceCount() == 0u
+					&& direct.getCpuInstanceMatrices().empty()
+					&& direct.getVisibleMatrices().empty()
+					&& direct.getVisibleInstanceIndices().empty()
+					&& direct.getInstanceRevision() > revisionBeforeEmpty
+					&& direct.getInstanceSetEpoch() == directBaseEpoch
+					&& direct.getLastError().empty()
+					&& directUploadEmpty.size() == kDirectCapacity
+					&& allZeroFrom(directUploadEmpty, 0u)
+					&& !direct.getStableIndexForVisibleSlot(0u, &directMapped);
+
+				// Refill after empty {1,0}: a fresh identity set (stable = list).
+				const std::vector<glm::mat4> visibleC{ visibleA[2], visibleA[0] };
+				direct.uploadVisibleMatricesDirect(visibleC);
+				std::vector<glm::mat4> directUploadC;
+				const bool readC = readVboOf(direct, kDirectCapacity, directUploadC);
+				directRefillAfterEmptyOk = readC
+					&& direct.getInstanceCount() == 2u
+					&& direct.getCpuInstanceMatrices() == visibleC
+					&& direct.getVisibleMatrices() == visibleC
+					&& direct.getVisibleInstanceIndices() == std::vector<std::uint32_t>({ 0u, 1u })
+					&& direct.getInstanceSetEpoch() == directBaseEpoch
+					&& directUploadC.size() == kDirectCapacity
+					&& directUploadC[0] == visibleC[0] && directUploadC[1] == visibleC[1]
+					&& directUploadC[2] == glm::mat4(0.0f) && directUploadC[3] == glm::mat4(0.0f);
+
+				// updateMatrices() after a direct upload: uniform path (state 0)
+				// keeps the same visible list; attrib path keeps the same VBO.
+				direct.updateMatrices();
+				std::vector<glm::mat4> directUploadUpdated;
+				const bool readUpdated = readVboOf(direct, kDirectCapacity, directUploadUpdated);
+				directUpdatePathOk = direct.getMatricesUpdateState() == 0
+					&& direct.getInstanceCount() == 2u
+					&& direct.getVisibleMatrices() == visibleC
+					&& direct.getVisibleInstanceIndices() == std::vector<std::uint32_t>({ 0u, 1u })
+					&& readUpdated && directUploadUpdated == directUploadC;
+
+				// Over-capacity list: truncated to capacity, identity mapping.
+				const std::vector<glm::mat4> visibleOver{
+					visibleA[0], visibleA[1], visibleA[2], visibleA[0], visibleA[1], visibleA[2],
+				};
+				direct.uploadVisibleMatricesDirect(visibleOver);
+				const std::vector<glm::mat4> truncated{ visibleOver[0], visibleOver[1], visibleOver[2], visibleOver[3] };
+				std::vector<glm::mat4> directUploadOver;
+				const bool readOver = readVboOf(direct, kDirectCapacity, directUploadOver);
+				directTruncatesToCapacity = readOver
+					&& direct.getStableInstanceCount() == kDirectCapacity
+					&& direct.getCpuInstanceMatrices() == truncated
+					&& direct.getVisibleMatrices() == truncated
+					&& direct.getVisibleInstanceIndices() == std::vector<std::uint32_t>({ 0u, 1u, 2u, 3u })
+					&& direct.getInstanceCount() == kDirectCapacity
+					&& direct.getInstanceSetEpoch() == directBaseEpoch
+					&& direct.getLastError().empty()
+					&& directUploadOver == truncated;
+
+				// Legacy tail clear: grow/shrink/refill/re-upload paths must
+				// leave the VBO element-wise equal to the old full-capacity fill.
+				GLframework::InstancedMesh tail(sharedGeometry, sharedMaterial, kDirectCapacity);
+				std::vector<glm::mat4> tailUpload;
+				bool tailOk = true;
+				tail.uploadMatrices(visibleA);
+				tailOk = tailOk && readVboOf(tail, kDirectCapacity, tailUpload)
+					&& tailUpload[0] == visibleA[0] && tailUpload[1] == visibleA[1]
+					&& tailUpload[2] == visibleA[2] && allZeroFrom(tailUpload, 3u);
+				tail.uploadMatrices(visibleB); // shrink 3 -> 2: slot 2 must be zeroed
+				tailOk = tailOk && readVboOf(tail, kDirectCapacity, tailUpload)
+					&& tailUpload[0] == visibleB[0] && tailUpload[1] == visibleB[1]
+					&& allZeroFrom(tailUpload, 2u);
+				tail.uploadMatrices(visibleA); // grow 2 -> 3
+				tailOk = tailOk && readVboOf(tail, kDirectCapacity, tailUpload)
+					&& tailUpload[0] == visibleA[0] && tailUpload[1] == visibleA[1]
+					&& tailUpload[2] == visibleA[2] && allZeroFrom(tailUpload, 3u);
+				tail.uploadMatrices(visibleA); // identical re-upload
+				tailOk = tailOk && readVboOf(tail, kDirectCapacity, tailUpload)
+					&& tailUpload[0] == visibleA[0] && tailUpload[1] == visibleA[1]
+					&& tailUpload[2] == visibleA[2] && allZeroFrom(tailUpload, 3u);
+				tail.setVisibleInstances({ 1u, 0u });
+				tail.updateMatrices(); // compacted 2 slots, old slot 2 zeroed
+				tailOk = tailOk && readVboOf(tail, kDirectCapacity, tailUpload)
+					&& tailUpload[0] == visibleA[1] && tailUpload[1] == visibleA[0]
+					&& allZeroFrom(tailUpload, 2u);
+				tail.setVisibleInstances({});
+				tail.updateMatrices(); // zero visible: whole VBO zeroed
+				tailOk = tailOk && readVboOf(tail, kDirectCapacity, tailUpload)
+					&& allZeroFrom(tailUpload, 0u);
+				const std::vector<glm::mat4> tailGrow{
+					visibleB[0], visibleB[1], visibleA[2], visibleA[0],
+				};
+				tail.uploadMatrices(tailGrow); // grow 0 -> 4 after empty
+				tailOk = tailOk && readVboOf(tail, kDirectCapacity, tailUpload)
+					&& tailUpload == tailGrow;
+				tailOk = tailOk && tail.getInstanceCount() == kDirectCapacity
+					&& tail.getVisibleMatrices() == tailGrow;
+				tailClearsStaleSlots = tailOk;
+			}
+
 			// ---- kMaxInstances guard: capacity large enough, count still capped ----
 			{
 				const unsigned int bigCapacity = GLframework::InstancedMesh::kMaxInstances + 1u;
@@ -3457,7 +3666,11 @@ namespace
 			&& rejectedVisibleLeavesState && zeroVisibleAccepted
 			&& zeroVisibleClearsUpload && sortKeepsIdentity
 			&& legacyTruncatesToCapacity && legacyKeepsEpoch && legacyUpdatePath
-			&& kMaxInstancesRejected && vboDeletedAfterDestroy;
+			&& kMaxInstancesRejected && vboDeletedAfterDestroy
+			&& directUploadMatchesLegacy && directEpochStable && directRevisionBumps
+			&& directMappingOk && directTruncatesToCapacity && directShrinkClearsTail
+			&& directEmptyClearsUpload && directUpdatePathOk && directRefillAfterEmptyOk
+			&& tailClearsStaleSlots;
 
 		std::cout << "Instanced mesh stats: sharedResources=" << (sharedResources ? "yes" : "no")
 			<< ", vboCreated=" << (vboCreated ? "yes" : "no")
@@ -3483,6 +3696,16 @@ namespace
 			<< ", legacyUpdatePath=" << (legacyUpdatePath ? "yes" : "no")
 			<< ", kMaxInstancesRejected=" << (kMaxInstancesRejected ? "yes" : "no")
 			<< ", vboDeletedAfterDestroy=" << (vboDeletedAfterDestroy ? "yes" : "no")
+			<< ", directUploadMatchesLegacy=" << (directUploadMatchesLegacy ? "yes" : "no")
+			<< ", directEpochStable=" << (directEpochStable ? "yes" : "no")
+			<< ", directRevisionBumps=" << (directRevisionBumps ? "yes" : "no")
+			<< ", directMappingOk=" << (directMappingOk ? "yes" : "no")
+			<< ", directTruncatesToCapacity=" << (directTruncatesToCapacity ? "yes" : "no")
+			<< ", directShrinkClearsTail=" << (directShrinkClearsTail ? "yes" : "no")
+			<< ", directEmptyClearsUpload=" << (directEmptyClearsUpload ? "yes" : "no")
+			<< ", directUpdatePathOk=" << (directUpdatePathOk ? "yes" : "no")
+			<< ", directRefillAfterEmptyOk=" << (directRefillAfterEmptyOk ? "yes" : "no")
+			<< ", tailClearsStaleSlots=" << (tailClearsStaleSlots ? "yes" : "no")
 			<< ", passed=" << (passed ? "yes" : "no")
 			<< std::endl;
 		reportLine("Instanced mesh stats");
@@ -4852,7 +5075,66 @@ namespace
 			&& captured.hasCameraRig
 			&& captured.cameraRig == rig;
 
-		bool passed = textSectionsOk
+		// A scene loaded through --scene must animate without --solar-system.
+		using Solar = GL_RUNTIME::RuntimeSolarSystemVerification;
+		const int probeFocus = Solar::focusedBody();
+		const int probeAsteroids = Solar::asteroidCount();
+		GL_RUNTIME::RuntimeVerificationConfig interactive{};
+		Solar::advanceFrame(context, interactive, 0.1f, 1);
+		SceneAsset moving;
+		const bool animated = applied && Solar::captureSceneState(moving, &applyError)
+			&& moving.solarGenerator.simTime > generator.simTime;
+		Solar::setExposure(1.75f);
+		Solar::setToneMappingMode(0);
+		Solar::setMaxTransitionSeconds(4.0f);
+		SceneAsset edited;
+		const bool controls = Solar::captureSceneState(edited, &applyError)
+			&& Solar::applySceneState(fromFile, context, &applyError)
+			&& Solar::maxTransitionSeconds() == 3.0f && Solar::exposure() == 1.0f
+			&& Solar::applySceneState(edited, context, &applyError)
+			&& Solar::maxTransitionSeconds() == 4.0f && Solar::exposure() == 1.75f && Solar::toneMappingMode() == 0;
+		const auto previousScene = context.renderResources.sceneOffScreen();
+		auto invalid = fromFile;
+		invalid.cameraRig.mode = "broken";
+		const bool rejected = !Solar::applySceneState(invalid, context, &applyError)
+			&& previousScene == context.renderResources.sceneOffScreen();
+
+		const auto& project = GLengine::Serialization::ProjectPaths::instance();
+		const std::string sample = project.isInitialized() ? project.root() + "/scene/samples/solar_system.scene"
+			: std::filesystem::exists("scene/samples/solar_system.scene") ? "scene/samples/solar_system.scene"
+			: "../../scene/samples/solar_system.scene";
+		GL_EDITOR::EditorDocument example;
+		GL_EDITOR::EditorExportCandidate protectedCandidate{};
+		const bool protectedSample = example.open(sample, &applyError) && example.sceneAsset().hasSolarGenerator
+			&& !example.exportCommitted(sample, &protectedCandidate, &applyError)
+			&& applyError.find("Save As") != std::string::npos;
+
+		bool savedCopy = false, restored = false;
+		if (protectedSample && Solar::applySceneState(example.sceneAsset(), context, &applyError))
+		{
+			const SceneAsset initial = example.sceneAsset();
+			example.setRuntimeHooks({}, [&](SceneAsset& candidate, std::string* why)
+			{
+				return Solar::applySceneState(candidate, context, why);
+			}, {});
+			example.setCommittedStateProvider(Solar::captureSceneState);
+			Solar::setSimulationTimeScale(3.0f);
+			Solar::setTransitionTravelSecondsPerRatio(0.8f);
+			Solar::advanceFrame(context, interactive, 0.2f, 2);
+			example.markDirty();
+			const std::string copy = "out/solar_generator_copy.scene";
+			SceneAsset disk{};
+			savedCopy = example.save(copy, &applyError) && SceneAsset::read(copy, disk, &applyError)
+				&& disk.solarGenerator.timeScale == 3.0f && disk.solarGenerator.simTime > 0
+				&& disk.hasCameraRig && disk.settings.find("solarTravelSeconds");
+			SceneAsset reset{}, original{};
+			restored = example.restoreInitialSolarScene(&applyError) && example.path() == sample && !example.isDirty()
+				&& Solar::captureSceneState(reset, &applyError) && reset.solarGenerator == initial.solarGenerator
+				&& reset.cameraRig == initial.cameraRig && Solar::transitionTravelSecondsPerRatio() == 0.35f
+				&& SceneAsset::read(sample, original, &applyError) && original == initial;
+		}
+
+		bool passed = savedCopy && restored && animated && controls && rejected && protectedSample && textSectionsOk
 			&& textRoundTrip
 			&& fileRoundTrip
 			&& untouchedOk
@@ -4864,16 +5146,17 @@ namespace
 			&& determinismOk;
 
 		std::string report = "Scene generator solar stats: realScale=no";
+		report += ", savedCopy=" + yesNo(savedCopy) + ", restored=" + yesNo(restored);
+		report += ", animated=" + yesNo(animated) + ", controls=" + yesNo(controls)
+			+ ", rejected=" + yesNo(rejected) + ", protectedSample=" + yesNo(protectedSample);
 		report += ", textSections=" + yesNo(textSectionsOk);
 		report += ", textRoundTrip=" + yesNo(textRoundTrip);
 		report += ", fileRoundTrip=" + yesNo(fileRoundTrip);
 		report += ", untouched=" + yesNo(untouchedOk);
 		report += ", applied=" + yesNo(applied);
 		report += ", capture=" + yesNo(captureMatches);
-		report += ", focusedBody=" + std::to_string(
-			GL_RUNTIME::RuntimeSolarSystemVerification::focusedBody());
-		report += ", asteroids=" + std::to_string(
-			GL_RUNTIME::RuntimeSolarSystemVerification::asteroidCount());
+		report += ", focusedBody=" + std::to_string(probeFocus);
+		report += ", asteroids=" + std::to_string(probeAsteroids);
 		report += ", asteroidMatch=" + yesNo(asteroidMatch);
 		report += ", deterministic=" + yesNo(determinismOk);
 		report += ", path=" + path;
@@ -9243,12 +9526,14 @@ namespace
 					Actor& meshSource = meshLevel->spawnActor<Actor>("Mesh Source");
 					meshSource.setPersistentId(meshSourceActorId);
 					GLengine::MeshComponent& meshSourceRoot = meshSource.createComponent<GLengine::MeshComponent>(sourceMesh, "Mesh Source Root");
+					meshSourceRoot.setAssetBinding({ 7, 9 });
 					meshSourceRoot.setPersistentId(meshSourceRootId);
 					meshSource.setRootComponent(&meshSourceRoot);
 
 					Actor& meshDup = meshLevel->spawnActor<Actor>("Mesh Source Copy");
 					meshDup.setPersistentId(meshDupActorId);
 					GLengine::MeshComponent& meshDupRoot = meshDup.createComponent<GLengine::MeshComponent>(copyMesh, "Mesh Source Copy Root");
+					meshDupRoot.setAssetBinding({ 7, 9 });
 					meshDupRoot.setPersistentId(meshDupRootId);
 					meshDup.setRootComponent(&meshDupRoot);
 					meshDupRoot.attachTo(&meshSourceRoot);

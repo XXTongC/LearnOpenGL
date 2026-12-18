@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <unordered_set>
 #include <utility>
 #include "EditCommand.h"
@@ -111,21 +112,23 @@ namespace GL_EDITOR
 		mSaved = std::move(saved);
 	}
 
-	void EditorDocument::setCommittedStateProvider(CommittedStateProvider provider)
+	void EditorDocument::setCommittedStateProvider(CommittedStateProvider provider, std::function<bool()> preview)
 	{
 		mCommittedState = std::move(provider);
+		mSessionPreview = std::move(preview);
 		mCommittedStatePending = false;
 	}
 
 	void EditorDocument::clearCommittedStateProvider()
 	{
 		mCommittedState = {};
+		mSessionPreview = {};
 		mCommittedStatePending = false;
 	}
 
 	void EditorDocument::invalidateCommittedStateProvider()
 	{
-		mCommittedState = {};
+		clearCommittedStateProvider();
 		mCommittedStatePending = true;
 	}
 
@@ -378,6 +381,10 @@ namespace GL_EDITOR
 			{
 				return fail("export-invalid: object row " + std::to_string(row.id) + " references missing parent " + std::to_string(row.parent));
 			}
+			if ((row.className == "Mesh" || row.className == "MeshActor") && row.geometry <= 0)
+			{
+				return fail("export-invalid: mesh row " + std::to_string(row.id) + " requires a geometry binding");
+			}
 			if (row.geometry != 0 && !geometryIds.contains(row.geometry))
 			{
 				return fail("export-invalid: object row " + std::to_string(row.id) + " references missing geometry " + std::to_string(row.geometry));
@@ -497,6 +504,11 @@ namespace GL_EDITOR
 			return false;
 		}
 		*out = EditorExportCandidate{};
+		if (isSolarSample(targetPath))
+		{
+			if (error) *error = "The Solar System sample is read-only. Use Save As to create a copy.";
+			return false;
+		}
 		if (previewActive())
 		{
 			if (error) *error = "PreviewActive: finish or cancel the active edit before saving";
@@ -571,6 +583,7 @@ namespace GL_EDITOR
 		{
 			return fail("save path is empty");
 		}
+		if (isSolarSample(path)) return fail("The Solar System sample is read-only. Use Save As.");
 		if (path != candidate.targetPath)
 		{
 			return fail("candidate-target-mismatch: candidate was exported for '" + candidate.targetPath + "'");
@@ -725,6 +738,7 @@ namespace GL_EDITOR
 		std::string oldWrittenNotVerifiedPath = std::move(mWrittenNotVerifiedPath);
 		const EditorSaveReceipt oldReceipt = mLastSaveReceipt;
 		CommittedStateProvider oldCommittedState = std::move(mCommittedState);
+		auto oldSessionPreview = std::move(mSessionPreview);
 		const bool oldCommittedStatePending = mCommittedStatePending;
 		const bool oldSaveQuarantined = mSaveQuarantined;
 		std::string oldSaveQuarantineReason = std::move(mSaveQuarantineReason);
@@ -744,6 +758,7 @@ namespace GL_EDITOR
 		// A01: a successful replace starts a new document session; the previous
 		// session's committed-state provider must not leak into it.
 		mCommittedState = {};
+		mSessionPreview = {};
 		mCommittedStatePending = false;
 		// A05: a replaced document session drops any pending unverified write
 		// block; the hook seam is scenario configuration and stays installed.
@@ -768,6 +783,7 @@ namespace GL_EDITOR
 			mWrittenNotVerifiedPath = std::move(oldWrittenNotVerifiedPath);
 			mLastSaveReceipt = oldReceipt;
 			mCommittedState = std::move(oldCommittedState);
+			mSessionPreview = std::move(oldSessionPreview);
 			mCommittedStatePending = oldCommittedStatePending;
 			mSaveQuarantined = oldSaveQuarantined;
 			mSaveQuarantineReason = std::move(oldSaveQuarantineReason);
@@ -777,6 +793,8 @@ namespace GL_EDITOR
 			return false;
 		}
 		if (error != nullptr) error->clear();
+		if (sceneAsset().hasSolarGenerator) mInitialSolarScene = mSceneDocument;
+		else mInitialSolarScene.reset();
 		addRecentPath(path());
 		return true;
 	}
@@ -797,6 +815,33 @@ namespace GL_EDITOR
 	{
 		GLengine::Serialization::SceneDocument candidate;
 		return candidate.open(path, error) && replace(std::move(candidate), error);
+	}
+
+	bool EditorDocument::isSolarSample(const std::string& path)
+	{
+		if (path.empty()) return false;
+		namespace fs = std::filesystem;
+		const auto& project = GLengine::Serialization::ProjectPaths::instance();
+		std::error_code ec;
+		const auto target = fs::weakly_canonical(fs::path(path), ec);
+		if (ec) return false;
+		const auto root = project.isInitialized() ? fs::path(project.root())
+			: target.parent_path().parent_path().parent_path();
+		return fs::equivalent(target, root / "scene/samples/solar_system.scene", ec);
+	}
+
+	bool EditorDocument::restoreInitialSolarScene(std::string* error)
+	{
+		if (!mInitialSolarScene || previewActive())
+		{
+			if (error) *error = "Finish editing or open a solar scene first.";
+			return false;
+		}
+		const bool savedOverOriginal = path() == mInitialSolarScene->path()
+			&& sceneAsset() != mInitialSolarScene->asset();
+		if (!replace(*mInitialSolarScene, error)) return false;
+		if (savedOverOriginal) markDirty();
+		return true;
 	}
 
 	bool EditorDocument::save(const std::string& path, std::string* error)

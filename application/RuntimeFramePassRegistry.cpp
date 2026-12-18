@@ -11,23 +11,26 @@
 
 namespace
 {
-	std::string trim(std::string_view value)
+	std::string_view trimView(std::string_view value)
 	{
-		std::string normalized{ value };
 		auto isSpace = [](unsigned char ch)
 		{
 			return std::isspace(ch) != 0;
 		};
 
-		normalized.erase(normalized.begin(), std::find_if(normalized.begin(), normalized.end(), [isSpace](char ch)
+		auto isNotSpace = [isSpace](char ch)
 		{
 			return !isSpace(static_cast<unsigned char>(ch));
-		}));
-		normalized.erase(std::find_if(normalized.rbegin(), normalized.rend(), [isSpace](char ch)
+		};
+		const auto first = std::find_if(value.begin(), value.end(), isNotSpace);
+		if (first == value.end())
 		{
-			return !isSpace(static_cast<unsigned char>(ch));
-		}).base(), normalized.end());
-		return normalized;
+			return {};
+		}
+		const auto last = std::find_if(value.rbegin(), value.rend(), isNotSpace).base();
+		return value.substr(
+			static_cast<std::size_t>(first - value.begin()),
+			static_cast<std::size_t>(last - first));
 	}
 
 	bool isSceneColorPassEnabled(const GL_RUNTIME::RuntimeFramePipelineProfile& profile)
@@ -150,7 +153,7 @@ namespace GL_RUNTIME
 
 	const RuntimeFramePassDefinition* RuntimeFramePassRegistry::findPassByKey(std::string_view key)
 	{
-		const auto normalizedKey = trim(key);
+		const std::string_view normalizedKey = trimView(key);
 		if (normalizedKey.empty())
 		{
 			return nullptr;
@@ -158,7 +161,7 @@ namespace GL_RUNTIME
 
 		for (const auto& pass : defaultPasses())
 		{
-			if (normalizedKey == pass.key || normalizedKey == pass.debugName)
+			if (normalizedKey == std::string_view{ pass.key } || normalizedKey == std::string_view{ pass.debugName })
 			{
 				return &pass;
 			}
@@ -167,31 +170,56 @@ namespace GL_RUNTIME
 		return nullptr;
 	}
 
-	std::vector<const RuntimeFramePassDefinition*> RuntimeFramePassRegistry::buildPassPlan(
+	const std::vector<const RuntimeFramePassDefinition*>& RuntimeFramePassRegistry::buildPassPlan(
 		const RuntimeFramePipelineProfile& profile
 	)
 	{
-		std::vector<const RuntimeFramePassDefinition*> plan{};
-		std::stringstream stream{ profile.passOrder };
-		std::string token{};
-		while (std::getline(stream, token, ','))
+		// OPT-11: the runtime frame pipeline resolves the same passOrder string
+		// on every frame (pipeline render + bridge readiness probe). Cache the
+		// parsed plan by exact order string content; toggles are NOT part of
+		// the plan and remain evaluated per frame by shouldExecute().
+		struct PassPlanCache
 		{
-			const auto* pass = findPassByKey(token);
-			if (pass && !containsPassId(plan, pass->id))
+			std::string order{};
+			std::vector<const RuntimeFramePassDefinition*> plan{};
+		};
+		thread_local PassPlanCache cache{};
+		if (cache.plan.empty() || cache.order != profile.passOrder)
+		{
+			std::vector<const RuntimeFramePassDefinition*> plan{};
+			const std::string& passOrder = profile.passOrder;
+			std::size_t begin = 0;
+			while (begin <= passOrder.size())
 			{
-				plan.push_back(pass);
+				const std::size_t comma = passOrder.find(',', begin);
+				const std::size_t end = comma == std::string::npos ? passOrder.size() : comma;
+				const std::string_view token = trimView(std::string_view{ passOrder }.substr(begin, end - begin));
+				if (!token.empty())
+				{
+					const auto* pass = findPassByKey(token);
+					if (pass && !containsPassId(plan, pass->id))
+					{
+						plan.push_back(pass);
+					}
+				}
+				if (comma == std::string::npos)
+				{
+					break;
+				}
+				begin = comma + 1;
 			}
-		}
 
-		if (!plan.empty())
-		{
-			return plan;
-		}
+			if (plan.empty())
+			{
+				for (const auto& pass : defaultPasses())
+				{
+					plan.push_back(&pass);
+				}
+			}
 
-		for (const auto& pass : defaultPasses())
-		{
-			plan.push_back(&pass);
+			cache.order = passOrder;
+			cache.plan = std::move(plan);
 		}
-		return plan;
+		return cache.plan;
 	}
 }

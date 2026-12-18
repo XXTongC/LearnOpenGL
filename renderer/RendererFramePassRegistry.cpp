@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <sstream>
+#include <string_view>
 
 #include "FrameRenderState.h"
 #include "IBLDebugPass.h"
@@ -33,21 +34,32 @@ using namespace GLframework;
 
 namespace
 {
-	std::string trim(std::string value)
+	std::string_view trimView(std::string_view value)
 	{
 		auto isSpace = [](unsigned char ch)
 		{
 			return std::isspace(ch) != 0;
 		};
 
-		value.erase(value.begin(), std::find_if(value.begin(), value.end(), [isSpace](char ch)
+		auto isNotSpace = [isSpace](char ch)
 		{
 			return !isSpace(static_cast<unsigned char>(ch));
-		}));
-		value.erase(std::find_if(value.rbegin(), value.rend(), [isSpace](char ch)
+		};
+		const auto first = std::find_if(value.begin(), value.end(), isNotSpace);
+		if (first == value.end())
 		{
-			return !isSpace(static_cast<unsigned char>(ch));
-		}).base(), value.end());
+			return {};
+		}
+		const auto last = std::find_if(value.rbegin(), value.rend(), isNotSpace).base();
+		return value.substr(
+			static_cast<std::size_t>(first - value.begin()),
+			static_cast<std::size_t>(last - first));
+	}
+
+	std::string trim(std::string value)
+	{
+		const std::string_view trimmed = trimView(value);
+		value.assign(trimmed.data(), trimmed.size());
 		return value;
 	}
 
@@ -590,7 +602,7 @@ const char* RendererFramePassRegistry::globalMaterialOverridePassOrder()
 
 const RendererFramePassDefinition* RendererFramePassRegistry::findPassByKey(const std::string& key)
 {
-	const auto normalizedKey = trim(key);
+	const std::string_view normalizedKey = trimView(key);
 	if (normalizedKey.empty())
 	{
 		return nullptr;
@@ -598,7 +610,7 @@ const RendererFramePassDefinition* RendererFramePassRegistry::findPassByKey(cons
 
 	for (const auto& pass : defaultPasses())
 	{
-		if (normalizedKey == pass.keyName || normalizedKey == pass.debugName)
+		if (normalizedKey == std::string_view{ pass.keyName } || normalizedKey == std::string_view{ pass.debugName })
 		{
 			return &pass;
 		}
@@ -606,7 +618,7 @@ const RendererFramePassDefinition* RendererFramePassRegistry::findPassByKey(cons
 
 	for (const auto& pass : globalMaterialOverridePasses())
 	{
-		if (normalizedKey == pass.keyName || normalizedKey == pass.debugName)
+		if (normalizedKey == std::string_view{ pass.keyName } || normalizedKey == std::string_view{ pass.debugName })
 		{
 			return &pass;
 		}
@@ -614,7 +626,7 @@ const RendererFramePassDefinition* RendererFramePassRegistry::findPassByKey(cons
 
 	for (const auto& pass : optionalPasses())
 	{
-		if (normalizedKey == pass.keyName || normalizedKey == pass.debugName)
+		if (normalizedKey == std::string_view{ pass.keyName } || normalizedKey == std::string_view{ pass.debugName })
 		{
 			return &pass;
 		}
@@ -623,32 +635,55 @@ const RendererFramePassDefinition* RendererFramePassRegistry::findPassByKey(cons
 	return nullptr;
 }
 
-std::vector<const RendererFramePassDefinition*> RendererFramePassRegistry::buildPassPlan(
+const std::vector<const RendererFramePassDefinition*>& RendererFramePassRegistry::buildPassPlan(
 	const std::string& passOrder
 )
 {
-	std::vector<const RendererFramePassDefinition*> plan{};
-	std::stringstream stream{ passOrder };
-	std::string token{};
-	while (std::getline(stream, token, ','))
+	// OPT-11: the renderer resolves the same passOrder string on every frame.
+	// Cache the parsed plan keyed by the exact order string content so that
+	// profile edits and verification overrides still rebuild the plan.
+	struct PassPlanCache
 	{
-		const auto* pass = findPassByKey(token);
-		if (pass && !containsPassKey(plan, pass->key))
+		std::string order{};
+		std::vector<const RendererFramePassDefinition*> plan{};
+	};
+	thread_local PassPlanCache cache{};
+	if (cache.plan.empty() || cache.order != passOrder)
+	{
+		std::vector<const RendererFramePassDefinition*> plan{};
+		std::size_t begin = 0;
+		while (begin <= passOrder.size())
 		{
-			plan.push_back(pass);
+			const std::size_t comma = passOrder.find(',', begin);
+			const std::size_t end = comma == std::string::npos ? passOrder.size() : comma;
+			const std::string_view token = trimView(std::string_view{ passOrder }.substr(begin, end - begin));
+			if (!token.empty())
+			{
+				const auto* pass = findPassByKey(std::string{ token });
+				if (pass && !containsPassKey(plan, pass->key))
+				{
+					plan.push_back(pass);
+				}
+			}
+			if (comma == std::string::npos)
+			{
+				break;
+			}
+			begin = comma + 1;
 		}
-	}
 
-	if (!plan.empty())
-	{
-		return plan;
-	}
+		if (plan.empty())
+		{
+			for (const auto& pass : defaultPasses())
+			{
+				plan.push_back(&pass);
+			}
+		}
 
-	for (const auto& pass : defaultPasses())
-	{
-		plan.push_back(&pass);
+		cache.order = passOrder;
+		cache.plan = std::move(plan);
 	}
-	return plan;
+	return cache.plan;
 }
 
 void RendererFramePassRegistry::executePass(const RendererFramePassDefinition& pass, RendererFrameContext& context)

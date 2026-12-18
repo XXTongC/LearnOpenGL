@@ -259,15 +259,15 @@ namespace GL_EDITOR
 		int objectsAdded{ 0 };
 		int objectsRemoved{ 0 };
 		int objectsRenamed{ 0 };
-		// WA rework A03: how a newly appended Mesh row was tied to source rows.
-		// A binding is only written when the geometry/material pointers (or the
-		// strict " Copy" name suffix when no pointer evidence exists at all)
-		// single out exactly one source row; otherwise the row stays unbound
-		// (geometry=0, material=0) and meshSourceDiagnostic explains why.
+		// Only explicit scene bindings can create Mesh rows. Reject the entire
+		// export if any live editor mesh has no usable binding.
 		int meshSourcesResolved{ 0 };
 		int meshSourcesRejected{ 0 };
 		std::string meshSourceDiagnostic{};
 	};
+
+	bool projectWorldTransformsForExport(
+		GLengine::World& world, GLengine::Serialization::SceneAsset& candidate, std::string* error);
 
 	WorldTransformWriteBackStats captureWorldTransformsIntoDocument(
 		GLengine::World& world,

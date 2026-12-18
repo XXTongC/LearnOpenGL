@@ -508,13 +508,8 @@ scene.enableSceneWorldMatrix |= mode.sceneWorldMatrix;
 	void applyInteractiveSolarSystemMode(GL_RUNTIME::RuntimeApplicationShellConfig& config)
 	{
 		applyRuntimeVerificationDefaults(config);
-		// The demo needs the ImGui overlay for the body list and for mouse
-		// input, but none of the editor panels that come with the runtime.
+		// Direct launches use the same File menu and can switch back to a World.
 		config.enableGui = true;
-		config.enableCoreEditorUiModule = false;
-		config.coreEditorUiModuleCommandLineOverride = true;
-		config.enableSampleEditorUiModule = false;
-		config.sampleEditorUiModuleCommandLineOverride = true;
 		config.verification.maxFrames = std::numeric_limits<int>::max();
 		config.verification.captureFrame = std::numeric_limits<int>::max();
 

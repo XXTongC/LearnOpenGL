@@ -23,3 +23,8 @@ std::shared_ptr<Material> Mesh::getMaterial() const
 {
 	return mMaterial;
 }
+
+const std::shared_ptr<Material>& Mesh::getMaterialRef() const
+{
+	return mMaterial;
+}

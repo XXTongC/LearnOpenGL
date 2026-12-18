@@ -18,7 +18,9 @@ public:
 		mFar = mfar;
 	}
 	~OrthographicCamera() override;
-	glm::mat4 getProjectionMatrix() const override;
+	// OPT-07: cached projection; revalidated against the raw ortho parameters
+	// and the zoom scale (all public fields).
+	const glm::mat4& getProjectionMatrix() const override;
 	void scale(float deltaScale) override;
 
 public:
@@ -27,6 +29,22 @@ public:
 	float mT;
 	float mB;
 
-	float mScale{ 0.0f };	//¼ÇÂ¼µ±Ç°scale
+	float mScale{ 0.0f };	// recorded current scale
+
+private:
+	struct ProjectionInputs
+	{
+		float left;
+		float right;
+		float top;
+		float bottom;
+		float nearClip;
+		float farClip;
+		float scale;
+	};
+
+	mutable glm::mat4 mProjectionMatrix{ 1.0f };
+	mutable ProjectionInputs mProjectionInputs{};
+	mutable bool mProjectionMatrixValid{ false };
 
 };

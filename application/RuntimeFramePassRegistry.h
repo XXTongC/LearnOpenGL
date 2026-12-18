@@ -47,7 +47,10 @@ namespace GL_RUNTIME
 	public:
 		static const std::vector<RuntimeFramePassDefinition>& defaultPasses();
 		static const RuntimeFramePassDefinition* findPassByKey(std::string_view key);
-		static std::vector<const RuntimeFramePassDefinition*> buildPassPlan(
+		// OPT-11: returns a reference to a per-thread parsed-plan cache keyed by
+		// the passOrder string content. Only the pass list is cached; pass
+		// enable toggles are still evaluated per frame by the caller.
+		static const std::vector<const RuntimeFramePassDefinition*>& buildPassPlan(
 			const RuntimeFramePipelineProfile& profile
 		);
 	};

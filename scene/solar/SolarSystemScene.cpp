@@ -167,6 +167,37 @@ namespace
 		return { std::cos(angleRadians) * radius, 0.0f, std::sin(angleRadians) * radius };
 	}
 
+	// Direct column-major construction of T * S * Rx * Ry * Rz for one belt
+	// rock. Each argument is one column (GLM's mat4(x0,y0,z0,w0, ...) layout),
+	// matching the GLM translate/scale/rotateX/rotateY/rotateZ chain the old
+	// loop built for every instance, but without the five temporary matrices
+	// per rock. The equivalence is covered by
+	// audit/perf_belt/belt_matrix_verify.cpp (max element diff < 1e-5).
+	glm::mat4 beltRockMatrix(
+		const glm::vec3& position,
+		float size,
+		float tiltXDegrees,
+		float tiltZDegrees,
+		float spinRadians
+	)
+	{
+		const float x = glm::radians(tiltXDegrees);
+		const float z = glm::radians(tiltZDegrees);
+		const float cx = std::cos(x);
+		const float sx = std::sin(x);
+		const float cz = std::cos(z);
+		const float sz = std::sin(z);
+		const float cy = std::cos(spinRadians);
+		const float sy = std::sin(spinRadians);
+		const float s = size;
+		return glm::mat4(
+			s * cy * cz, s * (cx * sz + sx * sy * cz), s * (sx * sz - cx * sy * cz), 0.0f,
+			-s * cy * sz, s * (cx * cz - sx * sy * sz), s * (sx * cz + cx * sy * sz), 0.0f,
+			s * sy, -s * sx * cy, s * cx * cy, 0.0f,
+			position.x, position.y, position.z, 1.0f
+		);
+	}
+
 	// Kepler's third law on the layout radii: T = T_earth * (r / r_earth)^1.5.
 	float orbitPeriodSeconds(float orbitRadius, float earthOrbitRadius)
 	{
@@ -602,7 +633,8 @@ namespace GL_SOLAR
 
 	void updateSolarSystem(SolarSystemBuildResult& build, float deltaSeconds, const Camera* camera)
 	{
-		if (deltaSeconds <= 0.0f)
+		// Zero refreshes the pose at the restored clock before the first frame.
+		if (deltaSeconds < 0.0f)
 		{
 			return;
 		}
@@ -711,37 +743,56 @@ namespace GL_SOLAR
 				group.positions.size(),
 				std::min(group.sizes.size(), std::min(group.spinBase.size(), group.spinRate.size()))
 			);
-			group.matrices.resize(instanceCount);
-			for (std::size_t index = 0; index < instanceCount; ++index)
-			{
-				const float spin = glm::radians(
-					group.spinBase[index] + group.spinRate[index] * timeSeconds
-				);
-				glm::mat4 matrix = glm::translate(glm::mat4(1.0f), group.positions[index]);
-				matrix = glm::scale(matrix, glm::vec3{ group.sizes[index] });
-				matrix = glm::rotate(matrix, glm::radians(group.tiltX[index]), glm::vec3{ 1.0f, 0.0f, 0.0f });
-				matrix = glm::rotate(matrix, spin, glm::vec3{ 0.0f, 1.0f, 0.0f });
-				matrix = glm::rotate(matrix, glm::radians(group.tiltZ[index]), glm::vec3{ 0.0f, 0.0f, 1.0f });
-				group.matrices[index] = matrix;
-			}
+			// P-646: cull with the static world bounding spheres FIRST and
+			// build matrices only for the survivors. The old order rebuilt
+			// all 1200 matrices (GLM translate*scale*rotateX*rotateY*rotateZ)
+			// and then threw away the invisible ones; on the overview camera
+			// that is 555 wasted matrices every frame. The visible list keeps
+			// the ascending stable index order, so the uploaded slots and the
+			// pixel output are identical to the old path.
+			group.visibleMatrices.clear();
 			if (beltFrustum != nullptr && group.bounds.size() >= instanceCount)
 			{
-				group.visibleMatrices.clear();
-				group.visibleMatrices.reserve(instanceCount);
+				if (group.visibleMatrices.capacity() < instanceCount)
+				{
+					group.visibleMatrices.reserve(instanceCount);
+				}
 				for (std::size_t index = 0; index < instanceCount; ++index)
 				{
 					const glm::vec4& bound = group.bounds[index];
-					if (beltFrustum->intersectsSphere(glm::vec3{ bound }, bound.w))
+					if (!beltFrustum->intersectsSphere(glm::vec3{ bound }, bound.w))
 					{
-						group.visibleMatrices.push_back(group.matrices[index]);
+						continue;
 					}
+					group.visibleMatrices.push_back(beltRockMatrix(
+						group.positions[index],
+						group.sizes[index],
+						group.tiltX[index],
+						group.tiltZ[index],
+						glm::radians(group.spinBase[index] + group.spinRate[index] * timeSeconds)
+					));
 				}
-				group.mesh->uploadMatrices(group.visibleMatrices);
+				// Direct upload of the compacted list; an empty list means
+				// "draw nothing" (clears the previously uploaded slots).
+				group.mesh->uploadVisibleMatricesDirect(group.visibleMatrices);
 				build.beltVisibleInstances += static_cast<int>(group.visibleMatrices.size());
 			}
 			else
 			{
-				group.mesh->uploadMatrices(group.matrices);
+				// No camera/frustum (or missing bounds): every rock is drawn,
+				// exactly like the old fallback branch.
+				group.matrices.resize(instanceCount);
+				for (std::size_t index = 0; index < instanceCount; ++index)
+				{
+					group.matrices[index] = beltRockMatrix(
+						group.positions[index],
+						group.sizes[index],
+						group.tiltX[index],
+						group.tiltZ[index],
+						glm::radians(group.spinBase[index] + group.spinRate[index] * timeSeconds)
+					);
+				}
+				group.mesh->uploadVisibleMatricesDirect(group.matrices);
 				build.beltVisibleInstances += static_cast<int>(group.matrices.size());
 			}
 		}
@@ -812,7 +863,6 @@ namespace GL_SOLAR
 		return stream.str();
 	}
 }
-
 
 
 

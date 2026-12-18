@@ -41,7 +41,10 @@ namespace GLframework
 		static const char* defaultPassOrder();
 		static const char* globalMaterialOverridePassOrder();
 		static const RendererFramePassDefinition* findPassByKey(const std::string& key);
-		static std::vector<const RendererFramePassDefinition*> buildPassPlan(const std::string& passOrder);
+		// OPT-11: returns a reference to a per-thread parsed-plan cache. The
+		// reference stays valid until the next buildPassPlan call on the same
+		// thread with a different passOrder string.
+		static const std::vector<const RendererFramePassDefinition*>& buildPassPlan(const std::string& passOrder);
 		static void executePass(const RendererFramePassDefinition& pass, RendererFrameContext& context);
 	};
 }

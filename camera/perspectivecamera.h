@@ -25,10 +25,25 @@ public:
 	float getFovy() const;
 	float getAspect()const;
 
-	glm::mat4 getProjectionMatrix() const override;
+	// OPT-07: cached projection; revalidated against the raw parameter values
+	// because the fields are public and written directly by the viewport,
+	// document reload, editor property commands and solvers.
+	const glm::mat4& getProjectionMatrix() const override;
 	void scale(float deltaScale) override;
 public:
 	float mFovy;
 	float mAspect;
 
+private:
+	struct ProjectionInputs
+	{
+		float fovy;
+		float aspect;
+		float nearClip;
+		float farClip;
+	};
+
+	mutable glm::mat4 mProjectionMatrix{ 1.0f };
+	mutable ProjectionInputs mProjectionInputs{};
+	mutable bool mProjectionMatrixValid{ false };
 };

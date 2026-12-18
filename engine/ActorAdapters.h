@@ -17,16 +17,27 @@ namespace GLframework
 
 namespace GLengine
 {
+	// Scene-local row IDs survive duplication even if the render resources are shared or replaced.
+	struct MeshAssetBinding
+	{
+		int geometry{ 0 };
+		int material{ 0 }; // Zero selects the default material.
+	};
+
 	class MeshComponent : public SceneComponent
 	{
 	public:
 		explicit MeshComponent(std::shared_ptr<GLframework::Mesh> mesh = nullptr, std::string name = "Mesh Component");
 		~MeshComponent() override;
 
+		MeshAssetBinding assetBinding() const { return mAssetBinding; }
+		void setAssetBinding(MeshAssetBinding binding) { mAssetBinding = binding; }
+
 		void setMesh(std::shared_ptr<GLframework::Mesh> mesh);
 		const std::shared_ptr<GLframework::Mesh>& getMesh() const;
 
 	private:
+		MeshAssetBinding mAssetBinding{};
 		std::shared_ptr<GLframework::Mesh> mMesh{ nullptr };
 	};
 

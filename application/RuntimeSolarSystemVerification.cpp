@@ -81,6 +81,13 @@ namespace
 	struct SolarSystemRuntimeState
 	{
 		bool active{ false };
+		// The World reload projects its own directional and point lights. Put
+		// shared objects and profile fields back when leaving a recipe.
+		std::weak_ptr<GLframework::DirectionalLight> originalDirection{};
+		float directionIntensity{}, spotIntensity{}, ambientIntensity{}, exposure{};
+		bool directionShadows{};
+		glm::vec3 ambientColor{};
+		GLframework::ToneMappingMode toneMapping{};
 		bool animationLogged{ false };
 		bool beltCullLogged{ false };
 		bool orbitFadeLogged{ false };
@@ -117,7 +124,7 @@ namespace
 	GL_SOLAR::SolarSystemBuildOptions buildOptionsFromState()
 	{
 		const auto& state = runtimeState();
-		GL_SOLAR::SolarSystemBuildOptions options{};
+		auto options = state.options;
 		options.realScale = state.realScale;
 		options.beltEnabled = state.beltEnabled;
 		options.beltDensity = state.beltDensity;
@@ -333,6 +340,30 @@ namespace
 	void configureSunLighting(GLframework::AppRuntimeContext& context)
 	{
 		auto& cameraLights = context.cameraLights;
+		auto& state = runtimeState();
+		if (!cameraLights.lightDefaultsCaptured)
+		{
+			cameraLights.defaultDirLight = cameraLights.dirLight;
+			cameraLights.defaultPointLights = cameraLights.pointLights;
+			cameraLights.lightDefaultsCaptured = true;
+		}
+		if (!state.active)
+		{
+			state.originalDirection = cameraLights.dirLight;
+			if (cameraLights.dirLight)
+			{
+				state.directionIntensity = cameraLights.dirLight->getIntensity();
+				state.directionShadows = cameraLights.dirLight->getCastShadow();
+			}
+			if (cameraLights.spotLight) state.spotIntensity = cameraLights.spotLight->getIntensity();
+			if (cameraLights.ambientLight)
+			{
+				state.ambientColor = cameraLights.ambientLight->getColor();
+				state.ambientIntensity = cameraLights.ambientLight->getIntensity();
+			}
+			state.exposure = context.profiles.postProcessSettings().exposure;
+			state.toneMapping = context.profiles.postProcessSettings().toneMappingMode;
+		}
 
 		auto sunLight = std::make_shared<GLframework::PointLight>();
 		sunLight->setName("Sun Light");
@@ -706,7 +737,7 @@ namespace GL_RUNTIME
 		}
 
 		GLengine::Serialization::SceneAssetSolarGenerator generator =
-			GL_SOLAR::generatorFromBuildOptions(state.options);
+			GL_SOLAR::generatorFromBuildOptions(buildOptionsFromState());
 		generator.simTime = state.build.simulationTimeSeconds;
 		generator.timeScale = state.build.timeScale;
 		generator.orbitRadiusScale = state.build.orbitRadiusScale;
@@ -714,6 +745,10 @@ namespace GL_RUNTIME
 		document.hasSolarGenerator = true;
 		document.solarGenerator = generator;
 		document.generator = "solar";
+		document.settings.setFloat("postExposure", exposure());
+		document.settings.setInt("postToneMapping", toneMappingMode());
+		document.settings.setFloat("solarTravelSeconds", transitionTravelSecondsPerRatio());
+		document.settings.setFloat("solarMaxTransition", maxTransitionSeconds());
 		if (document.mode.empty())
 		{
 			document.mode = "hybrid";
@@ -750,7 +785,7 @@ namespace GL_RUNTIME
 		return true;
 	}
 
-	bool RuntimeSolarSystemVerification::applySceneState(
+	bool RuntimeSolarSystemVerification::validateSceneState(
 		const GLengine::Serialization::SceneAsset& document,
 		GLframework::AppRuntimeContext& context,
 		std::string* error)
@@ -774,8 +809,38 @@ namespace GL_RUNTIME
 			return false;
 		}
 
-		const GL_SOLAR::SolarSystemBuildOptions options =
-			GL_SOLAR::buildOptionsFromDocument(document.solarGenerator);
+		const auto& g = document.solarGenerator;
+		if (!std::isfinite(g.simTime) || !std::isfinite(g.timeScale) || g.timeScale < 0
+			|| !(g.beltDensity >= 0 && g.beltDensity <= 5) || !(g.orbitRadiusScale > 0)
+			|| !(g.orbitSpacing > 0))
+		{
+			if (error) *error = "Invalid solar generator settings";
+			return false;
+		}
+		if (document.hasCameraRig)
+		{
+			const auto& camera = document.cameraRig;
+			GL_SOLAR::OrbitCameraRig rig{};
+			int index = -1;
+			float offset = 0;
+			if (!GL_SOLAR::orbitFromCameraRig(camera, &rig, &index, &offset)
+				|| index < -1 || index > 8 || camera.distance <= 0 || !(camera.fov > 0 && camera.fov < 180)
+				|| !(camera.nearClip > 0 && camera.nearClip < camera.farClip))
+			{
+				if (error) *error = "Invalid solar orbit camera";
+				return false;
+			}
+		}
+		return true;
+	}
+
+	bool RuntimeSolarSystemVerification::applySceneState(
+		const GLengine::Serialization::SceneAsset& document,
+		GLframework::AppRuntimeContext& context, std::string* error)
+	{
+		if (!validateSceneState(document, context, error)) return false;
+		auto renderer = context.renderResources.renderer();
+		const auto options = GL_SOLAR::buildOptionsFromDocument(document.solarGenerator);
 
 		auto scene = std::make_shared<GLframework::Scene>();
 		scene->setName("Solar System Scene");
@@ -789,6 +854,7 @@ namespace GL_RUNTIME
 		build.timeScale = document.solarGenerator.timeScale;
 		build.orbitRadiusScale = document.solarGenerator.orbitRadiusScale;
 		build.orbitSpacing = document.solarGenerator.orbitSpacing;
+		GL_SOLAR::updateSolarSystem(build, 0.0f, context.cameraLights.camera);
 
 		configureSunLighting(context);
 
@@ -802,18 +868,17 @@ namespace GL_RUNTIME
 		state.beltCastShadows = options.beltCastShadows;
 		state.options = options;
 
-		// The solar profile always tone-maps with Reinhard; the document may
-		// override the exposure through [scene.settings].
-		auto& postProcess = context.profiles.postProcessSettings();
-		state.postProcess = &postProcess;
-		postProcess.toneMappingMode = GLframework::ToneMappingMode::Reinhard;
-		postProcess.exposure = GLengine::Serialization::SceneSettings::readFrom(document.settings).postExposure;
+		state.postProcess = &context.profiles.postProcessSettings();
+		const auto settings = GLengine::Serialization::SceneSettings::readFrom(document.settings);
+		setToneMappingMode(document.settings.find("postToneMapping") ? settings.postToneMapping : 1);
+		setExposure(settings.postExposure);
 
 		auto& cameraState = cameraRuntime();
-		cameraState.transitioning = false;
-		cameraState.transitionElapsedSeconds = 0.0f;
-		cameraState.transitionDurationSeconds = 0.0f;
+		cameraState = SolarCameraRuntime{};
 		cameraState.ready = true;
+		float value = 0;
+		if (document.settings.getFloat("solarTravelSeconds", &value)) setTransitionTravelSecondsPerRatio(value);
+		if (document.settings.getFloat("solarMaxTransition", &value)) setMaxTransitionSeconds(value);
 
 		GL_SOLAR::OrbitCameraRig rig{};
 		rig.minDistance = 0.05f;
@@ -822,14 +887,7 @@ namespace GL_RUNTIME
 		float focusYawOffset = cameraState.focusYawOffsetDegrees;
 		if (document.hasCameraRig)
 		{
-			if (!GL_SOLAR::orbitFromCameraRig(document.cameraRig, &rig, &focusIndex, &focusYawOffset))
-			{
-				if (error != nullptr)
-				{
-					*error = "invalid [scene.camera] rig (mode is not 'orbit' or a field is not finite)";
-				}
-				return false;
-			}
+			GL_SOLAR::orbitFromCameraRig(document.cameraRig, &rig, &focusIndex, &focusYawOffset);
 		}
 		else
 		{
@@ -928,11 +986,7 @@ namespace GL_RUNTIME
 		unsigned int frameNumber
 	)
 	{
-		if (!verification.solarSystem.enabled)
-		{
-			return;
-		}
-
+		// --scene recipes animate without the legacy --solar-system switch.
 		auto& state = runtimeState();
 		if (!state.active)
 		{
@@ -950,7 +1004,7 @@ namespace GL_RUNTIME
 		// the startup path can tick a different number of frames before the
 		// capture and a one-tick drift is enough to move stars and belt rocks
 		// by a pixel.
-		if (verification.enabled)
+		if (verification.enabled && verification.solarSystem.enabled)
 		{
 			state.verificationFrameIndex = static_cast<int>(frameNumber);
 			state.build.deterministicTime = true;
@@ -981,6 +1035,30 @@ namespace GL_RUNTIME
 				std::cout << "Solar orbit fade: distanceToTarget=" << distanceToTarget << " opacity=" << opacity << std::endl;
 			}
 		}
+	}
+
+	void RuntimeSolarSystemVerification::deactivate()
+	{
+		auto& state = runtimeState();
+		if (state.context)
+		{
+			auto& lights = state.context->cameraLights;
+			if (auto direction = state.originalDirection.lock())
+			{
+				direction->setIntensity(state.directionIntensity);
+				direction->setCastShadow(state.directionShadows);
+			}
+			if (lights.spotLight) lights.spotLight->setIntensity(state.spotIntensity);
+			if (lights.ambientLight)
+			{
+				lights.ambientLight->setColor(state.ambientColor);
+				lights.ambientLight->setIntensity(state.ambientIntensity);
+			}
+			state.postProcess->exposure = state.exposure;
+			state.postProcess->toneMappingMode = state.toneMapping;
+		}
+		state = SolarSystemRuntimeState{};
+		cameraRuntime() = SolarCameraRuntime{};
 	}
 
 	bool RuntimeSolarSystemVerification::isActive()

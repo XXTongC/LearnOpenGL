@@ -41,6 +41,10 @@ namespace GLframework
 			glGenBuffers(1, &mMatrixVbo);
 			glBindBuffer(GL_ARRAY_BUFFER, mMatrixVbo);
 			glBufferData(GL_ARRAY_BUFFER, sizeof(glm::mat4) * instanceCount, mVisibleMatrices.data(), GL_DYNAMIC_DRAW);
+			// The constructor zero-fills every slot, so the tail-clear upload
+			// below starts from a known-zero VBO and an empty uploaded prefix.
+			mLastUploadedVbo = mMatrixVbo;
+			mUploadedVisibleCount = 0;
 
 			glBindVertexArray(this->getGeometry()->getVao( ));
 			glBindBuffer(GL_ARRAY_BUFFER, mMatrixVbo);
@@ -90,6 +94,38 @@ namespace GLframework
 				identity[index] = static_cast<std::uint32_t>(index);
 			}
 			setVisibleInstancesInternal(identity, false);
+			uploadVisibleMatrices();
+		}
+
+		// Fast path for callers (solar belt) that already hold the compacted
+		// visible list: observably identical to uploadMatrices(visibleMatrices)
+		// for a non-empty list -- stable set = the list truncated to capacity,
+		// identity visible mapping, VBO front slots = the list and the rest
+		// zero, instanceSetEpoch untouched, instanceRevision/visibleRevision
+		// bumped, last error cleared, instanceCount = n -- without the
+		// intermediate stable/identity/next copies or a full-capacity fill.
+		// An empty list (n = 0) is accepted as a "draw nothing" upload that
+		// keeps the same contract: stable/visible lists become empty,
+		// instanceCount = 0, the previous visible VBO prefix is cleared (whole
+		// VBO zero because the tail is already zero), the revision bumps and
+		// the epoch is kept. The legacy path instead rejects empty with
+		// "instance-empty" and keeps the previous visible matrices.
+		void uploadVisibleMatricesDirect(const std::vector<glm::mat4>& visibleMatrices)
+		{
+			const unsigned int count = std::min<unsigned int>(
+				static_cast<unsigned int>(visibleMatrices.size()),
+				mMatrixCapacity);
+			mInstanceMatrices.assign(visibleMatrices.begin(), visibleMatrices.begin() + count);
+			mVisibleMatrices.assign(visibleMatrices.begin(), visibleMatrices.begin() + count);
+			mVisibleInstanceIndices.resize(count);
+			for (unsigned int index = 0; index < count; ++index)
+			{
+				mVisibleInstanceIndices[index] = index;
+			}
+			mInstanceCount = count;
+			++mInstanceRevision;
+			++mVisibleRevision;
+			mLastError.clear();
 			uploadVisibleMatrices();
 		}
 
@@ -216,29 +252,59 @@ namespace GLframework
 			{
 				return;
 			}
-			if (mUploadScratch.size() != mMatrixCapacity)
+			// Tail-only clear: the VBO starts zeroed (constructor glBufferData)
+			// and every write keeps slots [mUploadedVisibleCount, capacity)
+			// zero, so only the previously uploaded prefix can hold stale
+			// data. Copy nothing into a full-capacity staging buffer: upload
+			// the visible prefix straight from mVisibleMatrices and zero just
+			// the slots that used to be visible when the list shrank. VBO
+			// content stays element-wise identical to the old full fill.
+			if (mZeroScratch.size() != mMatrixCapacity)
 			{
-				mUploadScratch.assign(mMatrixCapacity, glm::mat4(0.0f));
+				mZeroScratch.assign(mMatrixCapacity, glm::mat4(0.0f));
 			}
-			std::fill(mUploadScratch.begin(), mUploadScratch.end(), glm::mat4(0.0f));
-			const unsigned int copied = std::min<unsigned int>(
+			unsigned int previouslyUploaded = mUploadedVisibleCount;
+			if (mLastUploadedVbo != mMatrixVbo)
+			{
+				// A different (or not yet uploaded) VBO has unknown content:
+				// treat every slot as dirty.
+				previouslyUploaded = mMatrixCapacity;
+				mLastUploadedVbo = mMatrixVbo;
+			}
+			const unsigned int visibleCount = std::min<unsigned int>(
 				static_cast<unsigned int>(mVisibleMatrices.size()),
 				mMatrixCapacity);
-			std::copy(mVisibleMatrices.begin(), mVisibleMatrices.begin() + copied, mUploadScratch.begin());
 			glBindBuffer(GL_ARRAY_BUFFER, mMatrixVbo);
-			glBufferSubData(
-				GL_ARRAY_BUFFER,
-				0,
-				sizeof(glm::mat4) * mMatrixCapacity,
-				mUploadScratch.data()
-			);
+			if (visibleCount > 0)
+			{
+				glBufferSubData(
+					GL_ARRAY_BUFFER,
+					0,
+					sizeof(glm::mat4) * visibleCount,
+					mVisibleMatrices.data()
+				);
+			}
+			if (previouslyUploaded > visibleCount)
+			{
+				// Zero the stale prefix AND make sure any unknown dirty slots
+				// (guarded VBO change) are cleared too.
+				glBufferSubData(
+					GL_ARRAY_BUFFER,
+					sizeof(glm::mat4) * visibleCount,
+					sizeof(glm::mat4) * (previouslyUploaded - visibleCount),
+					mZeroScratch.data()
+				);
+			}
 			glBindBuffer(GL_ARRAY_BUFFER, 0);
+			mUploadedVisibleCount = visibleCount;
 		}
 
 		unsigned int	mInstanceCount{ 0 };
 		unsigned int	mMatrixVbo{ 0 };
 		unsigned int	mMatrixCapacity{ 0 };
-		std::vector<glm::mat4> mUploadScratch{};
+		unsigned int	mUploadedVisibleCount{ 0 };
+		unsigned int	mLastUploadedVbo{ 0 };
+		std::vector<glm::mat4> mZeroScratch{};
 		std::vector<glm::mat4> mVisibleMatrices{};
 		std::vector<std::uint32_t> mVisibleInstanceIndices{};
 		std::uint64_t	mInstanceRevision{ 1 };

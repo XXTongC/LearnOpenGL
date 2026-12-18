@@ -1,8 +1,10 @@
 #include "PBRShadowResourceBinder.h"
 
 #include <array>
+#include <cstring>
 
 #include "camera/camera.h"
+#include "camera/perspectivecamera.h"
 #include "framework/shader.h"
 #include "light/directionalLight.h"
 #include "light/pointLight.h"
@@ -41,6 +43,102 @@ namespace
 		return std::dynamic_pointer_cast<DirectionalLightCSMShadow>(context.dirLight->getShadow());
 	}
 
+	// OPT-08: one CSM frame build per distinct input set. `PBRMaterialBinder::bindPass`
+	// runs once per shader group and once per PBR pass (opaque + transparent), so
+	// `generateCascadeLayers` / `getLightMatrix` / `glm::inverse(model)` were
+	// repeated several times per frame with identical inputs. There is no frame
+	// number at this layer, so the cache is keyed by the actual inputs (camera
+	// view + projection parameters, light direction/model, layer count, shadow
+	// tunables, and the shadow object identity); any change rebuilds it, which
+	// also covers dynamic lights and camera motion. In steady state the CSM
+	// inputs are constant, so every group and both passes reuse one build.
+	struct CsmFrameCache
+	{
+		bool valid{ false };
+		const Camera* camera{ nullptr };
+		const DirectionalLightCSMShadow* shadow{ nullptr };
+		const DirectionalLight* light{ nullptr };
+		glm::mat4 viewMatrix{ 1.0f };
+		glm::mat4 lightModelMatrix{ 1.0f };
+		float fovy{ 0.0f };
+		float aspect{ 0.0f };
+		float nearClip{ 0.0f };
+		float farClip{ 0.0f };
+		glm::vec3 lightDirection{ 0.0f };
+		int layerCount{ 0 };
+		float lightSize{ 0.0f };
+		float bias{ 0.0f };
+		float diskTightness{ 0.0f };
+		float pcfRadius{ 0.0f };
+		std::vector<float> layers;
+		std::vector<glm::mat4> lightMatrices;
+		glm::mat4 inverseLightModelMatrix{ 1.0f };
+	};
+
+	CsmFrameCache gCsmFrameCache;
+
+	const CsmFrameCache& buildCsmFrameCache(
+		const MaterialBindingContext& context,
+		const std::shared_ptr<DirectionalLightCSMShadow>& csmShadow
+	)
+	{
+		CsmFrameCache& cache = gCsmFrameCache;
+		const auto* perspectiveCamera = dynamic_cast<const PerspectiveCamera*>(context.camera);
+		const glm::mat4 viewMatrix = context.camera->getViewMatrix();
+		const glm::mat4 lightModelMatrix = context.dirLight->getModelMatrix();
+		const glm::vec3 lightDirection = context.dirLight->getDirection();
+		const float fovy = perspectiveCamera ? perspectiveCamera->getFovy() : 0.0f;
+		const float aspect = perspectiveCamera ? perspectiveCamera->getAspect() : 0.0f;
+		const int layerCount = csmShadow->getLayerCount();
+
+		const bool hit = cache.valid
+			&& cache.camera == context.camera
+			&& cache.shadow == csmShadow.get()
+			&& cache.light == context.dirLight.get()
+			&& cache.layerCount == layerCount
+			&& cache.fovy == fovy
+			&& cache.aspect == aspect
+			&& cache.nearClip == context.camera->mNear
+			&& cache.farClip == context.camera->mFar
+			&& cache.lightSize == csmShadow->mLightSize
+			&& cache.bias == csmShadow->mBias
+			&& cache.diskTightness == csmShadow->mDiskTightness
+			&& cache.pcfRadius == csmShadow->mPcfRadius
+			&& std::memcmp(&cache.viewMatrix, &viewMatrix, sizeof(glm::mat4)) == 0
+			&& std::memcmp(&cache.lightModelMatrix, &lightModelMatrix, sizeof(glm::mat4)) == 0
+			&& std::memcmp(&cache.lightDirection, &lightDirection, sizeof(glm::vec3)) == 0;
+		if (hit)
+		{
+			return cache;
+		}
+
+		cache.valid = true;
+		cache.camera = context.camera;
+		cache.shadow = csmShadow.get();
+		cache.light = context.dirLight.get();
+		cache.viewMatrix = viewMatrix;
+		cache.lightModelMatrix = lightModelMatrix;
+		cache.fovy = fovy;
+		cache.aspect = aspect;
+		cache.nearClip = context.camera->mNear;
+		cache.farClip = context.camera->mFar;
+		cache.lightDirection = lightDirection;
+		cache.layerCount = layerCount;
+		cache.lightSize = csmShadow->mLightSize;
+		cache.bias = csmShadow->mBias;
+		cache.diskTightness = csmShadow->mDiskTightness;
+		cache.pcfRadius = csmShadow->mPcfRadius;
+		cache.layers.clear();
+		cache.lightMatrices.clear();
+		csmShadow->generateCascadeLayers(cache.layers, context.camera->mNear, context.camera->mFar);
+		cache.lightMatrices = csmShadow->getLightMatrix(context.camera, lightDirection, cache.layers);
+		if (!cache.layers.empty() && !cache.lightMatrices.empty())
+		{
+			cache.inverseLightModelMatrix = glm::inverse(lightModelMatrix);
+		}
+		return cache;
+	}
+
 	bool bindCsmFrameUniforms(
 		const std::shared_ptr<Shader>& shader,
 		const MaterialBindingContext& context,
@@ -52,20 +150,18 @@ namespace
 			return false;
 		}
 
-		std::vector<float> layers;
-		csmShadow->generateCascadeLayers(layers, context.camera->mNear, context.camera->mFar);
-		const auto lightMatrices = csmShadow->getLightMatrix(context.camera, context.dirLight->getDirection(), layers);
-		if (layers.empty() || lightMatrices.empty())
+		const CsmFrameCache& cache = buildCsmFrameCache(context, csmShadow);
+		if (cache.layers.empty() || cache.lightMatrices.empty())
 		{
 			shader->setInt("csmLayerCount", 0);
 			return false;
 		}
 
 		shader->setInt("csmLayerCount", csmShadow->getLayerCount());
-		shader->setFloatArray("csmLayers", layers.data(), static_cast<int>(layers.size()));
-		shader->setMat4Array("lightMatrices", lightMatrices.data(), static_cast<int>(lightMatrices.size()));
+		shader->setFloatArray("csmLayers", cache.layers.data(), static_cast<int>(cache.layers.size()));
+		shader->setMat4Array("lightMatrices", cache.lightMatrices.data(), static_cast<int>(cache.lightMatrices.size()));
 		shader->setFloat("lightSize", csmShadow->mLightSize);
-		shader->setMat4("lightViewMatrix", glm::inverse(context.dirLight->getModelMatrix()));
+		shader->setMat4("lightViewMatrix", cache.inverseLightModelMatrix);
 		shader->setFloat("bias", csmShadow->mBias);
 		shader->setFloat("diskTightness", csmShadow->mDiskTightness);
 		shader->setFloat("pcfRadius", csmShadow->mPcfRadius);

@@ -70,7 +70,7 @@ namespace GL_RUNTIME
 	bool RuntimeRendererFrameBridgeAdapter::isBackendReady() const
 	{
 		const auto& profile = mContext.profiles.framePipelineProfile();
-		const auto passPlan = RuntimeFramePassRegistry::buildPassPlan(profile);
+		const auto& passPlan = RuntimeFramePassRegistry::buildPassPlan(profile);
 		for (const auto* pass : passPlan)
 		{
 			if (!pass || !pass->shouldExecute(profile))

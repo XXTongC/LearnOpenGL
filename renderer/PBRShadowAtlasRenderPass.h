@@ -44,6 +44,12 @@ namespace GLframework
 			unsigned int directionalDepthTexture{ 0 };
 			int directionalResolution{ 0 };
 			int directionalLayerCount{ 0 };
+			// Fingerprint of the caster set (identity, geometry, material and
+			// alpha-mask parameters of every shadow caster). Cast-shadow flags
+			// and mesh geometry/material swaps do not bump the transform
+			// revision, so the scene revision alone cannot tell that the atlas
+			// content changed.
+			std::uint64_t directionalCasterSignature{ 0 };
 
 			// One cache entry per point-shadow cube face. A face only has to be
 			// redrawn when its light matrix or the set of casters visible from
@@ -62,6 +68,7 @@ namespace GLframework
 			int pointLightCount{ 0 };
 			unsigned int pointDepthTexture{ 0 };
 			int pointResolution{ 0 };
+			std::uint64_t pointCasterSignature{ 0 };
 			std::vector<PointFaceCache> pointFaces;
 		};
 
@@ -71,7 +78,8 @@ namespace GLframework
 			const std::shared_ptr<DirectionalLight>& dirLight,
 			const PBRShadowAtlasRenderTargets& targets,
 			PBRShadowAtlasStats& stats,
-			ShaderLibrary& shaderLibrary
+			ShaderLibrary& shaderLibrary,
+			std::uint64_t casterSignature
 		) const;
 		int renderPointAtlas(
 			const std::vector<std::shared_ptr<Mesh>>& meshes,
@@ -79,7 +87,8 @@ namespace GLframework
 			const PBRShadowAtlasRenderTargets& targets,
 			PBRShadowAtlasStats& stats,
 			ShaderLibrary& shaderLibrary,
-			int& renderedFaceCount
+			int& renderedFaceCount,
+			std::uint64_t casterSignature
 		) const;
 
 		mutable ShadowAtlasCache mCache;

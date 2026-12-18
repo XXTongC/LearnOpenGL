@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -78,7 +79,9 @@ namespace GL_EDITOR
 		// silently writing the stale document asset over a good copy.
 		using CommittedStateProvider = std::function<bool(Asset&, std::string*)>;
 		void setRuntimeHooks(Projection project, Adoption adopt, std::function<bool()> preview, Saved saved = {});
-		void setCommittedStateProvider(CommittedStateProvider provider);
+		// The preview guard has the same lifetime as the World it protects,
+		// including autosaves between frames when the menu hooks are absent.
+		void setCommittedStateProvider(CommittedStateProvider provider, std::function<bool()> preview = {});
 		// Ends the committed-state session: legacy/headless documents behave as
 		// before (the document asset is the source when no projection is bound).
 		void clearCommittedStateProvider();
@@ -87,7 +90,7 @@ namespace GL_EDITOR
 		void invalidateCommittedStateProvider();
 		bool hasCommittedStateProvider() const { return static_cast<bool>(mCommittedState); }
 		bool committedStateUnavailable() const { return mCommittedStatePending; }
-		bool previewActive() const { return mPreview && mPreview(); }
+		bool previewActive() const { return (mSessionPreview && mSessionPreview()) || (mPreview && mPreview()); }
 		Asset snapshot() const;
 		bool replace(GLengine::Serialization::SceneDocument candidate, std::string* error);
 
@@ -128,6 +131,8 @@ namespace GL_EDITOR
 		// Loads path, clears the undo history and pushes the path into the recent
 		// list.
 		bool open(const std::string& path, std::string* error = nullptr);
+		static bool isSolarSample(const std::string& path);
+		bool restoreInitialSolarScene(std::string* error);
 
 		// Save As / Save. A successful save records the current undo depth as the
 		// new clean point.
@@ -210,6 +215,7 @@ namespace GL_EDITOR
 		mutable std::uint64_t mFullExportCount{ 0 };
 		Projection mProject{};
 		CommittedStateProvider mCommittedState{};
+		std::function<bool()> mSessionPreview{};
 		bool mCommittedStatePending{ false };
 		Adoption mAdopt{};
 		Saved mSaved{};
@@ -218,6 +224,8 @@ namespace GL_EDITOR
 		void syncDirtyFlag();
 
 		GLengine::Serialization::SceneDocument mSceneDocument{};
+		// Snapshot at Open, independent of the last Save/Save As.
+		std::optional<GLengine::Serialization::SceneDocument> mInitialSolarScene{};
 		// A05: state of a publish whose read-back failed ("written but not
 		// verified"). Cleared by verifyPendingWrite()/replace().
 		bool mWrittenNotVerified{ false };

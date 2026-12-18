@@ -983,6 +983,7 @@ bool GL_EDITOR::captureEditorActorSubtreeSnapshot(
 				}
 				componentSnapshot.kind = EditorStructureComponentKind::MeshComponent;
 				componentSnapshot.mesh = meshComponent->getMesh();
+				componentSnapshot.meshBinding = meshComponent->assetBinding();
 			}
 			else if (auto* lightComponent = dynamic_cast<GLengine::LightComponent*>(sceneComponent))
 			{
@@ -1641,8 +1642,12 @@ bool GL_EDITOR::restoreEditorStructureSnapshot(
 				component = &actor.createComponent<GLengine::SceneComponent>(componentSnapshot.name);
 				break;
 			case EditorStructureComponentKind::MeshComponent:
-				component = &actor.createComponent<GLengine::MeshComponent>(componentSnapshot.mesh, componentSnapshot.name);
+			{
+				auto& mesh = actor.createComponent<GLengine::MeshComponent>(componentSnapshot.mesh, componentSnapshot.name);
+				mesh.setAssetBinding(componentSnapshot.meshBinding);
+				component = &mesh;
 				break;
+			}
 			case EditorStructureComponentKind::LightComponent:
 				component = &actor.createComponent<GLengine::LightComponent>(componentSnapshot.light, componentSnapshot.name);
 				break;

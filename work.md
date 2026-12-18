@@ -11976,3 +11976,25 @@ equestFocus/requestOverview/orbitBy/zoomBy/focusedBody。
 - 验收（Debug exe 04:36:20 / Release 04:40:18）：`lead_a07_verify_scene_debug.log` 36/36、`lead_a07_verify_pbr_debug.log` 34/34、`lead_a07_verify_scene_release.log` 36/36、`lead_a07_verify_pbr_release.log` 34/34；`--verify-world-authority` 五轨全 yes（`lead_a07_wa_4.log`、`lead_a07_wa_release.log`，editor 46 字段 / render 40 / document 27 / session 12+checks=20/20）；`--verify-world-authority-perf` Debug/Release passed（`lead_a07_perf_debug.log`、`lead_a07_perf_release.log`）；综合 `audit\run\lead_a07_final_results.txt` 全 0。
 - 文档：`world-authority/README.md` v0.3；新增 `11-rework-verification-report.md`；06 §6.5、09 §9、05 §四（ISS-W16…W22 关闭，W14/W15 更新）、03「独立验收后的整改」、11 交叉引用；work.md/worked.md 本轮。
 - 遗留（不记为已完成）：V14 真实 GUI 人工 7 步无截图；ImGui 面板/快捷键隔离未覆盖；太阳系图像未重采；ISS-W11/W12/W13 保留不变；A07 依赖渲染帧稳定（Debug 10 帧上限），仅覆盖灯光/相机提交态。
+
+## 第 646 轮（2026-12-17）：太阳系小行星带实例化优化（性能分析报告驱动）
+
+- 任务来源：桌面 `太阳系小行星带性能分析-2026-12-17.md`。本轮只使用已打开的四个子代理（save-p1 / save-p2 / e41-impl / f56-impl），未新增、未派生。
+- 诊断：Debug 每帧为 1200 颗小行星逐颗平移、缩放、旋转三次再剔除（可见仅 645 颗，555 份算完丢弃），约 4.97 ms；隔离实验证明「先静态包围球剔除、再按 T×S×Rx×Ry×Rz 列主序直装矩阵」可把完整动画从 8.95 降到 4.71 ms（212 FPS），与 GLM 链误差 < 1e-5（348,300 个矩阵）。
+- P-1（lead，task-31）：`scene/solar/SolarSystemScene.cpp` 每帧先 `Frustum::fromViewProjection(proj * view)`，用生成时预置的静态包围球剔除，再直装可见矩阵；`visible 645/1200` 与基线一致；等价性由 `audit/perf_belt/belt_matrix_verify.cpp` 独立比对。
+- P-2（save-p2，task-32）：`mesh/instancedMesh.h` 增 `uploadVisibleMatricesDirect`，直装可见矩阵并只上传可见前缀，去掉临时容器 / 索引重建 / 整容量填充；尾槽保持 0，`revision`/`epoch` 契约不变；`--verify-instanced-mesh` 24 项全 yes。
+- P-3（e41-impl，task-33）：`scene/solar/launcher/launchsolar.ps1` 增 `interactive-release` 预设，桌面与仓库各一份 `启动-太阳系-交互-Release.bat`，README 补用法。
+- 实测（P-1+P-2 单独，600 帧 × 2 轮）：Debug 带带 14.9–16.5 → 9.68 / 9.42 ms（约 103 FPS，回到基线报告同尺度）；Release 变化在噪声内。
+- 交付文档：桌面 `P-1-验证报告-小行星带优化-2026-12-17.md`、`P-3-Release入口说明.md`、`性能优化机会清单-2026-12-17.md`（f56-impl 只读审计 OPT-01…19，全部标「待测」）、`性能优化总结-面试版.md`。
+- 遗留：iGPU 无垂直同步，单轮 avg ±10% 抖动；`--verify-solar-system-belt` 的 PPM 在同一 exe 重复运行间存在抖动（未定位，与本轮改动无关，后续只作方向性判据）。
+
+## 第 647 轮（2026-12-17）：通用渲染管线优化（OPT-01/02/03/07/08/11/13）
+
+- 任务来源：用户「根据上述内容中的性能分析报告对渲染管线进行再次优化，不允许多开 agent，只可以使用已打开的四个 agent，完成此次优化以后继续仔细寻找项目中的可优化部分并形成文档供我查看」。定位：本轮只改「与场景内容无关、任何场景都会走到的机制」，不写任何场景特例。
+- 落地 7 项（20 文件，+992 / −222 行）：OPT-01 阴影图集缓存不再被不投影的 `InstancedMesh` 整体禁用 + caster 指纹（save-p1）；OPT-02 `PBRSceneRenderPass` 逐 pass 缓存不透明绘制序与透明分组（代理实现）；OPT-03 uniform 名 `string_view` + 透明 hash、数组 uniform 按值缓存、计数器门控、点光名栈上格式化（f56-impl）；OPT-07 相机 `getViewMatrix`/`getProjectionMatrix` 惰性缓存（按输入逐位比较、返回 `const&`，e41-impl）；OPT-08 CSM 层与光矩阵按输入集合缓存（f56-impl）；OPT-11 帧 pass 计划按 `passOrder` 字符串缓存（运行时 + 渲染器两处注册表，lead）；OPT-13 透明排序改 decorate-sort-undecorate、仍用 `std::sort`（lead）。
+- 机制证据（`DSH_PROFILE_COUNTERS=1`）：`--verify-solar-system-timing` 的 `uniformUploads` 15204 → 11116（−26.9%）；`--verify-solar-system-belt` 667 → 550（−17.5%）；`shaderUses` 与 `meshDraws` 全部不变（没有少画或换绘制路径）。OPT-02 计数：`--verify-solar-system-timing` 240 次 render 调用中 opaque 命中 119、重建 1。
+- 验证：Debug / Release × 场景 / PBR 四套全量回归全绿（场景 36 模式、PBR 34 模式，`audit/run/final647/`）；5 个稳定 capture 模式（forward / no-atlas / ibl-debug / deferred / solar-timing）基线 exe 与最终 exe 的 PPM 逐文件 SHA-256 完全一致（`audit/run/perf/lead647_pixel/lead647_pixel_result.txt`）；OPT-07 另有独立等价程序做位级比较（12 字段逐项失效 + 5000 组随机相机 + 2000 组排序键）。
+- 性能（空载背靠背交错，600 帧 × 3 轮，`audit/run/perf/clean647_bench.txt`）：Debug 带带 9.195 → 8.140 ms（−11.5%，108.9 → 123.0 FPS，3 轮区间不重叠）；Debug 关带 8.445 → 7.437 ms（−11.9%）；Release 带带 5.227 → 5.040 ms（−3.6%）、关带 4.684 → 4.726 ms（+0.9%），Release 两组区间重叠，不宣称可测提升。
+- 口径教训（重要）：同一批 exe 在 00:27（四代理刚结束数小时构建与回归）测得的绝对值比空载高 1.83×（同一个基线 exe 的 Debug 带带 9.682 → 17.720 ms），所以「昨天 vs 今天」的绝对值对比不能当证据；收益只取同一 Session 内 base/new 交错比值。两批独立 Session 都落在 11–13%。
+- 文档：`audit/run/perf/通用渲染管线优化总结-第647轮-2026-12-17.md`（§4 逐项机制、§5 验证、§6 性能口径、附录 A 小行星带专项）+ 桌面副本；另交付桌面 `技术储备-渲染管线优化候选-2026-12-17.md`（后续候选 12 项 + 三个范式，save-p2 整理，lead 已抽检 §1–§4）。
+- 遗留：Release 无 CPU 侧可测收益（剩余成本在 GPU 绘制通道）；OPT-02/OPT-11 在太阳系上收益很小（对象数 9–12），属「随场景规模线性放大」的准备性改动；OPT-08 让 `DirectionalLightCSMShadow` 的内部尺寸历史推进变慢（PPM 一致，已登记）；像素对照覆盖 5 个稳定模式，其余 29 个 PBR 模式只由回归断言覆盖。

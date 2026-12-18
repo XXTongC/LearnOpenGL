@@ -11,6 +11,7 @@
 #include "RuntimeEditorLifecycleState.h"
 #include "RuntimeEditorRenderResourceAdapter.h"
 #include "RuntimeSceneDocumentReload.h"
+#include "RuntimeSolarSystemVerification.h"
 #include "../engine/AssetSubsystem.h"
 #include "../tools/editor/DebugControllerContext.h"
 #include "../tools/editor/DebugControllerPanel.h"
@@ -548,7 +549,7 @@ namespace GL_RUNTIME
 		// the Edit items continue right after File instead of overlapping it).
 		void drawEditMenu(
 			GLframework::AppRuntimeContext& context,
-			RuntimeEditorLifecycleState& editorState
+			RuntimeEditorLifecycleState& editorState, bool& resetLayout
 		)
 		{
       GL_EDITOR::EditCommandStack& stack = cameraCommandStack(editorState);
@@ -580,6 +581,7 @@ namespace GL_RUNTIME
 					editorState.editorInputRouter().armNextBox();
 					editorState.setEditStatus("Drag a selection box in the viewport");
 				}
+				if (ImGui::MenuItem("Reset Panel Layout")) resetLayout = true;
 				ImGui::Separator();
 				ImGui::TextDisabled(
 					"commands=%llu redo=%llu revision=%llu",
@@ -669,8 +671,12 @@ namespace GL_RUNTIME
 	)
 	{
 		GL_EDITOR::setSelectionGeneration(editorState.selection(), GL_EDITOR::sharedDocumentGeneration());
-		handleEditShortcuts(context, editorState);
-		syncRuntimeCameraIntoDocument(context, editorState);
+		const bool solar = RuntimeSolarSystemVerification::isActive();
+		if (!solar)
+		{
+			handleEditShortcuts(context, editorState);
+			syncRuntimeCameraIntoDocument(context, editorState);
+		}
 
 		using Asset = GLengine::Serialization::SceneAsset;
 		auto& document = editorState.editorDocument();
@@ -681,6 +687,13 @@ namespace GL_RUNTIME
 		// World; EditorDocument::replace() clears it when a new document session
 		// starts and the next frame registers it again for the new session.
 		// A missing World fails the export closed instead of writing stale rows.
+		const auto sessionPreview = [&editorState]()
+		{
+			if (RuntimeSolarSystemVerification::isActive()) return false;
+			return editorState.cameraGesture().isActive() || editorState.editorGizmo().active()
+				|| pendingRelativeTransformEdit().active || pendingLightEdit().active
+				|| pendingCameraEdit().active || pendingBatchEdit().active;
+		};
 		const auto sessionCommittedState = [&context](Asset& candidate, std::string* stateError)
 		{
 			auto* world = context.engineAttachments.engineWorld;
@@ -689,7 +702,7 @@ namespace GL_RUNTIME
 				if (stateError) *stateError = "the editable World of this session is no longer available";
 				return false;
 			}
-			GL_EDITOR::captureWorldTransformsIntoDocument(*world, candidate);
+			if (!GL_EDITOR::projectWorldTransformsForExport(*world, candidate, stateError)) return false;
 			const auto fields = GL_EDITOR::captureLightAndCameraFieldsIntoDocument(*world, candidate);
 			if (fields.camerasSynced == 0)
 			{
@@ -697,9 +710,13 @@ namespace GL_RUNTIME
 			}
 			return true;
 		};
-		if (context.engineAttachments.engineWorld != nullptr && context.engineAttachments.engineWorldEditable)
+		if (solar)
 		{
-			document.setCommittedStateProvider(sessionCommittedState);
+			document.setCommittedStateProvider(RuntimeSolarSystemVerification::captureSceneState);
+		}
+		else if (context.engineAttachments.engineWorld != nullptr && context.engineAttachments.engineWorldEditable)
+		{
+			document.setCommittedStateProvider(sessionCommittedState, sessionPreview);
 		}
 		else
 		{
@@ -708,17 +725,7 @@ namespace GL_RUNTIME
 			document.invalidateCommittedStateProvider();
 		}
 		document.setRuntimeHooks(
-			[&context](Asset& candidate)
-			{
-				if (auto* world = context.engineAttachments.engineWorld;
-					world && context.engineAttachments.engineWorldEditable)
-				{
-					GL_EDITOR::captureWorldTransformsIntoDocument(*world, candidate);
-					const auto fields = GL_EDITOR::captureLightAndCameraFieldsIntoDocument(*world, candidate);
-					if (fields.camerasSynced > 0) return;
-				}
-				captureCameraIntoDocument(context, candidate);
-			},
+			{}, // The session provider handles projection and can reject an incomplete export.
 			[&context, &editorState, &document](Asset& candidate, std::string* error)
 			{
 				if (editorState.editorGizmo().active() || editorState.cameraGesture().isActive())
@@ -733,12 +740,24 @@ namespace GL_RUNTIME
 				session.commands = document.commands();
 				session.transactions = document.transactions();
 				session.selection = &editorState.selection();
+				// Reject malformed recipes before the World transaction exchanges the session.
+				if (candidate.hasSolarGenerator
+					&& !RuntimeSolarSystemVerification::validateSceneState(candidate, context, error)) return false;
 				const auto reload = GL_RUNTIME::reloadEditorSceneFromDocument(context, candidate, session, true);
 				if (!reload.ok)
 				{
 					if (error) *error = reload.error;
 					LogError("Editor scene reload failed: " + reload.error);
 					return false;
+				}
+				if (candidate.hasSolarGenerator)
+				{
+					RuntimeSolarSystemVerification::applySceneState(candidate, context, error);
+					document.setCommittedStateProvider(RuntimeSolarSystemVerification::captureSceneState);
+				}
+				else if (RuntimeSolarSystemVerification::isActive())
+				{
+					RuntimeSolarSystemVerification::deactivate();
 				}
 				GL_EDITOR::setSelectionGeneration(editorState.selection(), reload.generation);
 				editorState.editorInputRouter().setDocumentGeneration(reload.generation);
@@ -762,27 +781,25 @@ namespace GL_RUNTIME
 				}
 				return true;
 			},
-			[&editorState]()
-			{
-				return editorState.cameraGesture().isActive() || editorState.editorGizmo().active()
-					|| pendingRelativeTransformEdit().active || pendingLightEdit().active
-					|| pendingCameraEdit().active || pendingBatchEdit().active;
-			},
+			sessionPreview,
 			[&context](const Asset& saved)
 			{
 				// Inspector camera/light edits become visible only after the file
 				// commit; the saved candidate's camera binding and light rows decide
 				// what the runtime viewport and light rig use from now on.
+				if (saved.hasSolarGenerator) return;
 				applyDocumentCamera(saved, context);
 				applyDocumentLights(saved, context);
 			});
 
+		bool resetLayout = false;
 		GL_EDITOR::drawEditorFileMenu(
 			document,
 			editorState.editorRecentFiles(),
 			&editorState.editorAutosave(),
 			[&context, &editorState](GL_EDITOR::EditorDocument&)
 			{
+				if (RuntimeSolarSystemVerification::isActive()) return;
 				flushPendingCameraCommand(context, editorState);
 				flushPendingPropertyEdits(editorState);
 			},
@@ -809,19 +826,22 @@ namespace GL_RUNTIME
 					glfwSetWindowShouldClose(window, GLFW_TRUE);
 				}
 			},
-			[&context, &editorState]()
+			[&context, &editorState, &resetLayout]()
 			{
-				drawEditMenu(context, editorState);
+				if (!RuntimeSolarSystemVerification::isActive()) drawEditMenu(context, editorState, resetLayout);
 			}
 		);
 		// Hooks borrow this frame's runtime context only.
 		document.setRuntimeHooks({}, {}, {});
+		if (RuntimeSolarSystemVerification::isActive()) return;
 		// Keep the viewport clear on first run. Existing ImGui layouts win.
 		const ImVec2 display = ImGui::GetIO().DisplaySize;
-		const auto place = [](float x, float y, float width, float height)
+		const auto place = [resetLayout](float x, float y, float width, float height)
 		{
-			ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_FirstUseEver);
-			ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_FirstUseEver);
+			const auto when = resetLayout ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
+			ImGui::SetNextWindowPos(ImVec2(x, y), when);
+			ImGui::SetNextWindowSize(ImVec2(width, height), when);
+			if (resetLayout) ImGui::SetNextWindowCollapsed(false);
 		};
 		const float left = std::min(330.f, display.x * 0.26f);
 		const float right = std::min(430.f, display.x * 0.33f);

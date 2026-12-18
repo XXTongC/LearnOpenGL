@@ -105,8 +105,11 @@ namespace GL_SOLAR
 			std::vector<float> tiltZ{};
 			std::vector<float> spinBase{};
 			std::vector<float> spinRate{};
-			// Per-instance world bounding spheres (xyz centre, w radius) and the
-			// full / compacted matrix scratch lists used by frustum culling.
+			// Per-instance world bounding spheres (xyz centre, w radius); the
+			// full matrix list is only filled by the no-camera fallback and the
+			// compacted visible list holds the matrices actually uploaded after
+			// the frustum test (ascending stable index order). The 3rd-party
+			// verification reads `visibleMatrices`/`beltVisibleInstances`.
 			std::vector<glm::vec4> bounds{};
 			std::vector<glm::mat4> matrices{};
 			std::vector<glm::mat4> visibleMatrices{};
@@ -174,4 +177,3 @@ namespace GL_SOLAR
 
 	std::string formatSolarSystemStats(const SolarSystemBuildResult& build);
 }
-

@@ -58,6 +58,9 @@ namespace GL_RUNTIME
 		);
 
 		static bool isActive();
+		static void deactivate();
+		static bool validateSceneState(const GLengine::Serialization::SceneAsset& document,
+			GLframework::AppRuntimeContext& context, std::string* error);
 
 		// Body list used by the focus UI: index 0 is the sun, 1..N are planets.
 		static int bodyCount();

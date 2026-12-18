@@ -1,5 +1,7 @@
 #include "RuntimeGuiHost.h"
 
+#include <cstdio>
+
 #include "../third_party/GLFW/glfw3.h"
 #include "../third_party/imgui/imgui.h"
 #include "../third_party/imgui/imgui_impl_glfw.h"
@@ -31,6 +33,17 @@ namespace GL_RUNTIME
 		{
 			context.drawPanels();
 		}
+
+		// Use the GUI's rolling frame rate. Drawing directly creates no input target.
+		const auto* viewport = ImGui::GetMainViewport();
+		char fps[32];
+		std::snprintf(fps, sizeof(fps), "%.1f FPS", ImGui::GetIO().Framerate);
+		const auto size = ImGui::CalcTextSize(fps);
+		const ImVec2 corner(viewport->Pos.x + viewport->Size.x - 5.0f, viewport->Pos.y + 2.0f);
+		const ImVec2 start(corner.x - size.x - 14.0f, corner.y);
+		auto* draw = ImGui::GetForegroundDrawList();
+		draw->AddRectFilled(start, ImVec2(corner.x, corner.y + size.y + 3.0f), IM_COL32(14, 22, 30, 230), 3.0f);
+		draw->AddText(ImVec2(start.x + 7.0f, start.y + 1.0f), IM_COL32(151, 234, 200, 255), fps);
 
 		ImGui::Render();
 

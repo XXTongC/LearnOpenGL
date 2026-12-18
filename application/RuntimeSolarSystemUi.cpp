@@ -1,5 +1,6 @@
 #include "RuntimeSolarSystemUi.h"
 
+#include <algorithm>
 #include <string>
 
 #include "../third_party/imgui/imgui.h"
@@ -10,12 +11,13 @@ namespace
 	constexpr float kOrbitDegreesPerPixel = 0.25f;
 	constexpr float kScrollZoomStep = 1.0f;
 
-	void applyInput(const ImGuiIO& io)
+	void applyInput(const ImGuiIO& io, bool& edited)
 	{
 		if (!io.WantCaptureMouse)
 		{
 			if (ImGui::IsMouseDragging(ImGuiMouseButton_Left))
 			{
+				edited = true;
 				GL_RUNTIME::RuntimeSolarSystemVerification::orbitBy(
 					io.MouseDelta.x * kOrbitDegreesPerPixel,
 					io.MouseDelta.y * kOrbitDegreesPerPixel
@@ -23,6 +25,7 @@ namespace
 			}
 			if (io.MouseWheel != 0.0f)
 			{
+				edited = true;
 				GL_RUNTIME::RuntimeSolarSystemVerification::zoomBy(
 					io.MouseWheel * kScrollZoomStep
 				);
@@ -48,68 +51,79 @@ namespace
 		{
 			if (ImGui::IsKeyPressed(kNumberKeys[index], false))
 			{
+				edited = true;
 				GL_RUNTIME::RuntimeSolarSystemVerification::requestFocus(index + 1);
 			}
 		}
 		if (ImGui::IsKeyPressed(ImGuiKey_0, false))
 		{
+			edited = true;
 			GL_RUNTIME::RuntimeSolarSystemVerification::requestFocus(0);
 		}
 		if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
 		{
+			edited = true;
 			GL_RUNTIME::RuntimeSolarSystemVerification::requestOverview();
 		}
 	}
 
-	void drawPanel()
+	void drawPanel(bool& edited)
 	{
-		ImGui::SetNextWindowPos(ImVec2(12.0f, 12.0f), ImGuiCond_FirstUseEver);
-		ImGui::SetNextWindowSize(ImVec2(340.0f, 690.0f), ImGuiCond_FirstUseEver);
-		if (!ImGui::Begin("Solar System"))
+		const ImVec2 display = ImGui::GetIO().DisplaySize;
+		const float top = ImGui::GetFrameHeight() + 10.0f;
+		const float available = std::max(120.0f, display.y - top - 10.0f);
+		ImGui::SetNextWindowPos(ImVec2(10.0f, top), ImGuiCond_FirstUseEver);
+		ImGui::SetNextWindowSize(ImVec2(258.0f, std::min(available, 345.0f)), ImGuiCond_FirstUseEver);
+		if (ImGui::Begin("Hierarchy##solar"))
+		{
+			ImGui::TextColored(ImVec4(0.5f, 0.85f, 1.0f, 1.0f), "Solar System  /  Generator");
+			const int planetCount = GL_RUNTIME::RuntimeSolarSystemVerification::bodyCount() - 1;
+			ImGui::TextUnformatted("Left drag: orbit   Wheel: zoom");
+			ImGui::Text("1-%d: focus planet   0: sun", planetCount);
+			ImGui::TextUnformatted("Esc: overview   same body: no move");
+			ImGui::Separator();
+
+			const int focused = GL_RUNTIME::RuntimeSolarSystemVerification::focusedBody();
+			const int bodyCount = GL_RUNTIME::RuntimeSolarSystemVerification::bodyCount();
+			for (int index = 0; index < bodyCount; ++index)
+			{
+				const std::string name = GL_RUNTIME::RuntimeSolarSystemVerification::bodyName(index);
+				const bool selected = (focused == index);
+				if (selected)
+				{
+					ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.85f, 0.4f, 1.0f));
+				}
+				if (ImGui::Selectable(name.c_str(), selected))
+				{
+					edited = true;
+					GL_RUNTIME::RuntimeSolarSystemVerification::requestFocus(index);
+				}
+				if (selected)
+				{
+					ImGui::PopStyleColor();
+				}
+			}
+
+			ImGui::Separator();
+			if (ImGui::Button("Overview"))
+			{
+				edited = true;
+				GL_RUNTIME::RuntimeSolarSystemVerification::requestOverview();
+			}
+			ImGui::SameLine();
+			ImGui::Text("Distance: %.1f", GL_RUNTIME::RuntimeSolarSystemVerification::focusedDistance());
+		}
+		ImGui::End();
+
+		const float width = std::min(335.0f, display.x * 0.42f);
+		ImGui::SetNextWindowPos(ImVec2(display.x - width - 10.0f, top), ImGuiCond_FirstUseEver);
+		ImGui::SetNextWindowSize(ImVec2(width, std::min(available, 465.0f)), ImGuiCond_FirstUseEver);
+		if (!ImGui::Begin("Inspector##solar"))
 		{
 			ImGui::End();
 			return;
 		}
-		// A saved layout from an earlier build can be shorter than the panel
-		// content; grow once so the simulation controls stay visible.
-		if (ImGui::GetWindowSize().y < 670.0f)
-		{
-			ImGui::SetWindowSize(ImVec2(340.0f, 690.0f));
-		}
-
-		const int planetCount = GL_RUNTIME::RuntimeSolarSystemVerification::bodyCount() - 1;
-		ImGui::TextUnformatted("Left drag: orbit   Wheel: zoom");
-		ImGui::Text("1-%d: focus planet   0: sun", planetCount);
-		ImGui::TextUnformatted("Esc: overview   same body: no move");
-		ImGui::Separator();
-
-		const int focused = GL_RUNTIME::RuntimeSolarSystemVerification::focusedBody();
-		const int bodyCount = GL_RUNTIME::RuntimeSolarSystemVerification::bodyCount();
-		for (int index = 0; index < bodyCount; ++index)
-		{
-			const std::string name = GL_RUNTIME::RuntimeSolarSystemVerification::bodyName(index);
-			const bool selected = (focused == index);
-			if (selected)
-			{
-				ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.85f, 0.4f, 1.0f));
-			}
-			if (ImGui::Selectable(name.c_str(), selected))
-			{
-				GL_RUNTIME::RuntimeSolarSystemVerification::requestFocus(index);
-			}
-			if (selected)
-			{
-				ImGui::PopStyleColor();
-			}
-		}
-
-		ImGui::Separator();
-		if (ImGui::Button("Overview"))
-		{
-			GL_RUNTIME::RuntimeSolarSystemVerification::requestOverview();
-		}
-		ImGui::Text("Distance: %.1f", GL_RUNTIME::RuntimeSolarSystemVerification::focusedDistance());
-
+		ImGui::TextColored(ImVec4(0.5f, 0.85f, 1.0f, 1.0f), "Solar generator");
 		ImGui::Separator();
 		ImGui::TextUnformatted("Camera transition");
 
@@ -124,6 +138,7 @@ namespace
 			"%.2f"
 		))
 		{
+			edited = true;
 			GL_RUNTIME::RuntimeSolarSystemVerification::setTransitionTravelSecondsPerRatio(
 				secondsPerRatio
 			);
@@ -137,6 +152,7 @@ namespace
 		float maxSeconds = GL_RUNTIME::RuntimeSolarSystemVerification::maxTransitionSeconds();
 		if (ImGui::SliderFloat("max seconds", &maxSeconds, 1.0f, 6.0f, "%.2f"))
 		{
+			edited = true;
 			GL_RUNTIME::RuntimeSolarSystemVerification::setMaxTransitionSeconds(maxSeconds);
 		}
 		if (ImGui::IsItemHovered())
@@ -151,6 +167,7 @@ namespace
 		float timeScale = GL_RUNTIME::RuntimeSolarSystemVerification::simulationTimeScale();
 		if (ImGui::SliderFloat("sim speed x", &timeScale, 0.05f, 5.0f, "%.2f"))
 		{
+			edited = true;
 			GL_RUNTIME::RuntimeSolarSystemVerification::setSimulationTimeScale(timeScale);
 		}
 		if (ImGui::IsItemHovered())
@@ -162,6 +179,7 @@ namespace
 		float radiusScale = GL_RUNTIME::RuntimeSolarSystemVerification::orbitRadiusScale();
 		if (ImGui::SliderFloat("orbit dist x", &radiusScale, 0.5f, 2.5f, "%.2f"))
 		{
+			edited = true;
 			GL_RUNTIME::RuntimeSolarSystemVerification::setOrbitRadiusScale(radiusScale);
 		}
 		if (ImGui::IsItemHovered())
@@ -173,6 +191,7 @@ namespace
 		float spacing = GL_RUNTIME::RuntimeSolarSystemVerification::orbitSpacing();
 		if (ImGui::SliderFloat("spacing x", &spacing, 0.6f, 1.6f, "%.2f"))
 		{
+			edited = true;
 			GL_RUNTIME::RuntimeSolarSystemVerification::setOrbitSpacing(spacing);
 		}
 		if (ImGui::IsItemHovered())
@@ -183,6 +202,7 @@ namespace
 		bool realScale = GL_RUNTIME::RuntimeSolarSystemVerification::realScale();
 		if (ImGui::Checkbox("real scale", &realScale))
 		{
+			edited = true;
 			GL_RUNTIME::RuntimeSolarSystemVerification::setRealScale(realScale);
 		}
 		if (ImGui::IsItemHovered())
@@ -198,6 +218,7 @@ namespace
 		bool belt = GL_RUNTIME::RuntimeSolarSystemVerification::beltEnabled();
 		if (ImGui::Checkbox("belt", &belt))
 		{
+			edited = true;
 			GL_RUNTIME::RuntimeSolarSystemVerification::setBeltEnabled(belt);
 		}
 		if (ImGui::IsItemHovered())
@@ -212,6 +233,7 @@ namespace
 		{
 			// Rebuilding thousands of meshes every drag tick would lag the UI,
 			// so the density is committed when the slider is released.
+			edited = true;
 			GL_RUNTIME::RuntimeSolarSystemVerification::setBeltDensity(beltDensity);
 		}
 		if (ImGui::IsItemHovered())
@@ -222,6 +244,7 @@ namespace
 		bool beltShadows = GL_RUNTIME::RuntimeSolarSystemVerification::beltCastShadows();
 		if (ImGui::Checkbox("belt shadows", &beltShadows))
 		{
+			edited = true;
 			GL_RUNTIME::RuntimeSolarSystemVerification::setBeltCastShadows(beltShadows);
 		}
 		if (ImGui::IsItemHovered())
@@ -238,6 +261,7 @@ namespace
 		float exposure = GL_RUNTIME::RuntimeSolarSystemVerification::exposure();
 		if (ImGui::SliderFloat("exposure", &exposure, 0.1f, 4.0f, "%.2f"))
 		{
+			edited = true;
 			GL_RUNTIME::RuntimeSolarSystemVerification::setExposure(exposure);
 		}
 		if (ImGui::IsItemHovered())
@@ -249,6 +273,7 @@ namespace
 		ImGui::SetNextItemWidth(130.0f);
 		if (ImGui::Combo("tone mapping", &toneMode, "Exposure\0Reinhard\0"))
 		{
+			edited = true;
 			GL_RUNTIME::RuntimeSolarSystemVerification::setToneMappingMode(toneMode);
 		}
 		if (ImGui::IsItemHovered())
@@ -261,16 +286,14 @@ namespace
 
 namespace GL_RUNTIME
 {
-	void RuntimeSolarSystemUi::draw()
+	bool RuntimeSolarSystemUi::draw()
 	{
-		if (!RuntimeSolarSystemVerification::isActive())
-		{
-			return;
-		}
-
-		const ImGuiIO& io = ImGui::GetIO();
-		applyInput(io);
-		drawPanel();
+		if (!RuntimeSolarSystemVerification::isActive()) return false;
+		bool edited = false;
+		if (!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup))
+			applyInput(ImGui::GetIO(), edited);
+		drawPanel(edited);
+		return edited;
 	}
 }
 

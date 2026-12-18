@@ -81,23 +81,23 @@ if (-not $SkipBuild) {
 if (-not (Test-Path $exe)) { throw "Executable not found: $exe" }
 
 function Invoke-SceneMode {
-    param([string]$Mode)
+    param([string]$Mode, [string[]]$ExtraArgs = @())
     # Keep artifacts next to the other verification output.
     $runDir = Join-Path $root "audit\run"
     if (-not (Test-Path $runDir)) { $runDir = $root }
-    Write-Host "[run] $exe $Mode (cwd $runDir)"
+    Write-Host "[run] $exe $Mode $ExtraArgs (cwd $runDir)"
     $previous = Get-Location
     Set-Location $runDir
     $previousErrorAction = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
-        $output = & $exe $Mode 2>&1 | Out-String
+        $output = & $exe $Mode @ExtraArgs 2>&1 | Out-String
     }
     finally {
         $ErrorActionPreference = $previousErrorAction
         Set-Location $previous
     }
-    if ($LASTEXITCODE -ne 0) { throw "$Mode exited with code $LASTEXITCODE" }
+    if ($LASTEXITCODE -ne 0) { throw "$Mode $ExtraArgs exited with code $LASTEXITCODE" }
     $output -split "`r?`n" | Where-Object { $_ -match "stats:" } | ForEach-Object { Write-Host "  $_" }
     return $output
 }
@@ -148,6 +148,21 @@ foreach ($check in $checks) {
         if ($output -notmatch $pattern) {
             Write-Host "[fail] missing '$pattern' in $($check.Mode)"
             $failed = $true
+        }
+    }
+}
+
+# V08: reopen the actual files via the application entry point. A successful
+# write/read round trip alone cannot detect a mesh dropped by the World builder.
+foreach ($stem in @("wa_editor_a03_copy_rename", "wa_a03_shared_material", "wa_a03_deleted_first")) {
+    foreach ($suffix in @("", "_delete", "_undo")) {
+        if ($stem -eq "wa_a03_deleted_first" -and $suffix -eq "") { continue }
+        $scene = "out/$stem$suffix.scene"
+        $output = Invoke-SceneMode -Mode "--verify-scene-asset-export" -ExtraArgs @(
+            "--strict-scene-load", "--use-world-scene-builder", "--scene=$scene"
+        )
+        if ($output -notmatch "Scene asset export stats:.*passed=yes") {
+            throw "Strict reload failed for $scene"
         }
     }
 }
