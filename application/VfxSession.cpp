@@ -159,6 +159,7 @@ namespace GL_RUNTIME
 				return GL_VFX::Result<void>::failure(result.error);
 			}
 			mCurrentTick = tick;
+			if (tick == target) break;
 		}
 		return GL_VFX::Result<void>::success();
 	}
@@ -194,23 +195,17 @@ namespace GL_RUNTIME
 		const std::uint64_t newGeneration = mGeneration + 1;
 		VfxSession temp;
 		temp.mPrepared = mPrepared;
-		temp.mWorld.reset(newGeneration, 0);
+		temp.mWorld.reset(newGeneration, start);
 		temp.mGeneration = newGeneration;
-		temp.mCurrentTick = -1;
+		temp.mCurrentTick = start - 1;
 		temp.mActive = true;
 
 		// The provider must forget old-generation handles and emission state
 		// before the replay; onAdopted() comes after the commit.
 		source.onSeekStart();
 		std::vector<GL_VFX::EffectEvent> events;
-		for (GL_VFX::Tick tick = 0; tick <= target; ++tick)
+		for (GL_VFX::Tick tick = start; ; ++tick)
 		{
-			if (tick < start)
-			{
-				// Ticks before the rebuild start are skipped: the provider yields
-				// no spawns there and its sources are empty (no historical events
-				// are fabricated for skipped intervals).
-			}
 			const GL_VFX::Result<void> prepared = source.prepareTick(tick);
 			if (!prepared)
 			{
@@ -222,6 +217,7 @@ namespace GL_RUNTIME
 				return GL_VFX::Result<void>::failure(result.error);
 			}
 			temp.mCurrentTick = tick;
+			if (tick == target) break;
 		}
 
 		// Commit: exchange ready state. Old events/history are gone.

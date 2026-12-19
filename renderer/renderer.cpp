@@ -431,3 +431,8 @@ void Renderer::releaseVfxResources()
 {
 	mImpl->vfxRenderer.release();
 }
+
+void Renderer::setVfxGpuTimingEnabled(bool enabled)
+{
+	mImpl->vfxRenderer.setGpuTimingEnabled(enabled);
+}

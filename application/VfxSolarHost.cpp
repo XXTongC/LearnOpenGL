@@ -5,12 +5,9 @@
 //     provider replays from the period's emitTick..target, so a rebuild costs
 //     at most D + 59 <= 899 fixed steps and never fabricates events for
 //     skipped periods (10 §2).
-//   * A seek (`VfxSession::seek`) looping from 0 must not be O(target): the
-//     provider's `seekStartTick()` returns `target - kReplayBudget` (clamped
-//     to 0 and to emitTick..target) only for the *reporting* part; the session
-//     loops from 0 regardless, so the provider's per-tick work is guarded by
-//     "tick < replayWindowStart -> yield nothing" and the session's own empty
-//     iterations are cheap. The host records replaySteps from the provider.
+//   * The provider's seekStartTick is the earliest tick required to
+//     reconstruct live state. The session starts there; an empty period
+//     needs only the target tick and cannot replay historical emissions.
 //   * Geometry / settings changes rebuild rather than bridge the flight.
 
 #include "application/VfxSolarHost.h"
@@ -23,6 +20,8 @@
 
 #include "engine/serialization/ProjectPaths.h"
 #include "scene/solar/SolarSystemScene.h"
+#include "mesh/instancedMesh.h"
+#include "materials/pbrMaterial/PBRMaterial.h"
 
 namespace GL_RUNTIME
 {
@@ -135,6 +134,7 @@ namespace GL_RUNTIME
 			{
 				return -1; // inside the live flight window
 			}
+			if (planned.value.intervalTicks > INT64_MAX - planned.value.periodBaseTick) return -1;
 			const Tick nextBase = planned.value.periodBaseTick + static_cast<Tick>(planned.value.intervalTicks);
 			const GL_SOLAR::SolarEjectionSource following(parameters, nextBase);
 			if (!following.hasCurrentPeriod())
@@ -325,7 +325,7 @@ namespace GL_RUNTIME
 			{
 				if (!mHasPlan)
 				{
-					return GL_VFX::Result<Tick>::success(0);
+					return GL_VFX::Result<Tick>::success(target);
 				}
 				// Replay only the tail window that can still contain live state:
 				// emitTick..target is at most 899 ticks.
@@ -393,6 +393,19 @@ namespace GL_RUNTIME
 		GL_SOLAR::BeltSnapshot belt{};
 		bool beltEnabled{ false };
 		double simulationSeconds{ 0.0 };
+		double clockOriginSeconds{ 0.0 };
+		Tick clockOriginTick{ 0 };
+
+		Tick tickAt(double seconds) const
+		{
+			const double delta = seconds - clockOriginSeconds;
+			const Tick magnitude = GL_VFX::tickFromSeconds(std::abs(delta));
+			if (delta < 0.0)
+			{
+				return magnitude > clockOriginTick ? 0 : clockOriginTick - magnitude;
+			}
+			return magnitude > INT64_MAX - clockOriginTick ? INT64_MAX : clockOriginTick + magnitude;
+		}
 		std::uint64_t beltSeed{ 0 };
 		std::uint64_t beltDigestValue{ 0 };
 
@@ -405,6 +418,7 @@ namespace GL_RUNTIME
 		int builtInterval{ 1080 };
 		int lastReplayStepsValue{ 0 };
 
+		std::vector<std::shared_ptr<GLframework::Mesh>> bodyMeshes;
 		FrameExtras frameExtras{};
 		GL_VFX::WorldSnapshot frozen{};
 		std::uint64_t frozenFrame{ 0 };
@@ -523,6 +537,37 @@ namespace GL_RUNTIME
 		return snapshotBelt(build);
 	}
 
+	std::shared_ptr<GLframework::Mesh> makeSolarEjectionRockMesh(
+		const GL_SOLAR::SolarSystemBuildResult& build, std::uint32_t group)
+	{
+		if (group >= build.asteroidGroups.size() || !build.asteroidGroups[group].mesh)
+			return nullptr;
+		const auto& source = build.asteroidGroups[group].mesh;
+		const auto material = std::dynamic_pointer_cast<GLframework::PBRMaterial>(source->getMaterial());
+		if (!material) return nullptr;
+		const auto surface = material->surfaceState();
+		auto opaque = std::make_shared<GLframework::PBRMaterial>();
+		opaque->setSurface({ surface.albedo, surface.emissiveColor, surface.metallic,
+			surface.roughness, surface.ao, surface.emissiveIntensity });
+		opaque->setUseIbl(false);
+		auto mesh = std::make_shared<GLframework::Mesh>(source->getGeometry(), opaque);
+		mesh->setName("Ejected asteroid");
+		mesh->setCastShadow(false);
+		return mesh;
+	}
+
+	void VfxSolarHost::copyBodyMeshesFrom(const VfxSolarHost& source)
+	{
+		mImpl->bodyMeshes.clear();
+		for (const auto& original : source.mImpl->bodyMeshes)
+		{
+			auto mesh = original ? std::make_shared<GLframework::Mesh>(
+				original->getGeometry(), original->getMaterial()) : nullptr;
+			if (mesh) mesh->setCastShadow(false);
+			mImpl->bodyMeshes.push_back(std::move(mesh));
+		}
+	}
+
 	VfxSolarHost::VfxSolarHost() : mImpl(std::make_unique<Impl>()) {}
 	VfxSolarHost::~VfxSolarHost() = default;
 
@@ -540,69 +585,75 @@ namespace GL_RUNTIME
 	GL_VFX::Result<void> VfxSolarHost::applySceneState(
 		const GL_SOLAR::EjectionSettings& settings,
 		const GL_SOLAR::SolarSystemBuildResult& build,
-		bool beltEnabled,
-		double simulationSeconds,
-		std::uint64_t beltSeed)
+		bool beltEnabled, double simulationSeconds, std::uint64_t beltSeed,
+		bool preserveClock)
 	{
-		Impl& impl = *mImpl;
+		VfxSolarHost prepared;
+		const auto result = prepareSceneState(settings, build, beltEnabled,
+			simulationSeconds, beltSeed, prepared, preserveClock);
+		if (result) adoptPreparedScene(prepared);
+		return result;
+	}
+
+	GL_VFX::Result<void> VfxSolarHost::prepareSceneState(
+		const GL_SOLAR::EjectionSettings& settings,
+		const GL_SOLAR::SolarSystemBuildResult& build,
+		bool beltEnabled, double simulationSeconds, std::uint64_t beltSeed,
+		VfxSolarHost& prepared, bool preserveClock) const
+	{
+		const auto valid = GL_SOLAR::validateEjection(settings);
+		if (!valid) return valid;
+
+		auto candidate = std::make_unique<Impl>();
+		Impl& impl = *candidate;
+		impl.session.adopt(PreparedVfx{}, mImpl->session.generation());
 		impl.simulationSeconds = simulationSeconds;
+		const bool keepClock = preserveClock && mImpl->haveSettings;
+		impl.clockOriginSeconds = keepClock ? mImpl->clockOriginSeconds : simulationSeconds;
+		impl.clockOriginTick = keepClock ? mImpl->clockOriginTick
+			: GL_SOLAR::effectiveSavedTick(settings, simulationSeconds);
 		impl.beltSeed = beltSeed;
 		impl.beltEnabled = beltEnabled;
-
-		// Validate the settings value/time first; a bad value never touches the
-		// live generation.
-		const GL_VFX::Result<void> valid = GL_SOLAR::validateEjection(settings);
-		if (!valid)
+		impl.applySettings(settings);
+		impl.settings.savedTickExplicit = false;
+		const Tick target = impl.tickAt(simulationSeconds);
+		const auto beltCandidate = snapshotBelt(build);
+		if (settings.present && settings.enabled)
 		{
-			return valid;
+			GL_VFX::Error loadError{};
+			if (!impl.loadRecipeCandidate(settings.recipe, &impl.key, &impl.recipe, &loadError))
+				return GL_VFX::Result<void>::failure(loadError);
+			impl.parameters.residueTicks = impl.recipe->ribbon ? impl.recipe->ribbon->lifeTicks : 0;
 		}
-		const GL_SOLAR::BeltSnapshot beltCandidate = snapshotBelt(build);
-		const Tick target = GL_VFX::tickFromSeconds(simulationSeconds);
-
-		if (!settings.present || !settings.enabled || !beltEnabled)
+		if (beltEnabled && beltCandidate.valid())
 		{
-			// Explicitly disabled or waiting for the belt: the recipe reference
-			// stays validated when enabled (09 §B.1), but no session is live.
-			impl.applySettings(settings);
-			if (settings.present && settings.enabled)
-			{
-				GL_VFX::EffectKey keyCandidate{};
-				std::shared_ptr<const GL_VFX::EffectRecipe> recipeCandidate{};
-				GL_VFX::Error loadError{};
-				if (!impl.loadRecipeCandidate(settings.recipe, &keyCandidate, &recipeCandidate, &loadError))
-				{
-					return GL_VFX::Result<void>::failure(loadError);
-				}
-			}
+			for (std::uint32_t group = 0; group < build.asteroidGroups.size(); ++group)
+				impl.bodyMeshes.push_back(makeSolarEjectionRockMesh(build, group));
+		}
+		if (settings.present && settings.enabled && beltEnabled && beltCandidate.valid())
+		{
+			const auto rebuilt = impl.rebuild(target, beltCandidate, impl.parameters, impl.key, impl.recipe);
+			if (!rebuilt) return rebuilt;
+		}
+		else
+		{
 			impl.belt = beltCandidate;
 			impl.beltDigestValue = beltDigest(beltCandidate);
 			impl.clearSession();
-			return GL_VFX::Result<void>::success();
+			impl.currentTarget = target;
 		}
+		prepared.mImpl = std::move(candidate);
+		return GL_VFX::Result<void>::success();
+	}
 
-		GL_VFX::EffectKey keyCandidate{};
-		std::shared_ptr<const GL_VFX::EffectRecipe> recipeCandidate{};
-		GL_VFX::Error loadError{};
-		if (!impl.loadRecipeCandidate(settings.recipe, &keyCandidate, &recipeCandidate, &loadError))
-		{
-			return GL_VFX::Result<void>::failure(loadError);
-		}
-		impl.applySettings(settings);
-		if (!beltCandidate.valid())
-		{
-			// Enabled, belt flag on, but no belt data: waiting. Keep the
-			// validated recipe reference; no session.
-			impl.key = keyCandidate;
-			impl.recipe = recipeCandidate;
-			impl.parameters.residueTicks = impl.recipe->ribbon.has_value() ? impl.recipe->ribbon->lifeTicks : 0;
-			impl.belt = beltCandidate;
-			impl.beltDigestValue = 0;
-			impl.clearSession();
-			impl.key = keyCandidate;
-			impl.recipe = recipeCandidate;
-			return GL_VFX::Result<void>::success();
-		}
-		return impl.rebuild(target, beltCandidate, impl.parameters, keyCandidate, recipeCandidate);
+	void VfxSolarHost::adoptPreparedScene(VfxSolarHost& prepared) noexcept
+	{
+		mImpl.swap(prepared.mImpl);
+	}
+
+	GL_VFX::Tick VfxSolarHost::tickAt(double simulationSeconds) const
+	{
+		return mImpl->tickAt(simulationSeconds);
 	}
 
 	void VfxSolarHost::advance(
@@ -623,7 +674,7 @@ namespace GL_RUNTIME
 		}
 		const GL_SOLAR::BeltSnapshot beltCandidate = snapshotBelt(build);
 		const std::uint64_t digest = beltDigest(beltCandidate);
-		const Tick target = GL_VFX::tickFromSeconds(impl.simulationSeconds);
+		const Tick target = impl.tickAt(impl.simulationSeconds);
 
 		// Belt geometry change (density/seed/scale rebuild) or no recipe yet:
 		// rebuild rather than bridge the flight across the new geometry.
@@ -704,6 +755,15 @@ namespace GL_RUNTIME
 		impl.currentTarget = impl.session.currentTick();
 	}
 
+	const GL_SOLAR::FlightPlan* VfxSolarHost::liveBodyPlan() const
+	{
+		const auto& impl = *mImpl;
+		if (!impl.session.active() || !impl.provider || !impl.provider->hasPlan()) return nullptr;
+		const auto& plan = impl.provider->plan();
+		const Tick tick = impl.session.currentTick();
+		return tick >= plan.emitTick && tick < plan.endTick() ? &plan : nullptr;
+	}
+
 	const FrameExtras* VfxSolarHost::beginFrame(std::uint64_t frameId)
 	{
 		Impl& impl = *mImpl;
@@ -725,6 +785,17 @@ namespace GL_RUNTIME
 		if (!impl.hasFrozen || impl.frozenFrame != frameId)
 		{
 			impl.frameExtras = impl.session.freeze(frameId);
+			if (liveBodyPlan() && plan.referenceGroup < impl.bodyMeshes.size())
+			{
+				const auto& mesh = impl.bodyMeshes[plan.referenceGroup];
+				const auto position = GL_SOLAR::SolarFlight(plan).bodyPosition(tick);
+				if (mesh && position)
+				{
+					mesh->setPosition(glm::vec3(position.value.x, position.value.y, position.value.z));
+					mesh->setScale(glm::vec3(static_cast<float>(plan.bodyScale)));
+					impl.frameExtras.extraMeshes.push_back(mesh);
+				}
+			}
 			impl.frozenFrame = frameId;
 			impl.hasFrozen = true;
 			if (impl.frameExtras.snapshot != nullptr)
@@ -738,6 +809,7 @@ namespace GL_RUNTIME
 	void VfxSolarHost::shutdown()
 	{
 		Impl& impl = *mImpl;
+		impl.bodyMeshes.clear();
 		impl.provider.reset();
 		impl.session.shutdown();
 		impl.store.clear();
@@ -750,6 +822,8 @@ namespace GL_RUNTIME
 		impl.settings = GL_SOLAR::EjectionSettings{};
 		impl.parameters = GL_SOLAR::EjectionParameters{};
 		impl.currentTarget = -1;
+		impl.clockOriginSeconds = 0.0;
+		impl.clockOriginTick = 0;
 		impl.builtPeriodBase = -1;
 		impl.builtEmitTick = -1;
 		impl.lastReplayStepsValue = 0;
@@ -768,19 +842,30 @@ namespace GL_RUNTIME
 		bool beltEnabled,
 		double simulationSeconds)
 	{
+		const auto applied = applyPreviewStateAtTick(settings, belt, beltEnabled,
+			GL_VFX::tickFromSeconds(simulationSeconds));
+		if (applied) mImpl->clockOriginSeconds = simulationSeconds;
+		return applied;
+	}
+
+	GL_VFX::Result<void> VfxSolarHost::applyPreviewStateAtTick(
+		const GL_SOLAR::EjectionSettings& settings,
+		const GL_SOLAR::BeltSnapshot& belt, bool beltEnabled, Tick target)
+	{
 		// Independent preview host: never reads or writes the official
 		// singleton's state. Validation, recipe loading and the replayed
 		// candidate all happen here before anything is adopted (a failure
 		// leaves the previous preview generation untouched).
 		Impl& impl = *mImpl;
-		impl.simulationSeconds = simulationSeconds;
+		impl.simulationSeconds = GL_VFX::secondsFromTick(target);
 		impl.beltEnabled = beltEnabled;
 		const GL_VFX::Result<void> valid = GL_SOLAR::validateEjection(settings);
 		if (!valid)
 		{
 			return valid;
 		}
-		const Tick target = GL_VFX::tickFromSeconds(simulationSeconds);
+		impl.clockOriginSeconds = impl.simulationSeconds;
+		impl.clockOriginTick = target;
 		if (!settings.present || !settings.enabled || !beltEnabled || !belt.valid())
 		{
 			impl.applySettings(settings);
@@ -932,12 +1017,8 @@ namespace GL_RUNTIME
 			return GL_VFX::Result<void>::success();
 		}
 		GL_SOLAR::EjectionSettings settings = impl.settings;
-		// Capture params + simTime + integer tick of the same commit frame
-		// (09 §B.3): savedTick defaults from simTime via tickFromSeconds.
-		settings.savedTick = (impl.settings.savedTickExplicit && impl.settings.savedTick >= 0
-			&& std::llround(simulationSeconds * 60.0) == impl.settings.savedTick)
-			? impl.settings.savedTick
-			: GL_VFX::tickFromSeconds(simulationSeconds);
+		// Preserve the exact loaded tick and advance by relative simulation time.
+		settings.savedTick = impl.tickAt(simulationSeconds);
 		settings.savedTickExplicit = false;
 		return GL_SOLAR::encodeEjection(settings, candidate);
 	}
@@ -961,7 +1042,7 @@ namespace GL_RUNTIME
 			status.durationTicks = plan.durationTicks;
 			status.retireTick = plan.retireTick();
 			status.outcome = GL_SOLAR::ejectionOutcomeName(plan.outcome);
-			status.bodyPresent = tick >= plan.emitTick && tick < plan.endTick();
+			status.bodyPresent = liveBodyPlan() != nullptr;
 			status.draining = tick >= plan.endTick();
 			const GL_SOLAR::SolarFlight flight(plan);
 			if (flight.bodyPresent(tick))

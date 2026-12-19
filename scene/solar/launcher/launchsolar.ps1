@@ -33,7 +33,7 @@ $out = Join-Path $runDir 'out'
 $scenes = [ordered]@{
     interactive = @{
         Name       = '太阳系 · 场景编辑器（Debug）'
-        Hint       = 'Debug 调试入口 · 1-8 聚焦行星 / 0 太阳 / Esc 回概览 / F5 恢复初始场景 / File > Save As 保存副本'
+        Hint       = 'Debug 调试入口 · 1-8 聚焦行星 / 9 跟随流星（出现时） / 0 太阳 / Esc 回概览 / F5 恢复初始场景 / File > Save As 保存副本'
         Args       = @('--project=../..', '--scene=game:/scene/samples/solar_system.scene', '--strict-scene-load', '--use-world-scene-builder')
         Verify     = $null
         Executable = 'Debug'
@@ -41,7 +41,7 @@ $scenes = [ordered]@{
     }
     'interactive-release' = @{
         Name       = '太阳系 · 场景编辑器（Release）'
-        Hint       = 'Release 性能入口 · 优化构建 / 性能对照（同场景、同菜单、同参数）· 1-8 聚焦行星 / 0 太阳 / Esc 回概览 / F5 恢复初始场景 / File > Save As 保存副本'
+        Hint       = 'Release 性能入口 · 优化构建 / 性能对照（同场景、同菜单、同参数）· 1-8 聚焦行星 / 9 跟随流星（出现时） / 0 太阳 / Esc 回概览 / F5 恢复初始场景 / File > Save As 保存副本'
         Args       = @('--project=../..', '--scene=game:/scene/samples/solar_system.scene', '--strict-scene-load', '--use-world-scene-builder')
         Verify     = $null
         Executable = 'Release'

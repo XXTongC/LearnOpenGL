@@ -33,11 +33,13 @@ namespace
 
 	void applyInput(const ImGuiIO& io, bool& edited)
 	{
+		using Solar = GL_RUNTIME::RuntimeSolarSystemVerification;
+		const bool transientView = Solar::focusedBody() > Solar::planetCount();
 		if (!io.WantCaptureMouse)
 		{
 			if (ImGui::IsMouseDragging(ImGuiMouseButton_Left))
 			{
-				edited = true;
+				if (!transientView) edited = true;
 				GL_RUNTIME::RuntimeSolarSystemVerification::orbitBy(
 					io.MouseDelta.x * kOrbitDegreesPerPixel,
 					io.MouseDelta.y * kOrbitDegreesPerPixel
@@ -45,7 +47,7 @@ namespace
 			}
 			if (io.MouseWheel != 0.0f)
 			{
-				edited = true;
+				if (!transientView) edited = true;
 				GL_RUNTIME::RuntimeSolarSystemVerification::zoomBy(
 					io.MouseWheel * kScrollZoomStep
 				);
@@ -133,7 +135,7 @@ namespace
 		{
 			if (ImGui::IsKeyPressed(kNumberKeys[index], false))
 			{
-				edited = true;
+				if (index < Solar::planetCount()) edited = true;
 				GL_RUNTIME::RuntimeSolarSystemVerification::requestFocus(index + 1);
 			}
 		}
@@ -157,14 +159,14 @@ namespace
 		const float top = ImGui::GetFrameHeight() + 10.0f;
 		const float available = std::max(120.0f, display.y - top - 10.0f);
 		ImGui::SetNextWindowPos(ImVec2(10.0f, top), ImGuiCond_FirstUseEver);
-		ImGui::SetNextWindowSize(ImVec2(258.0f, std::min(available, 345.0f)), ImGuiCond_FirstUseEver);
+		ImGui::SetNextWindowSize(ImVec2(258.0f, std::min(available, 375.0f)), ImGuiCond_FirstUseEver);
 		if (ImGui::Begin("Hierarchy##solar"))
 		{
 			clampWindowToDisplay(display);
 			ImGui::TextColored(ImVec4(0.5f, 0.85f, 1.0f, 1.0f), "Solar System  /  Generator");
-			const int planetCount = GL_RUNTIME::RuntimeSolarSystemVerification::bodyCount() - 1;
+			const int planetCount = GL_RUNTIME::RuntimeSolarSystemVerification::planetCount();
 			ImGui::TextUnformatted("Left drag: orbit   Wheel: zoom");
-			ImGui::Text("1-%d: focus planet   0: sun", planetCount);
+			ImGui::Text("1-%d: planets   0: sun", planetCount);
 			ImGui::TextUnformatted("Esc: overview   same body: no move");
 			ImGui::Separator();
 
@@ -180,8 +182,13 @@ namespace
 				}
 				if (ImGui::Selectable(name.c_str(), selected))
 				{
-					edited = true;
+					if (index <= planetCount) edited = true;
 					GL_RUNTIME::RuntimeSolarSystemVerification::requestFocus(index);
+				}
+				if (index > planetCount)
+				{
+					ImGui::SameLine();
+					ImGui::TextDisabled("[%d]", index);
 				}
 				if (selected)
 				{
@@ -559,10 +566,11 @@ namespace
 			if (frame.hasSnapshot)
 			{
 				ImGui::Text(
-					"emit %lld  effects %d  particles %d  samples %d",
+					"emit %lld  effects %d",
 					static_cast<long long>(frame.emitTick),
-					frame.liveEffects,
-					frame.liveParticles,
+					frame.liveEffects
+				);
+				ImGui::Text("particles %d  samples %d", frame.liveParticles,
 					frame.centerlineSamples
 				);
 			}
@@ -584,10 +592,12 @@ namespace
 			const GL_RUNTIME::SolarEjectionStatus status = GL_RUNTIME::VfxSolarHost::instance().status();
 			if (status.active && !status.outcome.empty())
 			{
-				ImGui::Text(
-					"flying: %s  tick %lld  emit %lld  live %d  particles %d",
+				ImGui::TextWrapped(
+					"flying: %s  tick %lld",
 					status.outcome.c_str(),
-					static_cast<long long>(status.currentTick),
+					static_cast<long long>(status.currentTick)
+				);
+				ImGui::TextWrapped("emit %lld  live %d  particles %d",
 					static_cast<long long>(status.emitTick),
 					status.effectLive,
 					status.liveParticles
@@ -598,7 +608,7 @@ namespace
 				// Requirement 01: in the gap between flights show the
 				// simulated seconds remaining until the next emission.
 				const double remaining = std::max(0.0, GL_VFX::secondsFromTick(status.nextEmitTick - status.currentTick));
-				ImGui::Text(
+				ImGui::TextWrapped(
 					"armed: next ejection in %.1f s  (tick %lld, emit tick %lld)",
 					remaining,
 					static_cast<long long>(status.currentTick),

@@ -1,7 +1,7 @@
 // VFX effect system — `--verify-vfx-editor` report (task book 06 V09, V10, V11
 // editor / persistence cases).
 //
-// Headless (no GL window, no solar runtime state): drives the ejection
+// Drives the solar runtime camera in addition to the headless ejection
 // settings adapter, the SceneAsset text / binary writers and an independent
 // VfxPreview headless host copy. Covers:
 //   V09  settings canonical round trip (encode -> decode), text round trip
@@ -33,6 +33,11 @@
 #include "RuntimeVerificationOutcome.h"
 #include "VfxPreview.h"
 #include "VfxSolarHost.h"
+#include "scene/solar/SolarSystemScene.h"
+#include "RuntimeSolarSystemVerification.h"
+#include "AppRuntimeContext.h"
+#include "camera/perspectiveCamera.h"
+#include <fstream>
 #include "engine/serialization/ProjectPaths.h"
 #include "engine/serialization/PropertyBag.h"
 #include "engine/serialization/SceneAsset.h"
@@ -509,6 +514,214 @@ namespace GL_RUNTIME
 			}
 		}
 
+		void checkMeteorFollow(CheckCounter& counter, GLframework::AppRuntimeContext& context,
+			GLengine::Serialization::SceneAsset scene)
+		{
+			using Solar = RuntimeSolarSystemVerification;
+			const auto previousScene = context.renderResources.sceneOffScreen();
+			const auto previousCameraLights = context.cameraLights;
+			PerspectiveCamera camera(45.0f, 16.0f / 9.0f, 0.1f, 6000.0f);
+			context.cameraLights.camera = &camera;
+			std::string error;
+			scene.solarGenerator.timeScale = 1.0f;
+			if (!Solar::applySceneState(scene, context, &error))
+			{
+				context.cameraLights = previousCameraLights;
+				emit(counter, "V04", "meteor_follow", false, "no solar camera: " + error);
+				return;
+			}
+			auto& host = VfxSolarHost::instance();
+			unsigned frame = 0;
+			auto step = [&](float dt) { Solar::advanceFrame(context, RuntimeVerificationConfig{}, dt, ++frame); };
+			auto centered = [&](const GL_VFX::Vec3& body)
+			{
+				const glm::vec4 view = camera.getViewMatrix() * glm::vec4(body.x, body.y, body.z, 1.0);
+				return std::abs(view.x) < 0.001f && std::abs(view.y) < 0.001f
+					&& -view.z > camera.mNear && nearFloat(-view.z, Solar::focusedDistance(), 0.001f);
+			};
+			constexpr int meteor = 9; // Sun + eight planets remain in their original slots.
+			const float overview = Solar::focusedDistance();
+			const auto start = host.status();
+			const bool listed = start.bodyPresent && Solar::bodyCount() == 10
+				&& Solar::bodyName(meteor).find("Meteor") != std::string::npos;
+			Solar::requestFocus(meteor);
+			step(0.0f);
+			const float closeUp = Solar::focusedDistance();
+			const bool close = centered(start.bodyPosition) && closeUp < overview * 0.1f;
+			// Frame some of the coloured trail, not just the bright first segment.
+			bool tailVisible = false;
+			if (const auto* plan = host.liveBodyPlan())
+			{
+				const auto tail = GL_SOLAR::SolarFlight(*plan).bodyPosition(start.currentTick - 20);
+				if (tail)
+				{
+					const auto& p = tail.value;
+					const glm::vec4 clip = camera.getProjectionMatrix() * camera.getViewMatrix() * glm::vec4(p.x, p.y, p.z, 1);
+					tailVisible = std::abs(clip.x) < clip.w && std::abs(clip.y) < clip.w && std::abs(clip.z) < clip.w;
+				}
+			}
+			emit(counter, "V04", "meteor_tail_framing", tailVisible, "20-tick trail point within initial view");
+			Solar::orbitBy(17.0f, 8.0f);
+			Solar::zoomBy(2.0f);
+			step(0.25f);
+			const auto moved = host.status();
+			GLengine::Serialization::SceneAsset saved;
+			const bool follows = !nearVec(start.bodyPosition, moved.bodyPosition)
+				&& Solar::focusedBody() == meteor && centered(moved.bodyPosition)
+				&& Solar::focusedDistance() < closeUp;
+			emit(counter, "V04", "meteor_follow", listed && close && follows
+				&& Solar::captureSceneState(saved, &error) && saved.cameraRig.focus == -1
+				&& nearFloat(saved.cameraRig.distance, overview), error);
+
+			step(static_cast<float>(GL_VFX::secondsFromTick(moved.emitTick + moved.durationTicks - moved.currentTick)));
+			const auto terminal = host.status();
+			const bool retired = !terminal.bodyPresent && Solar::bodyCount() == 9
+				&& Solar::bodyName(meteor).empty() && Solar::focusedBody() == -1
+				&& nearFloat(Solar::focusedDistance(), overview);
+			Solar::requestFocus(meteor);
+			const bool ignored = Solar::focusedBody() == -1;
+			Solar::requestFocus(3);
+			step(0.0f);
+			const bool preview = Solar::ejectionBeginOutcomePreview(1, &error);
+			step(0.1f);
+			const bool relisted = Solar::bodyCount() == 10 && Solar::focusedBody() == 3;
+			Solar::requestFocus(meteor);
+			step(0.2f);
+			const auto shown = VfxPreview::instance().frame();
+			const bool tracked = shown.bodyPresent && centered(shown.bodyPosition)
+				&& host.currentTick() == terminal.currentTick;
+			Solar::ejectionClosePreview();
+			step(0.0f);
+			std::ostringstream detail;
+			detail << "end=" << moved.emitTick + moved.durationTicks << " tick=" << terminal.currentTick
+				<< " retired=" << retired << " ignored=" << ignored << " preview=" << preview
+				<< " listed=" << relisted << " tracked=" << tracked << " count=" << Solar::bodyCount()
+				<< " focus=" << Solar::focusedBody() << " " << error;
+			emit(counter, "V04", "meteor_retire_preview", retired && ignored && preview && relisted
+				&& tracked && Solar::bodyCount() == 9 && Solar::focusedBody() == 3, detail.str());
+
+			const int interval = host.committedSettings().intervalTicks;
+			step(static_cast<float>(GL_VFX::secondsFromTick(interval + 360 - host.currentTick())));
+			const bool nextFlight = Solar::bodyCount() == 10 && Solar::focusedBody() == 3;
+			Solar::requestFocus(meteor);
+			step(0.0f);
+			const bool selected = Solar::focusedBody() == meteor && centered(host.status().bodyPosition);
+			Solar::setBeltCastShadows(!Solar::beltCastShadows());
+			step(0.0f);
+			const bool sameFlight = Solar::focusedBody() == meteor && centered(host.status().bodyPosition);
+			emit(counter, "V04", "meteor_shadow_toggle", sameFlight, "shadow-only rebuild keeps the current flight");
+			step(static_cast<float>(GL_VFX::secondsFromTick(interval)));
+			const bool released = Solar::focusedBody() == 3 && Solar::bodyCount() == 10;
+			Solar::requestFocus(meteor);
+			step(0.0f);
+			Solar::requestOverview();
+			step(0.1f);
+			emit(counter, "V04", "meteor_next_flight", nextFlight && selected && released
+				&& Solar::focusedBody() == -1, "skip a gap without retargeting, then exit manually");
+			Solar::deactivate();
+			context.cameraLights = previousCameraLights;
+			context.renderResources.sceneOffScreen() = previousScene;
+		}
+
+		void runProductionCases(CheckCounter& counter, GLframework::AppRuntimeContext& context)
+		{
+			ensureProjectRoot();
+			auto settings = makeSettings();
+			settings.savedTick = 360;
+			settings.savedTickExplicit = true;
+			const auto belt = makeBelt();
+			GL_SOLAR::SolarSystemBuildResult build{};
+			build.sunRadius = static_cast<float>(belt.sunRadius);
+			build.beltInnerRadius = static_cast<float>(belt.innerRadius);
+			build.beltOuterRadius = static_cast<float>(belt.outerRadius);
+			build.asteroidGroups.resize(3);
+			for (const auto& rock : belt.rocks)
+			{
+				auto& group = build.asteroidGroups[rock.group];
+				group.positions.emplace_back(rock.position.x, rock.position.y, rock.position.z);
+				group.sizes.push_back(static_cast<float>(rock.size));
+			}
+			VfxSolarHost host;
+			const auto opened = host.applySceneState(settings, build, true, 0.0, 1337);
+			const bool initial = opened.ok && host.currentTick() == 360;
+			host.advance(build, true, nullptr);
+			const bool paused = host.currentTick() == 360;
+			build.simulationTimeSeconds = 1.0f;
+			host.advance(build, true, nullptr);
+			GLengine::Serialization::PropertyBag bag;
+			const auto captured = host.capture(bag, 1.0);
+			const auto decoded = GL_SOLAR::decodeEjection(bag);
+			emit(counter, "V09", "production_saved_tick", initial && paused && captured.ok && decoded.ok
+				&& host.currentTick() == 420 && decoded.value.savedTick == 420,
+				"expected 360 / 360 / 420; got " + std::to_string(host.currentTick()));
+
+			auto farSettings = settings;
+			farSettings.savedTick = 9007199254740995LL;
+			farSettings.epochTick = farSettings.savedTick - 360;
+			build.simulationTimeSeconds = 0.0f;
+			const auto farOpened = host.applySceneState(farSettings, build, true, 0.0, 1337);
+			const bool farExact = farOpened.ok && host.currentTick() == farSettings.savedTick;
+			build.simulationTimeSeconds = 1.0f;
+			host.advance(build, true, nullptr);
+			GLengine::Serialization::PropertyBag farBag;
+			const auto farCaptured = host.capture(farBag, 1.0);
+			const auto farDecoded = GL_SOLAR::decodeEjection(farBag);
+			emit(counter, "V09", "production_far_tick", farExact && farCaptured.ok && farDecoded.ok
+				&& host.currentTick() == farSettings.savedTick + 60
+				&& host.lastReplaySteps() <= 900
+				&& farDecoded.value.savedTick == farSettings.savedTick + 60, "int64 clock above 2^53");
+
+			GLengine::Serialization::SceneAsset good{};
+			good.hasSolarGenerator = true;
+			good.solarGenerator.beltEnabled = true;
+			good.solarGenerator.beltDensity = 1.0f;
+			const auto encodedGood = GL_SOLAR::encodeEjection(settings, good.settings);
+			PreparedSolarScene prepared;
+			std::string prepareError;
+			const bool preparedOk = encodedGood.ok && RuntimeSolarSystemVerification::prepareSceneState(good, context, prepared, &prepareError);
+			const auto* visible = preparedOk ? prepared.vfx.beginFrame(1) : nullptr;
+			const bool bodyDraw = visible && visible->extraMeshes.size() == 1 && visible->snapshot;
+			const auto initialStatus = prepared.vfx.status();
+			const auto endTick = initialStatus.emitTick + initialStatus.durationTicks;
+			prepared.build.simulationTimeSeconds = static_cast<float>(GL_VFX::secondsFromTick(endTick - 360));
+			if (preparedOk) prepared.vfx.advance(prepared.build, true, nullptr);
+			const auto* terminal = preparedOk ? prepared.vfx.beginFrame(2) : nullptr;
+			emit(counter, "V04", "production_rock_mesh_lifecycle", bodyDraw && terminal
+				&& terminal->extraMeshes.empty() && !prepared.vfx.status().bodyPresent, prepareError);
+
+			// A syntactically invalid but existing recipe passes path validation.
+			// Reject it before replacing the actual offscreen scene or host.
+			const auto resolved = GLengine::Serialization::ProjectPaths::instance().resolve("game:/Content/VFX/solar-eject.vfx");
+			const auto badPath = std::filesystem::path(resolved).parent_path() / "verify-invalid-transaction.vfx";
+			if (std::filesystem::exists(badPath))
+			{
+				emit(counter, "V11", "production_failed_open_atomic", false, "fixture already exists");
+				return;
+			}
+			std::ofstream(badPath) << "version=9999\n";
+			GLengine::Serialization::SceneAsset candidate{};
+			candidate.hasSolarGenerator = true;
+			candidate.solarGenerator.beltEnabled = true;
+			candidate.solarGenerator.beltDensity = 0.5f;
+			settings.recipe = "game:/Content/VFX/verify-invalid-transaction.vfx";
+			const auto encoded = GL_SOLAR::encodeEjection(settings, candidate.settings);
+			const auto before = context.renderResources.sceneOffScreen();
+			const auto generation = VfxSolarHost::instance().generation();
+			std::string error;
+			const bool rejected = encoded.ok && !RuntimeSolarSystemVerification::applySceneState(candidate, context, &error);
+			const bool unchanged = context.renderResources.sceneOffScreen() == before
+				&& generation == VfxSolarHost::instance().generation();
+			std::error_code ec;
+			std::filesystem::remove(badPath, ec);
+			emit(counter, "V11", "production_failed_open_atomic", rejected && unchanged && !error.empty(), error);
+			if (!unchanged)
+			{
+				RuntimeSolarSystemVerification::deactivate();
+				context.renderResources.sceneOffScreen() = before;
+			}
+			checkMeteorFollow(counter, context, good);
+		}
+
 		// ---------------------------------------------------------------- V10 / V11
 
 		void runV10(CheckCounter& counter)
@@ -816,13 +1029,14 @@ namespace GL_RUNTIME
 		}
 	}
 
-	void RuntimeVfxEditorVerification::report(GLframework::AppRuntimeContext& /*context*/, const RuntimeVerificationConfig& config)
+	void RuntimeVfxEditorVerification::report(GLframework::AppRuntimeContext& context, const RuntimeVerificationConfig& config)
 	{
 		std::cout << "VFX verify mode=editor config="
 			<< (config.scene.enableVfxEditor ? "enableVfxEditor" : "disabled") << '\n';
 		CheckCounter counter{};
 		runV09(counter);
 		runV10(counter);
+		runProductionCases(counter, context);
 		const bool passed = counter.failed == 0;
 		std::cout << "VFX editor stats: checks=" << (counter.passed + counter.failed)
 			<< " passed=" << counter.passed << " failed=" << counter.failed

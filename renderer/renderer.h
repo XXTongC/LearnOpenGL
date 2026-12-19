@@ -64,6 +64,7 @@ namespace GLframework
 		// still alive (application shutdown cleanup does this before the
 		// context goes away); safe to call more than once.
 		void releaseVfxResources();
+		void setVfxGpuTimingEnabled(bool enabled);
 		void setClearColor(glm::vec3 color);
 
 	public:

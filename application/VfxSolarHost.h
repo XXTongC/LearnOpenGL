@@ -82,6 +82,8 @@ namespace GL_RUNTIME
 	// arrays (generation order, never the camera-compacted visible matrices).
 	GL_SOLAR::BeltSnapshot snapshotBeltFromBuild(const GL_SOLAR::SolarSystemBuildResult& build);
 
+	std::shared_ptr<GLframework::Mesh> makeSolarEjectionRockMesh(const GL_SOLAR::SolarSystemBuildResult& build, std::uint32_t group);
+
 	class VfxSolarHost
 	{
 	public:
@@ -103,7 +105,18 @@ namespace GL_RUNTIME
 			const GL_SOLAR::SolarSystemBuildResult& build,
 			bool beltEnabled,
 			double simulationSeconds,
-			std::uint64_t beltSeed);
+			std::uint64_t beltSeed,
+			bool preserveClock = false);
+
+		// Prepare a complete replacement without mutating this host. Adoption
+		// is infallible after the surrounding scene transaction succeeds.
+		GL_VFX::Result<void> prepareSceneState(
+			const GL_SOLAR::EjectionSettings& settings,
+			const GL_SOLAR::SolarSystemBuildResult& build,
+			bool beltEnabled, double simulationSeconds, std::uint64_t beltSeed,
+			VfxSolarHost& prepared, bool preserveClock = false) const;
+		void adoptPreparedScene(VfxSolarHost& prepared) noexcept;
+		GL_VFX::Tick tickAt(double simulationSeconds) const;
 
 		// Adopts decoded settings captured in RuntimeSolarSystemVerification's
 		// committed state at startup (before any build is available). Keeps the
@@ -134,6 +147,8 @@ namespace GL_RUNTIME
 		bool active() const;
 		std::uint64_t generation() const;
 		GL_VFX::Tick currentTick() const;
+		// Borrowed until the next host mutation. Excludes the tail-only phase.
+		const GL_SOLAR::FlightPlan* liveBodyPlan() const;
 		// Fixed replay steps of the most recent rebuild (10 §4 budget: at most
 		// 900 steps, i.e. target - emitTick <= 899; a seek beyond that window
 		// fails with OutOfRange "replay budget exceeded").
@@ -169,12 +184,16 @@ namespace GL_RUNTIME
 		// Freeze/unfreeze the official host while an editor preview is
 		// displayed. advance() only records the clock while frozen.
 		void setFrozenByPreview(bool frozen);
+		void copyBodyMeshesFrom(const VfxSolarHost& source);
 		bool frozenByPreview() const;
 		// Advances a host (the preview copy) to an absolute tick using its own
 		// already-applied belt/parameters. Rebuilds only the current period.
 		GL_VFX::Result<void> advancePreviewTo(GL_VFX::Tick target);
 	private:
 		friend class VfxPreview;
+		GL_VFX::Result<void> applyPreviewStateAtTick(
+			const GL_SOLAR::EjectionSettings& settings,
+			const GL_SOLAR::BeltSnapshot& belt, bool beltEnabled, GL_VFX::Tick target);
 		struct Impl;
 		std::unique_ptr<Impl> mImpl;
 	};

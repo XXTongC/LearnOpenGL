@@ -2,10 +2,13 @@
 
 #include <string>
 #include <vector>
+#include "scene/solar/SolarSystemScene.h"
+#include "application/VfxSolarHost.h"
 
 namespace GLframework
 {
 	struct AppRuntimeContext;
+	class Scene;
 	struct PostProcessSettings;
 }
 
@@ -25,6 +28,14 @@ namespace GL_SOLAR
 namespace GL_RUNTIME
 {
 	struct RuntimeVerificationConfig;
+
+	struct PreparedSolarScene
+	{
+		std::shared_ptr<GLframework::Scene> scene;
+		GL_SOLAR::SolarSystemBuildResult build;
+		GL_SOLAR::SolarSystemBuildOptions options;
+		VfxSolarHost vfx;
+	};
 
 	class RuntimeSolarSystemVerification
 	{
@@ -64,7 +75,13 @@ namespace GL_RUNTIME
 		static bool validateSceneState(const GLengine::Serialization::SceneAsset& document,
 			GLframework::AppRuntimeContext& context, std::string* error);
 
-		// Body list used by the focus UI: index 0 is the sun, 1..N are planets.
+		static bool prepareSceneState(const GLengine::Serialization::SceneAsset& document,
+			GLframework::AppRuntimeContext& context, PreparedSolarScene& prepared, std::string* error);
+		static void adoptSceneState(const GLengine::Serialization::SceneAsset& document,
+			GLframework::AppRuntimeContext& context, PreparedSolarScene& prepared);
+
+		// 0 is the sun, 1..N are planets. A live meteor temporarily occupies N+1.
+		static int planetCount();
 		static int bodyCount();
 		static std::string bodyName(int index);
 		static int focusedBody();

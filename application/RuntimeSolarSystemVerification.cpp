@@ -57,10 +57,30 @@ namespace
 	constexpr float kSunFlightClearance = 55.0f;
 	constexpr float kOrbitDegreesPerPixel = 0.25f;
 
+	// The inspection rig is transient. The normal orbit rig remains the saved
+	// view and continues tracking its planet underneath the close-up.
+	struct MeteorView
+	{
+		bool active{ false };
+		GL_VFX::Tick emitTick{};
+		GL_RUNTIME::PreviewToken preview{};
+		GL_SOLAR::OrbitCameraRig rig{};
+		// Look back along the orbit at a slight angle to expose the curved tail.
+		float yawOffset{ 87.0f };
+	};
+
+	const GL_RUNTIME::VfxSolarHost& displayedHost()
+	{
+		auto& preview = GL_RUNTIME::VfxPreview::instance();
+		return preview.previewing() ? *preview.previewHost() : GL_RUNTIME::VfxSolarHost::instance();
+	}
+
 	struct SolarCameraRuntime
 	{
 		bool ready{ false };
 		GL_SOLAR::OrbitCameraRig rig{};
+		MeteorView meteor{};
+		const GL_SOLAR::OrbitCameraRig& visibleRig() const { return meteor.active ? meteor.rig : rig; }
 		// -1 = overview, 0 = sun, 1..N = planets (index into bodyName).
 		int focusIndex{ -1 };
 		bool transitioning{ false };
@@ -586,7 +606,32 @@ namespace
 			cameraState.rig.target = bodyPosition(cameraState.focusIndex);
 		}
 
-		GL_SOLAR::applyRigToCamera(cameraState.rig, *camera);
+		auto& meteor = cameraState.meteor;
+		if (meteor.active)
+		{
+			const auto& host = displayedHost();
+			const auto* plan = host.liveBodyPlan();
+			// A long frame can skip the entire gap and land on a new flight.
+			if (!plan || plan->emitTick != meteor.emitTick
+				|| meteor.preview != GL_RUNTIME::VfxPreview::instance().token())
+			{
+				meteor.active = false;
+			}
+			else
+			{
+				const auto position = GL_SOLAR::SolarFlight(*plan).bodyPosition(host.currentTick());
+				if (position)
+				{
+					const auto& p = position.value;
+					meteor.rig.target = glm::vec3(p.x, p.y, p.z);
+					// Keep the user's viewing angle relative to the orbit.
+					const float radial = static_cast<float>(std::atan2(p.z - plan->sunCenter.z, p.x - plan->sunCenter.x));
+					meteor.rig.yawDegrees = wrapDegrees(glm::degrees(radial) + meteor.yawOffset);
+				}
+				else meteor.active = false;
+			}
+		}
+		GL_SOLAR::applyRigToCamera(cameraState.visibleRig(), *camera);
 	}
 
 	// VFX solar ejection inspector state (task book 09 §C). The undo/redo
@@ -617,7 +662,7 @@ namespace
 
 	GL_VFX::Tick ejectionNowTick()
 	{
-		return GL_VFX::tickFromSeconds(runtimeState().build.simulationTimeSeconds);
+		return GL_RUNTIME::VfxSolarHost::instance().tickAt(runtimeState().build.simulationTimeSeconds);
 	}
 
 	void resetEjectionEditing()
@@ -689,14 +734,14 @@ namespace GL_RUNTIME
 			GL_SOLAR::EjectionSettings committed = VfxSolarHost::instance().committedSettings();
 			if (committed.present && committed.enabled && reanchorEjection)
 			{
-				committed.epochTick = GL_VFX::tickFromSeconds(build.simulationTimeSeconds);
+				committed.epochTick = VfxSolarHost::instance().tickAt(build.simulationTimeSeconds);
 			}
 			const GL_VFX::Result<void> vfx = VfxSolarHost::instance().applySceneState(
 				committed,
 				state.build,
 				state.beltEnabled,
 				state.build.simulationTimeSeconds,
-				state.options.beltSeed);
+				state.options.beltSeed, true);
 			if (!vfx)
 			{
 				std::cout << "VFX solar host: " << vfx.error.toString() << std::endl;
@@ -704,6 +749,10 @@ namespace GL_RUNTIME
 		}
 
 		auto& cameraState = cameraRuntime();
+		if (resetView || reanchorEjection || !state.beltEnabled)
+		{
+			cameraState.meteor.active = false;
+		}
 		cameraState.transitioning = false;
 		cameraState.transitionElapsedSeconds = 0.0f;
 		cameraState.transitionDurationSeconds = 0.0f;
@@ -939,9 +988,9 @@ namespace GL_RUNTIME
 		return true;
 	}
 
-	bool RuntimeSolarSystemVerification::applySceneState(
+	bool RuntimeSolarSystemVerification::prepareSceneState(
 		const GLengine::Serialization::SceneAsset& document,
-		GLframework::AppRuntimeContext& context, std::string* error)
+		GLframework::AppRuntimeContext& context, PreparedSolarScene& prepared, std::string* error)
 	{
 		if (!validateSceneState(document, context, error)) return false;
 		const GL_VFX::Result<GL_SOLAR::EjectionSettings> ejection =
@@ -959,7 +1008,6 @@ namespace GL_RUNTIME
 
 		auto scene = std::make_shared<GLframework::Scene>();
 		scene->setName("Solar System Scene");
-		context.renderResources.sceneOffScreen() = scene;
 
 		GL_SOLAR::SolarSystemBuildResult build = GL_SOLAR::buildSolarSystem(
 			*renderer,
@@ -970,6 +1018,41 @@ namespace GL_RUNTIME
 		build.orbitRadiusScale = document.solarGenerator.orbitRadiusScale;
 		build.orbitSpacing = document.solarGenerator.orbitSpacing;
 		GL_SOLAR::advanceSolarBodies(build, 0.0f);
+
+		const auto vfx = VfxSolarHost::instance().prepareSceneState(
+			ejection.value, build, options.beltEnabled, build.simulationTimeSeconds,
+			options.beltSeed, prepared.vfx);
+		if (!vfx)
+		{
+			if (error) *error = vfx.error.toString();
+			return false;
+		}
+		prepared.scene = std::move(scene);
+		prepared.build = std::move(build);
+		prepared.options = options;
+		if (error) error->clear();
+		return true;
+	}
+
+	bool RuntimeSolarSystemVerification::applySceneState(
+		const GLengine::Serialization::SceneAsset& document,
+		GLframework::AppRuntimeContext& context, std::string* error)
+	{
+		PreparedSolarScene prepared;
+		if (!prepareSceneState(document, context, prepared, error)) return false;
+		adoptSceneState(document, context, prepared);
+		return true;
+	}
+
+	void RuntimeSolarSystemVerification::adoptSceneState(
+		const GLengine::Serialization::SceneAsset& document,
+		GLframework::AppRuntimeContext& context, PreparedSolarScene& prepared)
+	{
+		auto& build = prepared.build;
+		const auto& options = prepared.options;
+		context.frameExtras = nullptr;
+		context.renderResources.sceneOffScreen() = std::move(prepared.scene);
+		VfxSolarHost::instance().adoptPreparedScene(prepared.vfx);
 
 		configureSunLighting(context);
 
@@ -1035,34 +1118,10 @@ namespace GL_RUNTIME
 		}
 
 		GL_SOLAR::prepareSolarBelt(state.build, context.cameraLights.camera);
-		// VFX solar ejection: the host validates settings + recipe + belt into a
-		// candidate first and only then swaps generations, so a rejected value
-		// leaves the previous committed generation untouched (07 C4/C7).
-		{
-			const GL_VFX::Result<void> vfx = VfxSolarHost::instance().applySceneState(
-				ejection.value,
-				state.build,
-				state.beltEnabled,
-				state.build.simulationTimeSeconds,
-				state.options.beltSeed);
-			if (!vfx)
-			{
-				if (error != nullptr)
-				{
-					*error = vfx.error.toString();
-				}
-				return false;
-			}
-		}
 		// A new document starts a fresh ejection editing history; the committed
 		// settings live in the host from here on.
 		resetEjectionEditing();
 		std::cout << GL_SOLAR::formatSolarSystemStats(build) << std::endl;
-		if (error != nullptr)
-		{
-			error->clear();
-		}
-		return true;
 	}
 
 	bool RuntimeSolarSystemVerification::loadSolarSceneDocument(
@@ -1150,7 +1209,6 @@ namespace GL_RUNTIME
 				static_cast<float>(frameNumber) * (1.0f / 60.0f);
 		}
 
-		GL_SOLAR::advanceSolarBodies(state.build, deltaSeconds);
 		if (VfxPreview::instance().active())
 		{
 			// Editor preview: only the independent preview host's clock moves.
@@ -1162,6 +1220,7 @@ namespace GL_RUNTIME
 		}
 		else
 		{
+			GL_SOLAR::advanceSolarBodies(state.build, deltaSeconds);
 			VfxSolarHost::instance().advance(state.build, state.beltEnabled, &context);
 		}
 		updateCamera(context, deltaSeconds);
@@ -1184,7 +1243,7 @@ namespace GL_RUNTIME
 		auto* orbitCamera = context.cameraLights.camera;
 		if (orbitCamera != nullptr && state.build.orbitMaterial != nullptr)
 		{
-			const float distanceToTarget = glm::length(orbitCamera->mPosition - cameraRuntime().rig.target);
+			const float distanceToTarget = glm::length(orbitCamera->mPosition - cameraRuntime().visibleRig().target);
 			const float opacity = glm::clamp((distanceToTarget - 30.0f) / 30.0f, 0.0f, 0.85f);
 			state.build.orbitMaterial->setOpacity(opacity);
 			if (!state.orbitFadeLogged)
@@ -1227,9 +1286,14 @@ namespace GL_RUNTIME
 		return runtimeState().active;
 	}
 
+	int RuntimeSolarSystemVerification::planetCount()
+	{
+		return static_cast<int>(runtimeState().build.planets.size());
+	}
+
 	int RuntimeSolarSystemVerification::bodyCount()
 	{
-		return 1 + static_cast<int>(runtimeState().build.planets.size());
+		return 1 + planetCount() + (displayedHost().liveBodyPlan() ? 1 : 0);
 	}
 
 	std::string RuntimeSolarSystemVerification::bodyName(int index)
@@ -1241,19 +1305,19 @@ namespace GL_RUNTIME
 		}
 		if (index > static_cast<int>(build.planets.size()))
 		{
-			return std::string{};
+			return index < bodyCount() ? "Meteor  (follow)" : std::string{};
 		}
 		return build.planets[static_cast<std::size_t>(index - 1)].name;
 	}
 
 	int RuntimeSolarSystemVerification::focusedBody()
 	{
-		return cameraRuntime().focusIndex;
+		return cameraRuntime().meteor.active ? planetCount() + 1 : cameraRuntime().focusIndex;
 	}
 
 	float RuntimeSolarSystemVerification::focusedDistance()
 	{
-		return cameraRuntime().rig.distance;
+		return cameraRuntime().visibleRig().distance;
 	}
 
 	void RuntimeSolarSystemVerification::requestFocus(int index)
@@ -1262,6 +1326,32 @@ namespace GL_RUNTIME
 		if (!camera.ready)
 		{
 			return;
+		}
+
+		auto& meteor = camera.meteor;
+		if (index > planetCount())
+		{
+			const auto* plan = displayedHost().liveBodyPlan();
+			if (index != planetCount() + 1 || !plan || meteor.active) return;
+			meteor = MeteorView{};
+			meteor.active = true;
+			meteor.emitTick = plan->emitTick;
+			meteor.preview = VfxPreview::instance().token();
+			const float radius = static_cast<float>(plan->bodyRadius);
+			const auto* context = runtimeState().context;
+			const auto* eye = context ? context->cameraLights.camera : nullptr;
+			meteor.rig.minDistance = (eye ? eye->mNear : 0.1f) + radius * 1.5f;
+			meteor.rig.maxDistance = camera.rig.maxDistance;
+			meteor.rig.distance = std::max(meteor.rig.minDistance * 2.0f, radius * 36.0f);
+			meteor.rig.pitchDegrees = 14.0f;
+			return;
+		}
+		if (meteor.active)
+		{
+			meteor.active = false;
+			if (index == camera.focusIndex) return;
+			meteor.rig.minDistance = camera.rig.minDistance;
+			camera.rig = meteor.rig;
 		}
 
 		// Re-selecting the body that is already framed is a pure no-op. The
@@ -1367,6 +1457,13 @@ namespace GL_RUNTIME
 			return;
 		}
 
+		if (camera.meteor.active)
+		{
+			auto& meteor = camera.meteor;
+			meteor.yawOffset = wrapDegrees(meteor.yawOffset + deltaYawDegrees);
+			GL_SOLAR::orbitRig(meteor.rig, deltaYawDegrees, deltaPitchDegrees);
+			return;
+		}
 		GL_SOLAR::OrbitCameraRig target = camera.rig;
 		target.yawDegrees = camera.desiredYawDegrees;
 		target.pitchDegrees = camera.desiredPitchDegrees;
@@ -1391,6 +1488,11 @@ namespace GL_RUNTIME
 	void RuntimeSolarSystemVerification::zoomBy(float wheelSteps)
 	{
 		auto& camera = cameraRuntime();
+		if (camera.meteor.active)
+		{
+			GL_SOLAR::zoomRig(camera.meteor.rig, wheelSteps);
+			return;
+		}
 		if (!camera.ready || camera.transitioning)
 		{
 			return;
@@ -1594,7 +1696,7 @@ namespace GL_RUNTIME
 				state.build,
 				state.beltEnabled,
 				state.build.simulationTimeSeconds,
-				state.options.beltSeed);
+				state.options.beltSeed, true);
 			if (!applied)
 			{
 				if (error != nullptr) *error = applied.error.toString();

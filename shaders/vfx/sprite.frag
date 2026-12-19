@@ -24,15 +24,16 @@ void main()
 	if (vPrimitive == 0u)
 	{
 		// Bright core: hot centre plus a smaller inner core.
-		float outer = exp(-4.0 * radius * radius);
-		float inner = smoothstep(0.55, 0.0, radius);
+		float outer = exp(-4.0 * radius * radius) * (1.0 - smoothstep(0.65, 1.0, radius));
+		float inner = 1.0 - smoothstep(0.0, 0.55, radius);
 		shape = outer * 0.9 + inner * 0.6;
 	}
 	else
 	{
-		// Spark: soft round falloff to zero at the quad edge.
+		// Spark: smoothstep falloff — stays bright at the centre for longer
+		// and dissolves more gradually near the edge than a simple (1-r)^2.
 		float t = 1.0 - radius;
-		shape = t * t;
+		shape = t * t * (3.0 - 2.0 * t);
 	}
 
 	vec3 radiance = vLinearColor * clamp(vCoverage, 0.0, 1.0) * shape;

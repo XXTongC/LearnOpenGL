@@ -57,6 +57,9 @@ namespace GL_VFX
 		float ageNormalized{ 0.0f };
 		float linearColor[3]{ 0.0f, 0.0f, 0.0f };
 		float coverage{ 0.0f };
+		// Arc distances from the real segment start/end, in units of the
+		// respective layer's cap length. Remain continuous through view clipping.
+		float endDistance[2]{ 1.0f, 1.0f };
 	};
 
 	enum class SpritePrimitive : std::uint32_t

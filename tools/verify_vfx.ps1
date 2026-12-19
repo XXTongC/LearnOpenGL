@@ -25,14 +25,17 @@ if ([string]::IsNullOrEmpty($RepoRoot)) {
 }
 $exe = Join-Path $RepoRoot "x64\$Configuration\text2.exe"
 $workDir = Join-Path $RepoRoot 'audit\run'
+if (-not (Test-Path (Join-Path $workDir 'shaders'))) { $workDir = $RepoRoot }
+$projectArg = '"--project={0}"' -f $RepoRoot
 $outRoot = Join-Path $workDir "vfx\verify\$Configuration"
 
 if (-not $SkipBuild) {
-    # Use the current PowerShell host's own executable: this machine ships
-    # Windows PowerShell 5.1 only (no pwsh on PATH).
-    $buildShell = Join-Path $PSHOME 'powershell.exe'
-    if (-not (Test-Path $buildShell)) { $buildShell = (Get-Process -Id $PID).Path }
-    & $buildShell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $RepoRoot 'audit\build_locked.ps1') -Configuration $Configuration
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+    $msbuild = if (Test-Path $vswhere) {
+        & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+    }
+    if (-not $msbuild) { throw 'MSBuild not found. Install Visual Studio C++ build tools.' }
+    & $msbuild (Join-Path $RepoRoot 'text2.vcxproj') "/p:Configuration=$Configuration" '/p:Platform=x64' /m /v:minimal /nologo
     if ($LASTEXITCODE -ne 0) {
         Write-Host "VFX verify: build failed ($Configuration)"
         exit 1
@@ -50,7 +53,7 @@ $expectedIds = @{
     core   = @('V01', 'V02', 'V06', 'V11')
     render = @('V05', 'V06', 'V07', 'V08')
     solar  = @('V03', 'V04')
-    editor = @('V09', 'V10', 'V11')
+    editor = @('V04', 'V09', 'V10', 'V11')
     perf   = @('V12', 'V14')
 }
 
@@ -66,7 +69,7 @@ $expectedCases = @{
     render = @{
         V05 = @('v05_tangential_ring', 'v05_facing_ring', 'v05_zero_length', 'v05_teleport', 'v05_near_clip', 'v05_fast_turn')
         V06 = @('v06_sparks_billboard_camera', 'v06_sparks_billboard_roll_swap')
-        V07 = @('v07_direct_missing_depth', 'v07_direct_debug_override', 'v07_direct_depth_and_state', 'v07_forward_msaa_depth_valid', 'v07_occluder_no_leak', 'v07_visible_trail', 'v07_bloom_after_post', 'v07_global_material_override_skip', 'v07_full_occluder_no_leak', 'v07_deferred_plan_no_depth_skip')
+        V07 = @('v07_ribbon_soft_ends', 'v07_direct_missing_depth', 'v07_direct_debug_override', 'v07_direct_depth_and_state', 'v07_forward_msaa_depth_valid', 'v07_occluder_no_leak', 'v07_visible_trail', 'v07_bloom_after_post', 'v07_global_material_override_skip', 'v07_full_occluder_no_leak', 'v07_deferred_plan_no_depth_skip')
         V08 = @('v08_core_offscreen_trail_visible', 'v08_view_independence_order', 'v08_zero_viewport', 'v08_wrong_frame_packet')
     }
     solar  = @{
@@ -74,11 +77,12 @@ $expectedCases = @{
         V04 = @('fixture_impact_radius', 'fixture_escape_radius', 'endpoints_and_out_of_range', 'out_of_plane_height', 'radius_monotonic_full_orbit', 'arc_length_monotonic', 'state_ticks_and_terminal_scales', 'state_ticks_trail_residue', 'replay_steps_bound', 'replay_budget_exceeded')
     }
     editor = @{
-        V09 = @('settings_canonical_roundtrip', 'settings_text_roundtrip', 'binary_roundtrip', 'far_future_tick', 'bare_bool_compat', 'old_file_stays_disabled', 'reopen_advance_equivalence')
+        V04 = @('production_rock_mesh_lifecycle', 'meteor_follow', 'meteor_retire_preview', 'meteor_next_flight', 'meteor_tail_framing', 'meteor_shadow_toggle')
+        V09 = @('settings_canonical_roundtrip', 'settings_text_roundtrip', 'binary_roundtrip', 'far_future_tick', 'bare_bool_compat', 'old_file_stays_disabled', 'reopen_advance_equivalence', 'production_saved_tick', 'production_far_tick')
         V10 = @('preview_impact_isolation', 'preview_escape_isolation', 'preview_close_restores', 'drag_cancel_no_record', 'drag_commit_single_record', 'stale_token_rejected')
         # Core covers the seven recipe cases; the editor mode adds the preview
         # prepare-failure case (invalid draft keeps the official state).
-        V11 = @('preview_prepare_failure_keeps_official')
+        V11 = @('preview_prepare_failure_keeps_official', 'production_failed_open_atomic')
     }
     perf   = @{
         V12 = @('no_effect_zero', 'stats_valid', 'gpu_not_zero', 'interleaved', 'paused_camera', 'peak_pool', 'stress_closeup', 'artifacts', 'budget')
@@ -117,7 +121,7 @@ foreach ($mode in $modeList) {
                 $env:DSH_VFX_PERF_RUN_ID = "verify_${Configuration}_$(Get-Date -Format 'yyyyMMdd-HHmmss')"
             }
         }
-        $process = Start-Process -FilePath $exe -ArgumentList @("--verify-vfx-$mode", '--project=../..') -WorkingDirectory $workDir -PassThru -Wait -WindowStyle Hidden -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
+        $process = Start-Process -FilePath $exe -ArgumentList @("--verify-vfx-$mode", $projectArg) -WorkingDirectory $workDir -PassThru -Wait -WindowStyle Hidden -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
         $exitCode = $process.ExitCode
     } catch {
         Write-Host "VFX verify: failed to start $exe : $_"
@@ -131,7 +135,7 @@ foreach ($mode in $modeList) {
     $stderrLen = if (Test-Path $stderrPath) { (Get-Item $stderrPath).Length } else { 0 }
     $checks = @()
     foreach ($line in ($stdoutText -split "`r?`n")) {
-        if ($line -match '^VFX check id=(\S+) case=(\S+) passed=(yes|no)\s*$') {
+        if ($line -match '^VFX check id=(\S+) case=(\S+) passed=(yes|no)(?:\s+.*)?$') {
             $checks += [pscustomobject]@{ id = $Matches[1]; case = $Matches[2]; passed = ($Matches[3] -eq 'yes') }
         }
     }

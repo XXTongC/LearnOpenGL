@@ -3,9 +3,9 @@
 //
 // V12 measures the real renderer with three groups at the same simulation
 // ticks, interleaved round by round in the order ABC, BCA, CAB:
-//   A = off      : no snapshot (empty FrameExtras), the VFX additive step skips;
-//   B = body     : solar-eject core only (ribbon + sparks removed);
-//   C = full     : the unmodified Content/VFX/solar-eject.vfx.
+//   A = off      : default solar system and asteroid belt;
+//   B = body     : A plus the opaque rock on the deterministic flight;
+//   C = full     : B plus the production solar VFX host and recipe.
 // It also checks the paused-camera path (world frozen, camera rotating) and
 // the pool-full peak (32 live effects, 33rd spawn rejected).
 //
@@ -42,7 +42,21 @@
 #include "RuntimeRenderResourceState.h"
 #include "RuntimeVerificationConfig.h"
 #include "RuntimeVerificationOutcome.h"
+#include "RuntimeVerificationCapture.h"
+#include <unordered_set>
 #include "VfxSession.h"
+#include "VfxSolarHost.h"
+#include "scene/solar/SolarSystemScene.h"
+#include "scene/solar/OrbitCameraRig.h"
+#include "camera/perspectiveCamera.h"
+#include "scene/solar/SolarEjectionSource.h"
+#include "framework/scene.h"
+#include "mesh/mesh.h"
+#include "light/pointLight.h"
+#include "light/directionalLight.h"
+#include "light/spotLight.h"
+#include "light/ambientLight.h"
+#include "renderer/FrameRenderTargets.h"
 #include "../camera/camera.h"
 #include "../engine/vfx/EffectRecipe.h"
 #include "../engine/vfx/EffectWorld.h"
@@ -296,6 +310,9 @@ namespace GL_RUNTIME
 			std::uint64_t sceneGeneration{ 0 };
 			std::uint64_t frameId{ 0 };
 			double wallMs{ 0.0 };
+			double updateMs{ 0.0 };
+			double postMs{ 0.0 };
+			int bodyMeshes{ 0 };
 			// Bright-core screen coverage estimate in pixels (see
 			// estimateCoreCoveragePx); -1 / false = not measurable.
 			double coreCoveragePx{ -1.0 };
@@ -1057,91 +1074,167 @@ namespace GL_RUNTIME
 			int warmupFrames{ 8 };
 			int measuredTicks{ 16 };
 			bool sequenceOk{ false };
+			unsigned int flightSeed{ 0 };
+			Tick emitTick{ 0 };
 			std::string sequenceError;
 		};
 
-		// Runs one (round, group) sequence against the real renderer: `warmup`
-		// frames are not counted, the following `measured` frames are stored.
-		// Groups B/C drive a fresh VfxSession at the same tick sequence; group A
-		// renders with an empty FrameExtras (no snapshot -> benign skip).
-		bool runGroupSequence(
-			GLframework::AppRuntimeContext& context,
-			int group,
-			const PerfRecipes& recipes,
-			std::uint64_t generation,
-			int warmup,
-			int measured,
-			std::vector<FrameSample>& out,
-			std::string& error)
+		// Use the same generated solar system, camera, mesh group and analytic
+		// flight for all three arms. Only C runs the actual VFX session.
+		bool runGroupSequence(GLframework::AppRuntimeContext& context,
+			GL_SOLAR::SolarSystemBuildResult& build, const GL_SOLAR::FlightPlan& plan,
+			int group, std::uint64_t generation, int warmup, int measured,
+			std::vector<FrameSample>& out, std::string& error)
 		{
 			out.clear();
 			const int total = warmup + measured;
-			if (group == 0)
+			const GL_SOLAR::SolarFlight flight(plan);
+			auto rock = group == 1 ? makeSolarEjectionRockMesh(build, plan.referenceGroup) : nullptr;
+			VfxSolarHost host;
+			GL_SOLAR::EjectionSettings settings{};
+			settings.present = true;
+			settings.enabled = true;
+			settings.seed = static_cast<int>(plan.seed);
+			settings.fallProbability = 1.0f;
+			settings.savedTick = plan.emitTick;
+			settings.savedTickExplicit = true;
+			build.simulationTimeSeconds = 0.0f;
+			if (group == 2)
 			{
-				for (int frame = 0; frame < total; ++frame)
-				{
-					FrameExtras empty{};
-					empty.sceneGeneration = generation;
-					empty.frameId = generation * 100000ull + static_cast<std::uint64_t>(frame + 1);
-					const FrameSample sample = renderFrame(context, &empty);
-					if (frame >= warmup) out.push_back(sample);
-				}
-				return true;
+				const auto applied = host.applySceneState(settings, build, true, 0.0, 1337);
+				if (!applied) { error = applied.error.toString(); return false; }
 			}
-			const std::shared_ptr<const EffectRecipe>& recipe = (group == 1) ? recipes.body : recipes.full;
-			const std::string key = (group == 1) ? "verify:perf-body" : "verify:perf-full";
-			// Fixed per-group seed: the content at a given tick must be identical
-			// in every round regardless of the round or the position in the order.
-			const std::uint32_t seed = (group == 1) ? 0x0B0D5EEDu : 0xF0115EEDu;
-			VfxSession session;
-			PreparedVfx prepared{};
-			prepared.recipes = { recipe };
-			prepared.fromScene = false;
-			session.adopt(std::move(prepared), generation);
-			const Result<EffectId> spawned = session.spawn(makeDesc(recipe, seed, key));
-			if (!spawned)
-			{
-				error = "spawn failed: " + spawned.error.toString();
-				return false;
-			}
-			const EffectId id = spawned.value;
+			if (group == 1 && !rock) { error = "rock mesh unavailable"; return false; }
+			glFinish(); // drain the previous group before the warmup
 			for (Tick tick = 0; tick < total; ++tick)
 			{
-				const Result<void> stepped = session.step(tick, { frameFor(id, tick, key) });
-				if (!stepped)
+				const auto frameStart = Clock::now();
+				build.simulationTimeSeconds = static_cast<float>(secondsFromTick(plan.emitTick + tick));
+				GL_SOLAR::advanceSolarBodies(build, 0.0f);
+				GL_SOLAR::prepareSolarBelt(build, context.cameraLights.camera);
+				const auto updateStart = Clock::now();
+				const auto frameId = generation * 100000ull + static_cast<std::uint64_t>(tick + 1);
+				FrameExtras extras{};
+				extras.sceneGeneration = generation;
+				extras.frameId = frameId;
+				if (group == 1)
 				{
-					error = "step(" + std::to_string(tick) + ") failed: " + stepped.error.toString();
-					return false;
+					const auto pos = flight.bodyPosition(plan.emitTick + tick);
+					if (!pos) { error = pos.error.toString(); return false; }
+					rock->setPosition(glm::vec3(pos.value.x, pos.value.y, pos.value.z));
+					rock->setScale(glm::vec3(static_cast<float>(plan.bodyScale)));
+					extras.extraMeshes.push_back(rock);
 				}
-				const FrameExtras extras = session.freeze(generation * 100000ull + static_cast<std::uint64_t>(tick + 1));
-				const FrameSample sample = renderFrame(context, &extras);
+				else if (group == 2)
+				{
+					// The host clock is anchored at savedTick, use relative seconds.
+					const float solarSeconds = build.simulationTimeSeconds;
+					build.simulationTimeSeconds = static_cast<float>(secondsFromTick(tick));
+					host.advance(build, true, &context);
+					build.simulationTimeSeconds = solarSeconds;
+					const auto* frozen = host.beginFrame(frameId);
+					if (!frozen) { error = "flight did not produce a frozen frame"; return false; }
+					extras = *frozen;
+				}
+				const auto updateEnd = Clock::now();
+				FrameSample sample = renderFrame(context, &extras);
+				const auto postStart = Clock::now();
+				RuntimeFrameRenderResourceAdapter::resolveSceneColor(context.renderResources);
+				RuntimeFrameRenderResourceAdapter::renderBloom(context.renderResources, context.profiles.postProcessSettings());
+				const auto& targets = context.renderResources.frameRenderTargets();
+				RuntimeFrameRenderResourceAdapter::renderScreenComposite(context.renderResources,
+					context.profiles.postProcessSettings(), targets.getWidth(), targets.getHeight());
+				const auto end = Clock::now();
+				sample.updateMs = std::chrono::duration<double, std::milli>(updateEnd - updateStart).count();
+				sample.postMs = std::chrono::duration<double, std::milli>(end - postStart).count();
+				sample.wallMs = std::chrono::duration<double, std::milli>(end - frameStart).count();
+				sample.bodyMeshes = static_cast<int>(extras.extraMeshes.size());
+				sample.viewportWidth = targets.getWidth();
+				sample.viewportHeight = targets.getHeight();
 				if (tick >= warmup) out.push_back(sample);
+			}
+			glFinish();
+			const auto& targets = context.renderResources.frameRenderTargets();
+			const char* names[] = { "off", "body", "full" };
+			if (!RuntimeVerificationCapture::captureDefaultFramebuffer(
+				std::string("out/vfx_perf_solar_") + names[group] + ".ppm",
+				targets.getWidth(), targets.getHeight()))
+			{
+				error = "failed to capture measured solar scene";
+				return false;
 			}
 			return true;
 		}
 
-		bool runInterleaved(GLframework::AppRuntimeContext& context, const PerfRecipes& recipes, PerfMeasurement& out)
+		bool runInterleaved(GLframework::AppRuntimeContext& context, const PerfRecipes&, PerfMeasurement& out)
 		{
-			// Round 0: ABC, round 1: BCA, round 2: CAB.
-			const int order[PerfMeasurement::kRounds][PerfMeasurement::kGroups] = { { 0, 1, 2 }, { 1, 2, 0 }, { 2, 0, 1 } };
-			for (int round = 0; round < PerfMeasurement::kRounds; ++round)
+			const auto oldScene = context.renderResources.sceneOffScreen();
+			const auto oldLights = context.cameraLights;
+			auto scene = std::make_shared<GLframework::Scene>();
+			GL_SOLAR::SolarSystemBuildOptions options{};
+			options.beltEnabled = true;
+			auto build = GL_SOLAR::buildSolarSystem(*context.renderResources.renderer(), *scene, options);
+			const auto belt = snapshotBeltFromBuild(build);
+			GL_SOLAR::EjectionParameters parameters{};
+			parameters.fallProbability = 1.0f;
+			GL_SOLAR::FlightPlan plan{};
+			for (unsigned int seed = 2468; seed < 2568; ++seed)
 			{
-				for (int position = 0; position < PerfMeasurement::kGroups; ++position)
+				parameters.seed = seed;
+				const auto planned = GL_SOLAR::SolarEjectionSource(parameters, 0).plan(0, belt);
+				if (planned && planned.value.durationTicks >= out.warmupFrames + out.measuredTicks)
 				{
-					const int group = order[round][position];
-					const std::uint64_t generation = static_cast<std::uint64_t>(round * PerfMeasurement::kGroups + position + 1);
-					std::string error;
-					if (!runGroupSequence(context, group, recipes, generation, out.warmupFrames, out.measuredTicks, out.samples[group][round], error))
-					{
-						out.sequenceError = "round " + std::to_string(round) + " order " + out.order[round] + " group "
-							+ std::string(1, static_cast<char>('A' + group)) + ": " + error;
-						out.sequenceOk = false;
-						return false;
-					}
+					plan = planned.value;
+					break;
 				}
 			}
-			out.sequenceOk = true;
-			return true;
+			if (build.asteroidCount != 1200 || plan.durationTicks < out.warmupFrames + out.measuredTicks)
+			{
+				out.sequenceError = "could not prepare 1200-rock belt and a complete measured flight";
+				return false;
+			}
+			out.flightSeed = plan.seed;
+			out.emitTick = plan.emitTick;
+			context.renderResources.sceneOffScreen() = scene;
+			auto sun = std::make_shared<GLframework::PointLight>();
+			sun->setPosition({0, 0, 0});
+			sun->setColor({6.0f, 5.76f, 5.40f});
+			sun->setK(0.0f, 0.0f, 1.0f);
+			context.cameraLights.pointLights.assign(1, sun);
+			const float dirIntensity = oldLights.dirLight->getIntensity();
+			const bool dirShadow = oldLights.dirLight->getCastShadow();
+			const float spotIntensity = oldLights.spotLight->getIntensity();
+			const auto ambientColor = oldLights.ambientLight->getColor();
+			const float ambientIntensity = oldLights.ambientLight->getIntensity();
+			oldLights.dirLight->setIntensity(0.0f);
+			oldLights.dirLight->setCastShadow(false);
+			oldLights.spotLight->setIntensity(0.0f);
+			oldLights.ambientLight->setColor({0.32f, 0.32f, 0.36f});
+			oldLights.ambientLight->setIntensity(1.0f);
+			sun->setIntensity(1.0f);
+			sun->setSpecularIntensity(0.0f);
+
+			const int order[PerfMeasurement::kRounds][PerfMeasurement::kGroups] = { { 0, 1, 2 }, { 1, 2, 0 }, { 2, 0, 1 } };
+			bool ok = true;
+			for (int round = 0; round < PerfMeasurement::kRounds && ok; ++round)
+			{
+				for (int position = 0; position < PerfMeasurement::kGroups && ok; ++position)
+				{
+					const int group = order[round][position];
+					const auto generation = static_cast<std::uint64_t>(round * PerfMeasurement::kGroups + position + 1);
+					ok = runGroupSequence(context, build, plan, group, generation,
+						out.warmupFrames, out.measuredTicks, out.samples[group][round], out.sequenceError);
+				}
+			}
+			context.renderResources.sceneOffScreen() = oldScene;
+			context.cameraLights = oldLights;
+			oldLights.dirLight->setIntensity(dirIntensity);
+			oldLights.dirLight->setCastShadow(dirShadow);
+			oldLights.spotLight->setIntensity(spotIntensity);
+			oldLights.ambientLight->setColor(ambientColor);
+			oldLights.ambientLight->setIntensity(ambientIntensity);
+			out.sequenceOk = ok;
+			return ok;
 		}
 
 		void checkNoEffect(const PerfMeasurement& m, CaseLog& log)
@@ -1168,6 +1261,8 @@ namespace GL_RUNTIME
 		void checkStatsValid(const PerfMeasurement& m, CaseLog& log, int& peakActive)
 		{
 			int fullFrames = 0;
+			int visibleFrames = 0;
+			int bothChannels = 0;
 			int bodyFrames = 0;
 			for (int round = 0; round < PerfMeasurement::kRounds; ++round)
 			{
@@ -1175,28 +1270,42 @@ namespace GL_RUNTIME
 				{
 					++fullFrames;
 					peakActive = std::max(peakActive, s.activeEffects);
-					log.require(s.executed && !s.skipped, "full frame must execute VFX (skip=" + s.skipReason + ", error=" + s.errorCode + ")");
+					log.require(s.bodyMeshes == 1, "full frame must have the same opaque rock");
 					log.require(s.errorCode == "None", "full frame must report errorCode None, got " + s.errorCode);
 					log.require(s.depthValid, "full frame must carry a valid same-view depth buffer");
 					log.require(!s.deferredPath, "full frame must take the forward path, not the deferred one");
-					log.require(s.activeEffects >= 1, "full frame must report at least one active effect");
-					log.require(s.visibleEffects >= 1, "full frame must report at least one visible effect");
-					log.require(s.drawCalls > 0 && s.ribbonDrawCalls > 0 && s.spriteDrawCalls > 0, "full frame must issue ribbon and sprite draws");
-					log.require(s.ribbonTriangles > 0 && s.ribbonVertices > 0, "full frame must produce ribbon geometry");
-					log.require(s.spriteInstances > 0, "full frame must produce sprite instances (core + sparks)");
+					log.require(s.activeEffects == 1, "full frame must report the one active flight");
+					if (s.visibleEffects == 0)
+					{
+						log.require(s.skipped && !s.executed && s.skipReason == "NoContent"
+							&& s.coreCoverageValid && s.coreCoveragePx == 0.0 && s.drawCalls == 0
+							&& s.uploadedBytes == 0 && !s.gpuTimingPending,
+							"offscreen flight must skip all VFX drawing and uploads");
+						continue;
+					}
+					++visibleFrames;
+					log.require(s.executed && !s.skipped, "visible flight must execute VFX");
+					log.require(s.drawCalls > 0, "visible frame must issue an additive draw");
+					log.require((s.ribbonDrawCalls > 0) == (s.ribbonTriangles > 0 && s.ribbonVertices > 0),
+						"ribbon draw and geometry counts must agree");
+					log.require((s.spriteDrawCalls > 0) == (s.spriteInstances > 0),
+						"sprite draw and instance counts must agree");
+					if (s.ribbonDrawCalls > 0 && s.spriteDrawCalls > 0) ++bothChannels;
 					log.require(s.historyPoints > 0, "full frame must report history points");
 					log.require(s.sceneGeneration != 0 && s.frameId != 0, "full frame must carry scene generation and frame id");
 				}
 				for (const FrameSample& s : m.samples[1][round])
 				{
 					++bodyFrames;
-					log.require(s.executed && !s.skipped, "body frame must execute VFX (skip=" + s.skipReason + ", error=" + s.errorCode + ")");
+					log.require(!s.executed && s.skipped && s.skipReason == "NoSnapshot", "body-only frame must skip the VFX pass");
 					log.require(s.errorCode == "None", "body frame must report errorCode None, got " + s.errorCode);
-					log.require(s.drawCalls > 0, "body frame must issue the core billboard draw");
-					log.require(s.ribbonDrawCalls == 0 && s.ribbonTriangles == 0 && s.ribbonVertices == 0, "body frame (core only) must have no ribbon");
-					log.require(s.spriteInstances >= 1 && s.spriteDrawCalls > 0, "body frame must draw the core billboard as a sprite");
+					log.require(s.drawCalls == 0 && s.bodyMeshes == 1, "body frame must contain exactly one opaque rock and zero VFX draws");
+					log.require(s.ribbonDrawCalls == 0 && s.ribbonTriangles == 0 && s.ribbonVertices == 0, "body frame must have no ribbon");
+					log.require(s.spriteInstances == 0 && s.spriteDrawCalls == 0 && !s.gpuTimingPending, "body frame must have no sprites or VFX timer");
 				}
 			}
+			log.require(bothChannels > fullFrames / 2, "a majority of frames must exercise both additive channels");
+			log.require(visibleFrames > fullFrames / 2, "a majority of the measured flight must be visible");
 			log.require(fullFrames == PerfMeasurement::kRounds * m.measuredTicks, "full frames expected " + std::to_string(PerfMeasurement::kRounds * m.measuredTicks) + ", got " + std::to_string(fullFrames));
 			log.require(bodyFrames == PerfMeasurement::kRounds * m.measuredTicks, "body frames expected " + std::to_string(PerfMeasurement::kRounds * m.measuredTicks) + ", got " + std::to_string(bodyFrames));
 		}
@@ -1206,6 +1315,7 @@ namespace GL_RUNTIME
 		void checkGpuTiming(const PerfMeasurement& m, CaseLog& log, int& availableFrames, int& totalFrames, double& medianMs, std::uint64_t& sourceFrameId, std::string& text)
 		{
 			std::vector<double> gpuTimes;
+			std::unordered_set<std::uint64_t> completedFrames;
 			availableFrames = 0;
 			totalFrames = 0;
 			sourceFrameId = 0;
@@ -1221,7 +1331,7 @@ namespace GL_RUNTIME
 						if (s.gpuSourceFrameId != 0 && std::isfinite(s.gpuTimeMs))
 						{
 							++availableFrames;
-							gpuTimes.push_back(s.gpuTimeMs);
+							if (completedFrames.insert(s.gpuSourceFrameId).second) gpuTimes.push_back(s.gpuTimeMs);
 							sourceFrameId = s.gpuSourceFrameId;
 						}
 					}
@@ -1260,8 +1370,7 @@ namespace GL_RUNTIME
 			double dbaP95{ 0.0 };
 			double dbaMin{ 0.0 };
 			double dbaMax{ 0.0 };
-			// Whole-frame increment C - A (full VFX vs. VFX off): the
-			// "整帧 P95 增量" of 05-issues.md:22.
+			// Whole-scene increment C - A (including the additional rock).
 			double dcaMedian{ 0.0 };
 			double dcaP95{ 0.0 };
 			double dcaMin{ 0.0 };
@@ -1620,9 +1729,17 @@ namespace GL_RUNTIME
 			// core stays at the screen centre at a view depth of 2.0 (see the
 			// tick loop below). This keeps the bright core and the ribbon
 			// close to the lens for the whole sequence.
+			EffectRecipe stressRecipe = *recipes.full;
+			stressRecipe.id = "solar-eject-closeup-stress";
+			stressRecipe.core->diameter = 0.6f;
+			stressRecipe.core->minPixels = 0.0f;
+			stressRecipe.core->maxPixels = 0.0f;
+			const auto valid = validateRecipe(stressRecipe);
+			if (!valid) { out.error = valid.error.toString(); return false; }
+			const auto stressRecipePtr = std::make_shared<const EffectRecipe>(std::move(stressRecipe));
 			VfxSession session;
 			PreparedVfx prepared{};
-			prepared.recipes = { recipes.full };
+			prepared.recipes = { stressRecipePtr };
 			prepared.fromScene = false;
 			session.adopt(std::move(prepared), generation);
 			const std::uint32_t seeds[4] = { 0x511u, 0x522u, 0x533u, 0x544u };
@@ -1630,7 +1747,7 @@ namespace GL_RUNTIME
 			ids.reserve(4);
 			for (int index = 0; index < 4; ++index)
 			{
-				const Result<EffectId> spawned = session.spawn(makeDesc(recipes.full, seeds[index], ""));
+				const Result<EffectId> spawned = session.spawn(makeDesc(stressRecipePtr, seeds[index], ""));
 				if (!spawned)
 				{
 					out.error = "stress spawn " + std::to_string(index) + " failed: " + spawned.error.toString();
@@ -1734,6 +1851,7 @@ namespace GL_RUNTIME
 			out.coreCoveragePxMedian = medianOf(coverage);
 			out.coreCoveragePxMax = coverage.empty() ? 0.0 : *std::max_element(coverage.begin(), coverage.end());
 			out.coreCoverageViewportPctMedian = medianOf(coveragePct);
+			log.require(out.coreCoverageViewportPctMedian >= 1.0, "stress sample must cover at least 1% of the viewport by projected core area");
 			summary = "stressCloseup: cameraDistance=2.0 activeEffects=4 visibleMin=" + std::to_string(out.minVisible) + " visibleMax=" + std::to_string(out.maxVisible)
 				+ " ribbonTrianglesMedian=" + std::to_string(out.ribbonTrianglesMedian) + " spriteInstancesMedian=" + std::to_string(out.spriteInstancesMedian)
 				+ " coreCoveragePxMedian=" + fmtFixed(out.coreCoveragePxMedian, 1) + " coreCoveragePxMax=" + fmtFixed(out.coreCoveragePxMax, 1)
@@ -1780,7 +1898,7 @@ namespace GL_RUNTIME
 			return std::isfinite(value) ? fmtFixed(value, precision) : std::string("n/a");
 		}
 
-		const char* kSampleCsvHeader = "round,order,group,groupName,tick,sceneGeneration,frameId,executed,skipped,skipReason,errorCode,activeEffects,visibleEffects,historyPoints,dropped,ribbonVertices,ribbonTriangles,ribbonDrawCalls,spriteInstances,spriteDrawCalls,drawCalls,uploadedBytes,cpuBuildMs,cpuUploadMs,cpuDrawMs,gpuTimingAvailable,gpuTimingPending,gpuTimeMs,gpuSourceFrameId,wallMs,coreCoveragePxEst,coreCoverageNote,viewportWidth,viewportHeight\n";
+		const char* kSampleCsvHeader = "round,order,group,groupName,tick,sceneGeneration,frameId,executed,skipped,skipReason,errorCode,activeEffects,visibleEffects,historyPoints,dropped,ribbonVertices,ribbonTriangles,ribbonDrawCalls,spriteInstances,spriteDrawCalls,drawCalls,uploadedBytes,cpuBuildMs,cpuUploadMs,cpuDrawMs,gpuTimingAvailable,gpuTimingPending,gpuTimeMs,gpuSourceFrameId,wallMs,updateMs,postMs,bodyMeshes,coreCoveragePxEst,coreCoverageNote,viewportWidth,viewportHeight\n";
 		const char* kStressCsvHeader = "frame,tick,sceneGeneration,frameId,executed,errorCode,activeEffects,visibleEffects,historyPoints,ribbonVertices,ribbonTriangles,ribbonDrawCalls,spriteInstances,spriteDrawCalls,drawCalls,uploadedBytes,cpuBuildMs,cpuUploadMs,cpuDrawMs,gpuTimingAvailable,gpuTimingPending,gpuTimeMs,gpuSourceFrameId,wallMs,coreCoveragePxEst,coreCoverageNote,viewportWidth,viewportHeight\n";
 
 		std::string sampleCsvRow(int round, int group, const FrameSample& s, int simulationTick)
@@ -1796,7 +1914,8 @@ namespace GL_RUNTIME
 				<< s.uploadedBytes << ',' << csvNumber(s.cpuBuildMs, 4) << ',' << csvNumber(s.cpuUploadMs, 4) << ',' << csvNumber(s.cpuDrawMs, 4) << ','
 				<< (s.gpuTimingAvailable ? "yes" : "no") << ',' << (s.gpuTimingPending ? "yes" : "no") << ','
 				<< (s.gpuTimingAvailable ? csvNumber(s.gpuTimeMs, 4) : std::string("n/a")) << ',' << (s.gpuTimingAvailable ? s.gpuSourceFrameId : 0ull) << ','
-				<< csvNumber(s.wallMs, 4) << ','
+				<< csvNumber(s.wallMs, 4) << ',' << csvNumber(s.updateMs, 4) << ','
+				<< csvNumber(s.postMs, 4) << ',' << s.bodyMeshes << ','
 				<< (s.coreCoverageValid ? csvNumber(s.coreCoveragePx, 1) : std::string("n/a")) << ',' << (s.coreCoverageValid ? "estimate" : "n/a") << ','
 				<< s.viewportWidth << ',' << s.viewportHeight << '\n';
 			return row.str();
@@ -1924,15 +2043,16 @@ namespace GL_RUNTIME
 			output << "measured_ticks=" << m.measuredTicks << "\n";
 			output << "total_frames_per_group=" << (m.warmupFrames + m.measuredTicks) << "\n";
 			output << "tick_sequence=fixed 1/60 s ticks 0.." << (m.warmupFrames + m.measuredTicks - 1) << ", measured ticks " << m.warmupFrames << ".." << (m.warmupFrames + m.measuredTicks - 1) << "\n";
-			output << "camera=orbit yaw=0.000 rad distance=7.5 height=0.6 (fixed for every interleaved frame)\n";
-			output << "seeds=body:0x0B0D5EED,full:0xF0115EED\n";
-      output << "stress_case=V12 stress_closeup: tracking close-up camera (position=emitter+(0,0,2.0), looking along -z at the emitter, view depth=2.0), 4 full effects, seeds=0x511,0x522,0x533,0x544, warmup_frames=" << stress.warmupFrames << ", measured_ticks=" << stress.measuredTicks << "\n";
+			output << "camera=solar orbit yaw=90deg pitch=34deg distance=300 fov=45 far=6000; solar belt=1200\n";
+			output << "flight_seed=" << m.flightSeed << " emit_tick=" << m.emitTick << "\n";
+      output << "stress_case=V12 stress_closeup: tracking close-up camera (position=emitter+(0,0,2.0), looking along -z at the emitter, view depth=2.0), 4 synthetic effects (core diameter=0.6, pixel clamp off), seeds=0x511,0x522,0x533,0x544, warmup_frames=" << stress.warmupFrames << ", measured_ticks=" << stress.measuredTicks << "\n";
 			output << "gl_renderer=" << gl.renderer << "\n";
 			output << "gl_vendor=" << gl.vendor << "\n";
 			output << "viewport=" << gl.viewportWidth << "x" << gl.viewportHeight << "\n";
 			output << "viewport_source=glGetIntegerv(GL_VIEWPORT) read at report time\n";
 			output << "viewport_note=actual verification window; 05-issues.md reference condition is 1920x1080 on a discrete GPU\n";
-			output << "gpu_timing=GL_TIME_ELAPSED query inside VfxRenderer (always on); a value is reported only when the query completed, otherwise n/a (never a fabricated zero)\n";
+			output << "gpu_timing=" << (envFlag("DSH_VFX_PERF_NO_GPU_QUERY") ? "disabled" : "GL_TIME_ELAPSED") << "; n/a until completed\n";
+			output << "wall_clock_scope=solar update + VFX update/freeze + scene render + resolve + bloom + composite; CPU submission, no swap or UI\n";
 			output << "core_coverage=estimate: sum of projected core discs (pi*r_px^2) using the VfxViewBuilder core radius rule (geometric radius, minPixels floor scaled by radiance coverage, maxPixels cap) and the camera view-projection/viewport height; overlaps double-counted, glow falloff excluded; n/a when no snapshot or no viewport\n";
 			output << "budget_cpu_update_build_median_ms=" << fmtFixed(budget.cpuTargetMs, 2) << "\n";
 			output << "budget_frame_p95_increment_ms=" << fmtFixed(budget.frameP95TargetMs, 2) << "\n";
@@ -2037,14 +2157,26 @@ namespace GL_RUNTIME
 			const CameraPose saved = saveCameraPose(context.cameraLights.camera);
 			// Fixed viewing pose for every interleaved frame: the effect path
 			// around the origin stays inside the view.
-			placeOrbitCamera(context.cameraLights.camera, 0.0f, 7.5f, 0.6f);
+			auto& camera = *context.cameraLights.camera;
+			const float oldFar = camera.mFar;
+			auto* perspective = dynamic_cast<PerspectiveCamera*>(&camera);
+			const float oldFov = perspective ? perspective->mFovy : 45.0f;
+			camera.mFar = 6000.0f;
+			if (perspective) perspective->mFovy = 45.0f;
+			GL_SOLAR::OrbitCameraRig rig{};
+			rig.distance = 300.0f;
+			GL_SOLAR::applyRigToCamera(rig, camera);
+			context.renderResources.renderer()->setVfxGpuTimingEnabled(!envFlag("DSH_VFX_PERF_NO_GPU_QUERY"));
 			const bool sequenceRan = runInterleaved(context, recipes, measurement);
+			context.renderResources.renderer()->setVfxGpuTimingEnabled(true);
+			camera.mFar = oldFar;
+			if (perspective) perspective->mFovy = oldFov;
 			restoreCameraPose(context.cameraLights.camera, saved);
 			if (!sequenceRan)
 			{
 				measurement.sequenceOk = false;
 			}
-			timing = summarizeTiming(measurement);
+			if (measurement.sequenceOk) timing = summarizeTiming(measurement);
 		}
 		else
 		{
@@ -2053,7 +2185,7 @@ namespace GL_RUNTIME
 
 		{
 			CaseLog log{};
-			if (!canRender)
+			if (!canRender || !measurement.sequenceOk)
 			{
 				log.require(false, "cannot run V12 measurements: " + measurement.sequenceError);
 			}
@@ -2066,7 +2198,7 @@ namespace GL_RUNTIME
 		{
 			CaseLog log{};
 			int peakActive = 0;
-			if (!canRender)
+			if (!canRender || !measurement.sequenceOk)
 			{
 				log.require(false, "cannot run V12 measurements: " + measurement.sequenceError);
 			}
@@ -2079,7 +2211,7 @@ namespace GL_RUNTIME
 		}
 		{
 			CaseLog log{};
-			if (!canRender)
+			if (!canRender || !measurement.sequenceOk)
 			{
 				log.require(false, "cannot run V12 measurements: " + measurement.sequenceError);
 			}
@@ -2092,7 +2224,7 @@ namespace GL_RUNTIME
 		{
 			CaseLog log{};
 			std::string summary;
-			if (!canRender)
+			if (!canRender || !measurement.sequenceOk)
 			{
 				log.require(false, "cannot run V12 measurements: " + measurement.sequenceError);
 			}
@@ -2170,9 +2302,17 @@ namespace GL_RUNTIME
 		budget.measured = canRender && measurement.sequenceOk;
 		if (budget.measured)
 		{
-			budget.cpuMedianMs = timing.dcbMedian;
+			std::vector<double> updateBuild;
+			for (int round = 0; round < PerfMeasurement::kRounds; ++round)
+				for (int t = 0; t < measurement.measuredTicks; ++t)
+				{
+					const auto& c = measurement.samples[2][round][t];
+					const auto& b = measurement.samples[1][round][t];
+					updateBuild.push_back(c.updateMs + c.cpuBuildMs - b.updateMs);
+				}
+			budget.cpuMedianMs = medianOf(updateBuild);
 			budget.cpuWithin = budget.cpuMedianMs <= budget.cpuTargetMs;
-			budget.frameP95Ms = timing.dcaP95;
+			budget.frameP95Ms = timing.dcbP95;
 			budget.frameP95Within = budget.frameP95Ms <= budget.frameP95TargetMs;
 			budget.gpuMeasured = gpuAvailableFrames > 0;
 			budget.gpuMedianMs = gpuMedianMs;

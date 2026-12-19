@@ -104,9 +104,8 @@ namespace GL_RUNTIME
 		GL_VFX::Result<Tick> previewStartTick(
 			const GL_SOLAR::EjectionSettings& effective,
 			const GL_SOLAR::BeltSnapshot& belt,
-			double simulationSeconds)
+			Tick simTick, PreviewMode mode)
 		{
-			const Tick simTick = GL_VFX::tickFromSeconds(simulationSeconds);
 			const GL_SOLAR::EjectionParameters params = previewParameters(effective);
 
 			GL_SOLAR::SolarEjectionSource source(params, simTick);
@@ -142,11 +141,13 @@ namespace GL_RUNTIME
 			{
 				return GL_VFX::Result<Tick>::success(plan.emitTick);
 			}
-			if (simTick < plan.retireTick())
+			// A drag can inspect residual particles. Outcome previews need a
+			// live body to follow, so skip a tail-only interval.
+			if (simTick < (mode == PreviewMode::Edit ? plan.retireTick() : plan.endTick()))
 			{
 				return GL_VFX::Result<Tick>::success(simTick);
 			}
-			// The current period has retired: preview the next period's flight
+			// Preview the next period's flight
 			// from its emit tick.
 			const std::uint64_t nextIndex = plan.periodIndex + 1;
 			// Overflow-safe next period base (MSVC has no __int128).
@@ -190,6 +191,7 @@ namespace GL_RUNTIME
 		GL_SOLAR::EjectionSettings draft{};
 		Tick anchorTick{ 0 };
 		Tick previewTick{ 0 };
+		Tick previewOriginTick{ 0 };
 		double previewSeconds{ 0.0 };
 	};
 
@@ -232,7 +234,7 @@ namespace GL_RUNTIME
 		{
 			return GL_VFX::Result<PreviewToken>::failure(valid.error);
 		}
-		const GL_VFX::Result<Tick> anchor = previewStartTick(effective, belt, simulationSeconds);
+		const GL_VFX::Result<Tick> anchor = previewStartTick(effective, belt, VfxSolarHost::instance().tickAt(simulationSeconds), mode);
 		if (!anchor)
 		{
 			return GL_VFX::Result<PreviewToken>::failure(anchor.error);
@@ -241,14 +243,15 @@ namespace GL_RUNTIME
 		// Build the candidate preview host in a fresh instance; only swap it in
 		// once the state was applied and the current period replayed.
 		std::unique_ptr<VfxSolarHost> candidate = std::make_unique<VfxSolarHost>();
-		const GL_VFX::Result<void> applied = candidate->applyPreviewState(
-			effective, belt, true, GL_VFX::secondsFromTick(anchor.value));
+		const GL_VFX::Result<void> applied = candidate->applyPreviewStateAtTick(
+			effective, belt, true, anchor.value);
 		if (!applied)
 		{
 			return GL_VFX::Result<PreviewToken>::failure(applied.error);
 		}
 
 		// An outcome or edit preview restarts the preview generation.
+		candidate->copyBodyMeshesFrom(VfxSolarHost::instance());
 		impl.host = std::move(candidate);
 		++impl.previewGeneration;
 		impl.active = true;
@@ -261,7 +264,8 @@ namespace GL_RUNTIME
 		impl.baseline = GL_SOLAR::EjectionSettings{};
 		impl.anchorTick = anchor.value;
 		impl.previewTick = anchor.value;
-		impl.previewSeconds = GL_VFX::secondsFromTick(anchor.value);
+		impl.previewOriginTick = anchor.value;
+		impl.previewSeconds = 0.0;
 		impl.token = PreviewToken{};
 		impl.token.sceneGeneration = sceneGeneration;
 		impl.token.previewGeneration = impl.previewGeneration;
@@ -306,7 +310,7 @@ namespace GL_RUNTIME
 		{
 			return GL_VFX::Result<PreviewToken>::failure(valid.error);
 		}
-		const GL_VFX::Result<Tick> anchor = previewStartTick(effective, belt, simulationSeconds);
+		const GL_VFX::Result<Tick> anchor = previewStartTick(effective, belt, VfxSolarHost::instance().tickAt(simulationSeconds), PreviewMode::Edit);
 		if (!anchor)
 		{
 			return GL_VFX::Result<PreviewToken>::failure(anchor.error);
@@ -324,7 +328,8 @@ namespace GL_RUNTIME
 		impl.draft = effective;
 		impl.anchorTick = anchor.value;
 		impl.previewTick = anchor.value;
-		impl.previewSeconds = GL_VFX::secondsFromTick(anchor.value);
+		impl.previewOriginTick = anchor.value;
+		impl.previewSeconds = 0.0;
 		impl.token = PreviewToken{};
 		impl.token.sceneGeneration = sceneGeneration;
 		impl.token.previewGeneration = impl.previewGeneration;
@@ -362,17 +367,19 @@ namespace GL_RUNTIME
 		// Replay the temporary draft at the drag's anchored tick in a fresh
 		// preview generation without recording anything.
 		std::unique_ptr<VfxSolarHost> candidate = std::make_unique<VfxSolarHost>();
-		const GL_VFX::Result<void> applied = candidate->applyPreviewState(
-			effective, impl.belt, true, GL_VFX::secondsFromTick(impl.anchorTick));
+		const GL_VFX::Result<void> applied = candidate->applyPreviewStateAtTick(
+			effective, impl.belt, true, impl.anchorTick);
 		if (!applied)
 		{
 			return GL_VFX::Result<PreviewToken>::failure(applied.error);
 		}
+		candidate->copyBodyMeshesFrom(VfxSolarHost::instance());
 		impl.host = std::move(candidate);
 		++impl.previewGeneration;
 		impl.draft = effective;
 		impl.previewTick = impl.anchorTick;
-		impl.previewSeconds = GL_VFX::secondsFromTick(impl.anchorTick);
+		impl.previewOriginTick = impl.anchorTick;
+		impl.previewSeconds = 0.0;
 		impl.previewing = true;
 		impl.token.previewGeneration = impl.previewGeneration;
 		impl.token.hostGeneration = VfxSolarHost::instance().generation();
@@ -466,7 +473,8 @@ namespace GL_RUNTIME
 			return;
 		}
 		impl.previewSeconds += deltaSeconds;
-		const Tick next = GL_VFX::tickFromSeconds(impl.previewSeconds);
+		const Tick elapsed = GL_VFX::tickFromSeconds(impl.previewSeconds);
+		const Tick next = elapsed > INT64_MAX - impl.previewOriginTick ? INT64_MAX : impl.previewOriginTick + elapsed;
 		if (next <= impl.previewTick)
 		{
 			return;
@@ -489,19 +497,22 @@ namespace GL_RUNTIME
 			if (impl.host->advancePreviewTo(tick))
 			{
 				impl.previewTick = tick;
-				impl.previewSeconds = GL_VFX::secondsFromTick(tick);
+				impl.previewOriginTick = tick;
+				impl.previewSeconds = 0.0;
 			}
 			return;
 		}
 		// Rewind: rebuild the current period at the requested tick.
 		std::unique_ptr<VfxSolarHost> candidate = std::make_unique<VfxSolarHost>();
-		if (candidate->applyPreviewState(impl.draft, impl.belt, true, GL_VFX::secondsFromTick(tick)))
+		if (candidate->applyPreviewStateAtTick(impl.draft, impl.belt, true, tick))
 		{
+			candidate->copyBodyMeshesFrom(VfxSolarHost::instance());
 			impl.host = std::move(candidate);
 			++impl.previewGeneration;
 			impl.token.previewGeneration = impl.previewGeneration;
 			impl.previewTick = tick;
-			impl.previewSeconds = GL_VFX::secondsFromTick(tick);
+			impl.previewOriginTick = tick;
+			impl.previewSeconds = 0.0;
 		}
 	}
 
@@ -569,6 +580,7 @@ namespace GL_RUNTIME
 		impl.draft = GL_SOLAR::EjectionSettings{};
 		impl.anchorTick = 0;
 		impl.previewTick = 0;
+		impl.previewOriginTick = 0;
 		impl.previewSeconds = 0.0;
 		if (impl.officialFrozen)
 		{

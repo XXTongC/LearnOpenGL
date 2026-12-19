@@ -290,6 +290,7 @@ namespace GL_VFX
 		GLuint spriteInstanceVbo{ 0 };
 		GLsizeiptr spriteInstanceCapacity{ 0 };
 
+		bool gpuTimingEnabled{ true };
 		TimerSlot timers[kTimerSlotCount]{};
 		bool hasGpuTime{ false };
 		double lastGpuTimeMs{ 0.0 };
@@ -356,6 +357,8 @@ namespace GL_VFX
 			glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(offsetof(RibbonVertex, linearColor)));
 			glEnableVertexAttribArray(4);
 			glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(offsetof(RibbonVertex, coverage)));
+			glEnableVertexAttribArray(5);
+			glVertexAttribPointer(5, 2, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(offsetof(RibbonVertex, endDistance)));
 		}
 
 		// Sprite VAO: a static unit quad on attribute 0 and per-instance data
@@ -547,6 +550,11 @@ namespace GL_VFX
 		impl.backendError.clear();
 	}
 
+	void VfxRenderer::setGpuTimingEnabled(bool enabled)
+	{
+		mImpl->gpuTimingEnabled = enabled;
+	}
+
 	bool VfxRenderer::backendReady() const
 	{
 		return mImpl->backendState == Impl::BackendState::Ready;
@@ -625,8 +633,8 @@ namespace GL_VFX
 		GlStateSnapshot saved{};
 		saveGlState(saved);
 
-		impl.pollGpuTimers();
-		const int timerSlot = impl.findFreeTimerSlot();
+		if (impl.gpuTimingEnabled) impl.pollGpuTimers();
+		const int timerSlot = impl.gpuTimingEnabled ? impl.findFreeTimerSlot() : -1;
 		bool timerStarted = false;
 		if (timerSlot >= 0 && impl.timers[timerSlot].query != 0)
 		{
@@ -753,10 +761,10 @@ namespace GL_VFX
 		{
 			stats.skipReason = "NoDrawableRanges";
 		}
-		stats.gpuTimingAvailable = impl.hasGpuTime;
-		stats.gpuTimingPending = impl.anyTimerPending();
-		stats.gpuTimeMs = impl.hasGpuTime ? impl.lastGpuTimeMs : 0.0;
-		stats.gpuSourceFrameId = impl.hasGpuTime ? impl.lastGpuSourceFrameId : 0;
+		stats.gpuTimingAvailable = impl.gpuTimingEnabled && impl.hasGpuTime;
+		stats.gpuTimingPending = impl.gpuTimingEnabled && impl.anyTimerPending();
+		stats.gpuTimeMs = stats.gpuTimingAvailable ? impl.lastGpuTimeMs : 0.0;
+		stats.gpuSourceFrameId = stats.gpuTimingAvailable ? impl.lastGpuSourceFrameId : 0;
 		return Result<DrawStats>::success(stats);
 	}
 }

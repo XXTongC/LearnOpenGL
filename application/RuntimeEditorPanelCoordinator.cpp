@@ -746,29 +746,11 @@ namespace GL_RUNTIME
 				session.commands = document.commands();
 				session.transactions = document.transactions();
 				session.selection = &editorState.selection();
-				// Reject malformed recipes before the World transaction exchanges the session.
+				PreparedSolarScene preparedSolar;
 				if (candidate.hasSolarGenerator
-					&& !RuntimeSolarSystemVerification::validateSceneState(candidate, context, error)) return false;
-				if (candidate.hasSolarGenerator)
-				{
-					// VFX settings must decode before the World transaction is touched:
-					// a bad ejection group (wrong type / range) rejects the open and
-					// keeps the old scene, generation and effect (docs/09 §B.2/§C).
-					const GL_VFX::Result<GL_SOLAR::EjectionSettings> ejectionCheck =
-						GL_SOLAR::decodeEjection(candidate.settings);
-					if (!ejectionCheck)
-					{
-						if (error) *error = ejectionCheck.error.toString();
-						return false;
-					}
-				}
-				// The candidate is valid: leave any VFX preview before the old
-				// generation is replaced, so a preview can never leak into the
-				// adopted scene. A failed reload keeps the old official effect.
-				if (RuntimeSolarSystemVerification::isActive())
-				{
-					GL_RUNTIME::VfxPreview::instance().shutdown();
-				}
+					&& !RuntimeSolarSystemVerification::prepareSceneState(candidate, context, preparedSolar, error))
+					return false;
+
 				const auto reload = GL_RUNTIME::reloadEditorSceneFromDocument(context, candidate, session, true);
 				if (!reload.ok)
 				{
@@ -776,18 +758,13 @@ namespace GL_RUNTIME
 					LogError("Editor scene reload failed: " + reload.error);
 					return false;
 				}
+				if (RuntimeSolarSystemVerification::isActive())
+				{
+					GL_RUNTIME::VfxPreview::instance().shutdown();
+				}
 				if (candidate.hasSolarGenerator)
 				{
-					std::string solarApplyError;
-					if (!RuntimeSolarSystemVerification::applySceneState(candidate, context, &solarApplyError))
-					{
-						LogError("Editor scene reload: solar scene apply failed: " + solarApplyError);
-						if (error != nullptr)
-						{
-							*error = solarApplyError;
-						}
-						return false;
-					}
+					RuntimeSolarSystemVerification::adoptSceneState(candidate, context, preparedSolar);
 					document.setCommittedStateProvider(
 						RuntimeSolarSystemVerification::captureSceneState,
 						[]() { return GL_RUNTIME::VfxPreview::instance().previewing(); });

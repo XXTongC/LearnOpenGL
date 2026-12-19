@@ -371,13 +371,17 @@ namespace GL_SOLAR
 		{
 			plan.jitter = kJitterPeriod - 1u;
 		}
-		plan.emitTick = plan.periodBaseTick + static_cast<GL_VFX::Tick>(plan.jitter);
 		plan.durationTicks = kMinDurationTicks + static_cast<int>(std::floor(static_cast<double>(kDurationSpanTicks) * uDuration));
 		if (plan.durationTicks > 840)
 		{
 			plan.durationTicks = 840;
 		}
 		plan.residueTicks = mParameters.residueTicks;
+		const auto requiredTicks = static_cast<GL_VFX::Tick>(plan.jitter) + plan.durationTicks + plan.residueTicks;
+		if (requiredTicks > INT64_MAX - plan.periodBaseTick)
+			return GL_VFX::Result<FlightPlan>::failure(GL_VFX::makeError(GL_VFX::ErrorCode::OutOfRange,
+				"ejection", "tick", "flight and residue exceed the representable int64 timeline"));
+		plan.emitTick = plan.periodBaseTick + static_cast<GL_VFX::Tick>(plan.jitter);
 		plan.outcome = (static_cast<float>(uOutcome) < mParameters.fallProbability)
 			? EjectionOutcome::Impact
 			: EjectionOutcome::Escape;

@@ -469,7 +469,7 @@ namespace GL_VFX
 				return Result<void>::failure(validationError("core.maxPixels",
 					"maxPixels " + formatNumber(c.maxPixels) + " is outside [0, 64]"));
 			}
-			if (c.minPixels > c.maxPixels)
+			if (c.maxPixels > 0.0f && c.minPixels > c.maxPixels)
 			{
 				return Result<void>::failure(validationError("core.minPixels",
 					"minPixels " + formatNumber(c.minPixels) + " must not exceed maxPixels " + formatNumber(c.maxPixels)));

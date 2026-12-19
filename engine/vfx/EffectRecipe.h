@@ -74,8 +74,8 @@ namespace GL_VFX
 	struct CoreConfig
 	{
 		float diameter{ 1.0f };   // host spatial scale b, (0, 32]
-		float minPixels{ 0.0f };  // [0, 64], ordered with maxPixels
-		float maxPixels{ 0.0f };  // [0, 64]
+		float minPixels{ 0.0f };  // [0, 64], ordered with a nonzero maxPixels
+		float maxPixels{ 0.0f };  // [0, 64], zero disables the upper pixel clamp
 	};
 
 	// [ribbon]: trail strip. Absent => no ribbon.

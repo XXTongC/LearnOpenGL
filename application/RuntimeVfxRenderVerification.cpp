@@ -294,6 +294,7 @@ namespace GL_RUNTIME
 			for (const GL_VFX::RibbonVertex& vertex : packet.ribbonVertices)
 			{
 				if (!allFinite(vertex.position, 3) || !allFinite(vertex.uv, 2) || !allFinite(vertex.linearColor, 3) ||
+					!allFinite(vertex.endDistance, 2) ||
 					!std::isfinite(vertex.ageNormalized) || !std::isfinite(vertex.coverage))
 				{
 					analysis.finite = false;
@@ -1326,6 +1327,83 @@ namespace GL_RUNTIME
 
 		// --- V07: direct additive pass / depth contract -------------------------
 
+		void runRibbonEndProfileCase(CheckCounter& counter)
+		{
+			auto recipe = std::make_shared<GL_VFX::EffectRecipe>(*makeCubeTrailRecipe());
+			recipe->color.keys = { { 0.0f, Vec3{ 1.0, 1.0, 1.0 } }, { 1.0f, Vec3{ 1.0, 1.0, 1.0 } } };
+			recipe->radiance.keys = { { 0.0f, 1.0f }, { 0.9f, 1.0f }, { 1.0f, 0.0f } };
+			recipe->width.keys = { { 0.0f, 1.0f }, { 0.9f, 1.0f }, { 1.0f, 0.0f } };
+			recipe->ribbon->width = 0.5f;
+			recipe->ribbon->minPixels = 0.0f;
+			const auto framebuffer = GLframework::Framebuffer::createHDRFbo(kDirectWidth, kDirectHeight);
+			if (!framebuffer)
+			{
+				emit(counter, "V07", "v07_ribbon_soft_ends", false, "no HDR target");
+				return;
+			}
+			GL_VFX::VfxRenderer renderer;
+			GL_VFX::ViewInput view = makeViewInput(kSceneGeneration, 42u, 0u,
+				glm::vec3(0, 0, 6), glm::vec3(0, 1, 0), glm::vec3(1, 0, 0),
+				kNearClip, kDirectWidth, kDirectHeight);
+			view.orthographic = true;
+			view.projection = glm::ortho(-8.0f, 8.0f, -4.5f, 4.5f, kNearClip, kFarClip);
+			GL_VFX::DrawTarget target{};
+			target.sceneGeneration = view.sceneGeneration;
+			target.frameId = view.frameId;
+			target.viewId = view.viewId;
+			target.hdrFbo = framebuffer->getFBO();
+			target.width = kDirectWidth;
+			target.height = kDirectHeight;
+			target.samples = 1;
+			target.depthValid = true;
+			target.mode = GL_VFX::VfxDrawMode::Normal;
+			bool ok = true;
+			std::string detail;
+			for (const double length : { 2.0, 8.0 })
+			{
+				std::vector<SampleSpec> samples;
+				for (int i = 0; i < 40; ++i)
+				{
+					SampleSpec spec{};
+					spec.position = Vec3{ 2.0 - length + length * i / 39.0, 0.0, 0.0 };
+					samples.push_back(spec);
+				}
+				Tick tick = -1;
+				std::string error;
+				const auto snapshot = buildSteppedSnapshot(recipe, samples, kSceneGeneration, 7u, "soft-ends", tick, error);
+				const auto built = GL_VFX::buildView(snapshot, view);
+				if (tick < 0 || !built || !built.value.valid)
+				{
+					ok = false;
+					detail += tick < 0 ? error : !built ? built.error.toString() : "empty packet";
+					break;
+				}
+				clearTarget(target.hdrFbo, kDirectWidth, kDirectHeight, 0, 0, 0, 1);
+				const auto drawn = renderer.draw(built.value, target);
+				if (!drawn || !drawn.value.executed)
+				{
+					ok = false;
+					detail += !drawn ? drawn.error.toString() : drawn.value.skipReason;
+					break;
+				}
+				const auto pixels = readTargetColor(target.hdrFbo, kDirectWidth, kDirectHeight);
+				auto sample = [&](float x)
+				{
+					const int column = static_cast<int>((x + 8.0f) * kDirectWidth / 16.0f);
+					return pixels[(kDirectHeight / 2 * kDirectWidth + column) * 4] / recipe->intensity;
+				};
+				const float nearHead = sample(1.95f);
+				const float fullHead = sample(1.4f);
+				const float nearTail = sample(static_cast<float>(2.0 - length + 0.05));
+				ok = ok && nearHead < 0.12f && fullHead > 0.85f && nearTail < 0.12f;
+				detail += " length=" + numberText(length, 1) + " head=" + numberText(nearHead, 3)
+					+ " inner=" + numberText(fullHead, 3) + " tail=" + numberText(nearTail, 3);
+			}
+			emit(counter, "V07", "v07_ribbon_soft_ends", ok, detail);
+			renderer.release();
+			resetGlToDefaults();
+		}
+
 		void runV07DirectCases(CheckCounter& counter)
 		{
 			const std::shared_ptr<const GL_VFX::EffectRecipe> recipe = makeCubeTrailRecipe();
@@ -1811,6 +1889,17 @@ namespace GL_RUNTIME
 
 			// --- bloom on: glow appears after post-processing -------------------
 			{
+				// Exercise Bloom with a deliberately bright HDR source. The
+				// blue depth-test fixture has very low luminance and the tiny
+				// blurred signal inside the occluder depends on viewport size
+				// and the ribbon's end profile.
+				GL_VFX::WorldSnapshot bloomSnapshot = snapshot;
+				auto bloomRecipe = std::make_shared<GL_VFX::EffectRecipe>(*trailRecipe);
+				bloomRecipe->intensity = 4.0f;
+				bloomRecipe->color.keys = { { 0.0f, Vec3{ 1.0, 0.8, 0.4 } }, { 1.0f, Vec3{ 0.4, 0.1, 0.0 } } };
+				bloomSnapshot.effects.front().recipe = bloomRecipe;
+				FrameExtras bloomExtras = extras;
+				bloomExtras.snapshot = &bloomSnapshot;
 				GLframework::PostProcessSettings bloomSettings = context.profiles.postProcessSettings();
 				bloomSettings.bloomEnabled = true;
 				bloomSettings.bloomThreshold = 0.6f;
@@ -1822,7 +1911,7 @@ namespace GL_RUNTIME
 				RuntimeFrameRenderResourceAdapter::renderBloom(resources, bloomSettings);
 				const std::vector<float> bloomBase = readTargetColor(targets.getBloomPong()->getFBO(), width, height);
 
-				renderFrame(&extras);
+				renderFrame(&bloomExtras);
 				RuntimeFrameRenderResourceAdapter::resolveSceneColor(resources);
 				RuntimeFrameRenderResourceAdapter::renderBloom(resources, bloomSettings);
 				const std::vector<float> bloomOn = readTargetColor(targets.getBloomPong()->getFBO(), width, height);
@@ -2022,7 +2111,7 @@ namespace GL_RUNTIME
 								}
 								for (int k = 0; k < 2; ++k)
 								{
-									if (a.uv[k] != b.uv[k])
+									if (a.uv[k] != b.uv[k] || a.endDistance[k] != b.endDistance[k])
 									{
 										return false;
 									}
@@ -2217,6 +2306,7 @@ namespace GL_RUNTIME
 
 		runV05Cases(counter);
 		runV06Cases(counter);
+		runRibbonEndProfileCase(counter);
 		runV07DirectCases(counter);
 		runV07IntegrationCases(counter, context);
 		runV08Cases(counter);

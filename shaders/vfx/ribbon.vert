@@ -9,6 +9,7 @@ layout(location = 1) in vec2 aUv;
 layout(location = 2) in float aAgeNormalized;
 layout(location = 3) in vec3 aLinearColor;
 layout(location = 4) in float aCoverage;
+layout(location = 5) in vec2 aEndDistance;
 
 uniform mat4 uView;
 uniform mat4 uProjection;
@@ -17,6 +18,7 @@ out vec2 vUv;
 out float vAgeNormalized;
 out vec3 vLinearColor;
 out float vCoverage;
+out vec2 vEndDistance;
 
 void main()
 {
@@ -24,5 +26,6 @@ void main()
 	vAgeNormalized = aAgeNormalized;
 	vLinearColor = aLinearColor;
 	vCoverage = aCoverage;
+	vEndDistance = aEndDistance;
 	gl_Position = uProjection * uView * vec4(aPosition, 1.0);
 }

@@ -281,7 +281,7 @@ namespace GL_VFX
 		{
 			return Result<void>::failure(makeError(ErrorCode::OutOfRange, "step", "tick", "tick must be non-negative"));
 		}
-		if (tick != mNextTick)
+		if (tick != mNextTick || (mHasStepped && tick == mLastTick))
 		{
 			return Result<void>::failure(makeError(ErrorCode::NonMonotonic, "step", "tick",
 				"expected tick " + std::to_string(mNextTick) + " but got " + std::to_string(tick)));
@@ -500,7 +500,7 @@ namespace GL_VFX
 		}
 
 		mLastTick = tick;
-		mNextTick = tick + 1;
+		mNextTick = tick == INT64_MAX ? INT64_MAX : tick + 1;
 		mHasStepped = true;
 		return Result<void>::success();
 	}

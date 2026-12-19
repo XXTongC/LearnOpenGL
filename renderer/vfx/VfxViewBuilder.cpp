@@ -525,6 +525,7 @@ namespace GL_VFX
 		// side vector by the age / pixel-floor / noise shaped half width.
 		void emitRibbonPolyline(
 			const std::vector<WorkPoint>& polyline,
+			double segmentLength,
 			const EffectSnapshot& effect,
 			const RibbonConfig& config,
 			const ViewInput& view,
@@ -744,6 +745,10 @@ namespace GL_VFX
 						const bool outer = layer == 1;
 						const double layerWidthFactor = outer ? static_cast<double>(config.outerWidth) : 1.0;
 						const double layerGain = outer ? static_cast<double>(config.outerGain) : 1.0;
+						// Fade over three quarters of a nominal layer width. Bounding the length
+						// by half the segment also keeps a two-point trail visible.
+						const double capLength = std::min(segmentLength * 0.5,
+							0.75 * static_cast<double>(config.width) * spatialScale * layerWidthFactor);
 						std::vector<RibbonVertex> runVertices{};
 						runVertices.reserve(runCount * 2);
 						bool finite = true;
@@ -771,9 +776,15 @@ namespace GL_VFX
 							rightVertex.ageNormalized = shapedPoint.point.ageNormalized;
 							leftVertex.coverage = shapedPoint.coverage;
 							rightVertex.coverage = shapedPoint.coverage;
+							const double arc = shapedPoint.point.arc;
+							leftVertex.endDistance[0] = rightVertex.endDistance[0] =
+								static_cast<float>(arc / capLength);
+							leftVertex.endDistance[1] = rightVertex.endDistance[1] =
+								static_cast<float>((segmentLength - arc) / capLength);
 							finite = finiteFloat3(leftVertex.position) && finiteFloat3(rightVertex.position) &&
 								finiteFloat3(leftVertex.linearColor) && finiteFloat3(rightVertex.linearColor) &&
-								std::isfinite(u);
+								std::isfinite(u) && std::isfinite(leftVertex.endDistance[0])
+								&& std::isfinite(leftVertex.endDistance[1]);
 							runVertices.push_back(leftVertex);
 							runVertices.push_back(rightVertex);
 						}
@@ -1161,6 +1172,7 @@ namespace GL_VFX
 					{
 						emitRibbonPolyline(
 							polyline,
+							segment.length,
 							effect,
 							config,
 							view,

@@ -102,6 +102,7 @@ namespace GL_VFX
 		// Releases every GL object owned by the renderer. Idempotent; safe to
 		// call when nothing was created.
 		void release();
+		void setGpuTimingEnabled(bool enabled);
 
 		bool backendReady() const;
 		const std::string& backendError() const;
