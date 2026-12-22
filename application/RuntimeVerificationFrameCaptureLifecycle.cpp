@@ -4,6 +4,8 @@
 #include "RuntimeVerificationCapture.h"
 #include "RuntimeVerificationConfig.h"
 #include "RuntimeVerificationReport.h"
+#include "RuntimeVerificationOutcome.h"
+#include "RuntimeFramePipelineVerification.h"
 
 namespace GL_RUNTIME
 {
@@ -23,13 +25,19 @@ namespace GL_RUNTIME
 			return;
 		}
 
-		RuntimeVerificationCapture::captureDefaultFramebuffer(
+		const bool captured = RuntimeVerificationCapture::captureDefaultFramebuffer(
 			config.capturePath,
 			framebufferWidth,
 			framebufferHeight
 		);
 		RuntimeVerificationReport::reportRenderedFrameRuntimeStats(context, engine, rendererSubsystem);
 		RuntimePBRRendererStatsVerification::reportRenderedFrame(context);
+		if (config.framePipelineBaseline)
+		{
+			RuntimeFramePipelineVerification::reportCapture(captured);
+			if (!captured)
+				RuntimeVerificationOutcome::markFailed();
+		}
 		captureWritten = true;
 	}
 }

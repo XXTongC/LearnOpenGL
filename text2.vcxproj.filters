@@ -678,6 +678,9 @@
     <ClCompile Include="application\RuntimeVerificationArgs.cpp">
       <Filter>cppfile\Application</Filter>
     </ClCompile>
+    <ClCompile Include="application\RuntimeFramePipelineVerification.cpp">
+      <Filter>cppfile\Application</Filter>
+    </ClCompile>
     <ClCompile Include="application\RuntimeVerificationCleanupLifecycle.cpp">
       <Filter>cppfile\Application</Filter>
     </ClCompile>
@@ -1383,6 +1386,9 @@
       <Filter>include\application</Filter>
     </ClInclude>
     <ClInclude Include="application\RuntimeVerificationOutcome.h">
+      <Filter>include\application</Filter>
+    </ClInclude>
+    <ClInclude Include="application\RuntimeFramePipelineVerification.h">
       <Filter>include\application</Filter>
     </ClInclude>
     <ClInclude Include="engine\SceneComponent.h">

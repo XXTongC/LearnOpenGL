@@ -4,9 +4,11 @@
 #include <cstdlib>
 #include <limits>
 #include <string>
+#include <string_view>
 
 #include "RuntimeApplicationConfig.h"
 #include "RuntimeRendererBackendKeys.h"
+#include "RuntimeFramePipelineVerification.h"
 
 namespace
 {
@@ -563,7 +565,21 @@ scene.enableSceneWorldMatrix |= mode.sceneWorldMatrix;
 GL_RUNTIME::RuntimeApplicationShellConfig GL_RUNTIME::makeShellConfigFromArguments(int argc, char** argv)
 {
 	RuntimeApplicationShellConfig config{};
-	if (!applyRequestedRuntimeVerificationModes(config, argc, argv))
+	const auto frameRequest = RuntimeFramePipelineVerification::parse(argc, argv);
+	if (const auto* legacy = RuntimeFramePipelineVerification::legacyMode(frameRequest))
+	{
+		applyRuntimeVerificationDefaults(config);
+		for (const auto& mode : kRuntimeVerificationModes)
+		{
+			if (std::string_view(mode.argument) == legacy)
+			{
+				applyRuntimeVerificationMode(config, mode);
+				break;
+			}
+		}
+		config.verification.framePipelineBaseline = true;
+	}
+	else if (!applyRequestedRuntimeVerificationModes(config, argc, argv))
 	{
 		if (hasArgument(argc, argv, "--pbr-showcase-spheres"))
 		{

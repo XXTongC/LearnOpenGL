@@ -166,6 +166,7 @@ namespace GL_RUNTIME
 	struct RuntimeVerificationConfig
 	{
 		bool enabled{ false };
+		bool framePipelineBaseline{ false };
 		int maxFrames{ 3 };
 		int captureFrame{ 2 };
 		std::string capturePath{ "out/pbr_verification.ppm" };

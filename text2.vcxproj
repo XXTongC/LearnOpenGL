@@ -276,6 +276,7 @@
     <ClCompile Include="application\RuntimePBRStatsResourceAdapter.cpp" />
     <ClCompile Include="application\RuntimePBRStartupProfileVerification.cpp" />
     <ClCompile Include="application\RuntimeVerificationArgs.cpp" />
+    <ClCompile Include="application\RuntimeFramePipelineVerification.cpp" />
     <ClCompile Include="application\RuntimeVerificationCleanupLifecycle.cpp" />
     <ClCompile Include="application\RuntimeVerificationCapture.cpp" />
     <ClCompile Include="application\RuntimeVerificationFrameCaptureLifecycle.cpp" />
@@ -527,6 +528,7 @@
     <ClInclude Include="application\RuntimeSceneDocumentReload.h" />
     <ClInclude Include="application\RuntimeProjectPathsSetup.h" />
     <ClInclude Include="application\RuntimeVerificationOutcome.h" />
+    <ClInclude Include="application\RuntimeFramePipelineVerification.h" />
     <ClInclude Include="engine\serialization\ProjectPaths.h" />
     <ClInclude Include="engine\serialization\ContentHash.h" />
     <ClInclude Include="engine\serialization\MaterialFieldRegistry.h" />

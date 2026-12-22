@@ -5,12 +5,20 @@
 #include "RuntimeProjectPathsSetup.h"
 #include "RuntimeVerificationArgs.h"
 #include "RuntimeVerificationOutcome.h"
+#include "RuntimeFramePipelineVerification.h"
 #include "../tools/Logger/LogManager.h"
+#include <iostream>
 
 namespace GL_RUNTIME
 {
 	int RuntimeApplicationEntry::run(int argc, char** argv)
 	{
+		const auto frameVerification = RuntimeFramePipelineVerification::parse(argc, argv);
+		if (!frameVerification.valid)
+		{
+			std::cerr << frameVerification.error << '\n';
+			return 2;
+		}
 		LogManager::getInstance().setMinLevel(LogManager::Level::info);
 		const RuntimeApplicationShellConfig config = makeShellConfigFromArguments(argc, argv);
 		std::string projectRootError;
@@ -19,6 +27,8 @@ namespace GL_RUNTIME
 			LogError("Project root initialization failed: " + projectRootError);
 			return 1;
 		}
+		if (frameVerification.active)
+			RuntimeFramePipelineVerification::begin(frameVerification);
 		const int exitCode = RuntimeApplicationRunner::run(config);
 		if (RuntimeVerificationOutcome::failed())
 		{
