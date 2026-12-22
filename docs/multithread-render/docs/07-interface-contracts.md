@@ -1,0 +1,165 @@
+# 07　接口契约 v1
+
+[项目设计书](../README.md) · [时序](02-design.md) · [验收](06-verification.md) · [调用现场](08-source-map.md)
+
+本文件是拟新增边界的 C++20 签名草案，尚无对应实现。签名省略命名空间和前置声明。数据协议放在 `GL_FRAME`，运行时编排仍在 `GL_RUNTIME`，GL 实现留在渲染后端。通用头文件不包含 GLFW、GLAD、ImGui、Actor、Mesh 或编辑器实现头。现有数学值允许 GLM，明确列向量、列主序和现有投影约定。文件位置见 08。
+
+## C01　运行参数和兼容矩阵
+
+| 拟新增参数 | 取值与默认 | 行为 |
+|---|---|---|
+| `--render-execution=single\|threaded` | single | 明确请求 threaded 且能力缺失则在跑帧前返回 Unsupported。无隐式 fallback |
+| `--render-sampling=exact\|smooth` | exact | 独立控制表现。原有验证固定 exact，新时间夹具可显式对照 |
+| `--frame-trace=off\|cpu\|gpu` | off | gpu 包含 CPU 与异步查询，查询不兼容时记录原因，必测 GPU 模式不得静默通过 |
+| `--verify-frame-pipeline=<mode>` | 未提供则不运行 | 06 定义模式。与已有 --verify-* 主模式互斥。无效值或重复定义退出 2 |
+
+启动日志必须含 requested、effective、sampling、trace、backend、contextOwner、caps 和 reason。single 支持全部基线场景。threaded 首批支持普通编辑器默认前向及其 VFX、太阳系场景、对应专用验证。延迟、试验后端、未适配的 Pass 和旧验证器先 single-only。切换配置前先预检，运行中不支持的选项拒绝并保留旧状态。no-op 后端有 GL 调用，不作无设备替身。
+
+## C02　身份、时间和观测
+
+~~~cpp
+using Id = std::uint64_t;
+using Ns = std::int64_t;
+struct Ticket { Id frameId, sceneEpoch, surfaceEpoch, publicationSeq; };
+struct Stamp { Id documentGeneration, stateRevision, operationSerial, projectionVersion; };
+struct FrameTime {
+    Ns sampledAt, rawElapsed;
+    double gameDt, worldTime, sampleTime;
+    std::int64_t tick;
+    bool paused, clamped, reset;
+};
+struct FrameHeader {
+    Ticket ticket; Stamp world; FrameTime time;
+    Id firstInput, lastInput, vfxGeneration, previewToken;
+};
+FrameTime deriveTime(const ClockInput& input, const ClockState& previous);
+Sample sampleFlight(const FlightInput& input, const FrameTime& time);
+void recordSpan(const TraceSpan& span);
+bool attachGpu(const GpuSample& sample);
+~~~
+
+时间输入含当前/前次单调读数、暂停、变速、时钟原点和验证帧序。派生函数无副作用，GT 在接受更新后只提交一次。Sample 包含有效性、计划键、连续位置与是否重置。Tick 非负，未激活体另用有效位。ID 从 1 递增，双零 input 表示无输入。回绕前拒绝新工作。
+
+TraceSpan 含 runId、frameId、viewId、stage、thread、beginNs、endNs、waitReason。最少记录 Poll、AcquireWait、InputBatch、World、Extract、Publish、ConsumeWait、Prepare、Encode、Execute、PageWait、UI、Capture、Swap、Receipt。未嵌套区段才求和。GpuSample 用发起时的 runId、frameId、viewId、pass、持续纳秒与状态，不按回读帧归属。attachGpu 对未知、重复、过期返回 false 并累计原因。未到结果保持 pending，关机后显式 missing。GPU 时间不与 CPU 纳秒相减。
+
+## C03　所有权与渲染投影
+
+~~~cpp
+struct ProxyKey { Id sceneEpoch, stableId, generation; };
+enum class Kind { Mesh, Texture, Pipeline, Material, Buffer, Target };
+struct Handle { Kind kind; std::uint32_t slot, generation; };
+template<class T> using Frozen = std::shared_ptr<const T>;
+struct SceneDelta {
+    Id epoch, baseSeq, nextSeq;
+    bool full;
+    std::vector<ProxyChange> changes;
+};
+struct FramePacket {
+    FrameHeader header;
+    SceneDelta scene;
+    std::vector<ViewData> views;
+    Frozen<FrameBlocks> blocks;
+    ResourceLeases leases;
+};
+Result<FramePacket> extract(const ExtractionInput& src, Ticket ticket);
+Status apply(RenderScene& target, const SceneDelta& batch);
+Result<PreparedView> prepareView(const RenderScene& scene, const FramePacket& packet, Id viewId);
+~~~
+
+`ExtractionInput` 仅在 GT 栈上借用投影和会话。extract 在最终相机、模拟、World 及预览选定后执行。UI 确认的场景改动排入下一轮。提取失败保留脏范围。包独占可移动，禁止浅拷贝。Frozen 要求传递闭包内没有可写别名、懒缓存或 GL 析构，冻结块无回指 GT。最后一个 CPU 引用释放只送退役通知。
+
+| 类型 | 最小字段及约束 |
+|---|---|
+| ProxyChange | Create/Update/Remove，ProxyKey、稳定遍历序、mask。创建需完整值，更新至多每字段一次，删除后重建换代；先规范化再发布 |
+| RenderProxy | world、normal、世界包围体及有效位，mesh/material 句柄与版本，绘制层、混合、投影、实例批键。无包围体保守保留 |
+| ViewData | viewId、视图和投影矩阵、世界眼位、near/far、投影类型、像素矩形、灯光与阴影视角、后处理及 Pass 配置版本 |
+| FrameBlocks | 只读实例源、当前时间、本帧变换、冻结特效、额外不透明代理、UI 数据、需上传的值、可选捕获请求 |
+| PreparedView | 视角私有可见索引、透明稳定序、各阴影候选、实例矩阵、VFX ViewPacket 和统计。不可修改其他视角 |
+| ResourceLeases | 对句柄版本的有效使用权，上传失败/取消/完成均归还一次。资源引用不能由槽号裸查当前版本 |
+
+全量仅允许新代 baseSeq=0、nextSeq=1。增量 epoch 必须一致，baseSeq=已应用序号，nextSeq=baseSeq+1，且与票据对应。批次预检键、数值有限性、依赖、容量和版本，成功后原子发布，失败时目标摘要不变。静态空包也有序号。不可回放的错误停止该代，GT 重新提取全量后恢复。未发布取消允许重用 publicationSeq，frameId 永不重复。冻结时读脏标记水位，成功发布只清除该水位以前对应的版本，更晚编辑不得丢失。
+
+## C04　有界交接
+
+~~~cpp
+enum class Mode { Single, Threaded };
+enum class End { Swapped, Captured, SkippedSurface, Cancelled, Failed };
+struct Receipt {
+    Ticket ticket; Stamp world; End end; Status status;
+    Ns completedAt; std::optional<Ns> swapReturnedAt;
+    PassCounts passes;
+};
+Result<Lease> acquire(Deadline until);
+Result<Ticket> publish(Lease&& lease, FramePacket&& packet);
+void abandon(Lease&& lease) noexcept;
+std::optional<Receipt> pollReceipt();
+Status drainThrough(Id frameId, Deadline until);
+void requestStop(StopReason why) noexcept;
+Status join();
+~~~
+
+- Deadline 是绝对单调时间。主线程用有限切片等候。acquire 返回唯一不可复制 Lease。其 ticket 由执行器提供，构造异常以析构回滚。abandon 只适用于未发布。publish 成败都消费 lease。失败同步归还槽与临时引用，无异步回执，GT 保留脏状态。
+- single 以相同消费函数内联执行，完成回执也由 pollReceipt 取走。threaded 发布只确认成功接收。完成以所有权转移或锁保护，禁止轮询未同步的布尔值。GT 收取后释放槽。每个已接受帧恰好一个 End，按发布顺序收取。错误也要归还资源。
+- drainThrough 只接受已发布票据的 frameId。调用方在 GT，内部泵事件和消费回执，经统一处理器保留最后状态。超时保留未完成所有权。禁止 RT 等 GT 回调，禁止完成回执依赖新帧。requestStop 幂等、可唤醒，join 仅 GT，细则见 09。
+- Swapped 表示当时有效的目标执行完成且交换调用返回，不能证明系统已显示。Captured 用于只捕获任务。正常帧附带截图仍返回 Swapped。尺寸失效不交换，end=SkippedSurface。替换场景或停止时未执行帧可 Cancelled，必须整代退役或关闭后才能放弃增量。
+
+## C05　命令、资源与完成点
+
+~~~cpp
+Result<Commands> encode(const PreparedFrame& frame, const BackendCaps& caps);
+Status validate(const Commands& commands, const RegistryView& resources);
+Result<Handle> create(const ResourceDesc& desc, Frozen<Bytes> initial);
+Result<Submission> execute(const Commands& commands, Target target);
+Status retire(Handle handle, Completion lastUse);
+bool isComplete(Completion point);
+Result<Capture> readback(const CaptureRequest& request);
+Status present(const Surface& surface, Ticket ticket);
+~~~
+
+PreparedFrame 绑定同一 ticket 的多视角结果、配置和冻结块。Commands 是有序值列表和自有字节块。禁止使用 void*、GLuint、回调、未保活的 span、驱动映射指针。只读视图在调用期间有效。资源创建、retire、execute、isComplete、readback、present 在唯一设备所有者上执行。GT 通过可靠控制消息请求资源，拿回句柄和状态。RegistryView 只读元数据。Submission 给出提交序号、所用页、资源租约和完成点，GL 信号须覆盖最后相关命令。GPU 使用顺序与 CPU 命令序一致。
+
+| 记录 | 必填和验证 |
+|---|---|
+| Upload | 目标版本、偏移、字节数与块索引。无符号加法防溢出，不得越界。上传页未完成不复用 |
+| BeginPass / EndPass | Pass ID、viewId、视口、附件、清除动作、按子资源读写声明。无嵌套，先写后读或读已初始化资源。禁止同一子资源无声明读写反馈 |
+| Bind / Draw | 管线、几何、材质、常量切片、深度和混合策略、索引类型、偏移、数量、实例范围。0 实例不画，非法范围整表拒绝 |
+| Resolve / Composite / UI | 显式源与目标、采样数和像素范围。UI 在合成之后。恢复状态，不能污染下一视图 |
+| Capture / Present | 捕获绑定指定附件、阶段、目标帧和尺寸，独立返回字节。present 只在末尾一次。后台测试目标允许零次 |
+
+命令粒度按 Pass/批次，复用现有 Binder 作为后端内部实现。校验先于首条有副作用的命令。空执行器只记录合法状态变化、资源引用和顺序，无 GL。驱动在执行中失败无法撤销已经发出的命令，标记 Failed，停发、隔离该目标并走受控退出。不得宣称 CPU 事务能回滚 GPU 指令。
+
+## C06　控制面
+
+~~~cpp
+Status resize(Surface desired);
+Result<StagedScene> stage(const SceneRequest& candidate);
+Status activate(StagedScene&& ready, const Stamp& expected);
+void abort(StagedScene&& ready) noexcept;
+Result<UiPacket> freezeUi(const UiSource& input);
+Status resolvePick(const PickEvent& event, const PickRecord& displayed);
+~~~
+
+这些是 GT 编排入口。resize 仅提交意图，等确认后放行。stage 可失败且不改在线世界。activate 消费一次性候选，先比较四字段与代次，再进入不可失败的交换段。abort 仅对未消费候选有效。UI 冻结与拾取按 09 执行。控制通道独立于帧槽，按序可确认，resize 可合并未处理请求。关闭、致命错误走独立停止标志，不需要队列空间。
+
+## C07　状态与诊断
+
+Result<T> 成功独占 T，失败含 code、stage、可选 ticket、资源键与短原因。Status 成功为 Ok。无失败值冒充空结果。
+
+| 状态 | 责任与恢复 |
+|---|---|
+| Busy / Timeout | 未取得许可时继续泵事件，已发布任务保留所有权。检查点超时记失败 |
+| StaleScene / SequenceGap | 拒绝错误代次或断链，停止该代后续绘制，重建全量 |
+| StaleSurface / StalePick | 尺寸已变跳过交换。拾取过期不改选择与历史 |
+| StaleCommit / CommittedWithWarning | 前者保留旧世界，后者保留新世界并隔离输入 |
+| InvalidData / InvalidHandle / OutOfBudget | 在提交前拒绝并报告边界。已发布帧仍给终态 |
+| WrongThread / Unsupported / DeviceError | 进入 GL 前拦截错误线程，预检拒绝能力缺失，执行期设备故障停发 |
+| Closing / Cancelled / NeedsResync | 拒绝新帧，收齐旧任务。时间跳变按 10 的重建规则单独处理 |
+
+同一状态可反复观测，资源和回执只消费一次。错误路径的 frameId、epoch、完成点都必须能在追踪中定位。
+
+## C08　现有对象怎样过渡到句柄
+
+1. 把模型解码、顶点与边界计算、纹理解码和材质参数收集移到不触发 GL 的描述构建层。资源键由资产身份、子资源、版本和布局构成。相同键共享一个冻结版本。运行时生成体也必须有稳定键。GT 不再通过构造 Geometry、Texture 或 InstancedMesh 隐式分配 GL 资源。
+2. GT 以 requestId 和候选代次提交资源描述。设备所有者返回同键的 Ready(handle) 或 Failed(code)。未就绪时保留旧可用版本，首次加载未就绪不得伪装成空几何成功。被取消候选的迟到成功结果只送退役。控制消息优先于等待它的帧，禁止资源请求等待尚未发布的后续帧。
+3. 旧 Binder 需要的后端对象可只在所有者内部由已上传资源构造或查找，不得回填 GT 的 Scene。命令材料参数按版本解析。调试覆盖、环境资源和共享纹理走相同寿命流程。GT 上保留的包围体、拾取和保存信息必须足以在无 GL 时使用。
+4. M3–M4 同步影子比对阶段可用临时逻辑键表对应旧对象。M5 引入真实 Registry 后删除该旁路。M8 启用前检查加载、编辑新增、Undo 恢复、预览、失败预备和析构六条路径，任何路径仍可能在 GT 触发 GL，就保持该路径仅同步。

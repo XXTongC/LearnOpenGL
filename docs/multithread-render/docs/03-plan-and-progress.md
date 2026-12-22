@@ -1,0 +1,146 @@
+# 03　多线程渲染与帧时序实施计划（Implementation Plan）
+
+> **For agentic workers**　执行时使用 `superpowers:executing-plans` 或按授权使用 `superpowers:subagent-driven-development`，按下方复选框逐项核对。当前只交付计划。
+>
+> **Goal**　保留同步基线，在编辑器、通用场景和太阳系交付可验证的双线程模式。
+> **Architecture**　由 GT 冻结最小状态，RT 维护独立代理并拥有 OpenGL。两种模式共用同一消费逻辑，两个 CPU 帧槽限制领先量。
+> **Tech Stack**　Windows x64、MSVC v143、C++20、GLM、GLFW、GLAD、OpenGL 4.6、ImGui、MSBuild、PowerShell。
+> **Spec**　[01 需求](01-requirements.md) · [02 设计](02-design.md) · [07 接口](07-interface-contracts.md) · [08 文件地图](08-source-map.md) · [09 生命周期](09-editor-and-lifetime.md) · [10 时间](10-time-and-solar.md)
+
+## Global Constraints · 全局约束
+
+- 以 `codex/multithread-render` 为唯一一期集成线。先读 [开工手册](11-handoff.md)。现有接口保护以 01 为准，无外部服务、新 SDK 或存档迁移。
+- 只在单线程回放等价之后启用真 RT。默认 single + exact，双线程最多两个 CPU 槽，OpenGL 上下文唯一所有者。独立 RHIT 不在本期。
+- 每项先写测试，记录预期断言失败，再最小实现和复测。环境、链接或启动错误不得代替目标断言失败。每项结束独立提交，附测试摘要与回退点。编译文件列表和 filters 同步。
+- 共用测试文件 `application/RuntimeFramePipelineVerification.cpp`，按任务添加具。每项的创建路径以 08 同号行为准。下文省略前缀的 Runtime 文件都在 application/。方法名引用 07 的唯一签名。
+- 下文 `Check Txx` 为手册中的命令缩写，逐项映射到 [06](06-verification.md) 的模式与同名 case。不是现有 Shell 命令。脚本尚未开发。检查通过要求完整用例和退出 0。
+
+## Review Focus · 需特别复核
+
+1. UI 构建或冻结之后旧对象立即被释放，先前已发布的帧依然可用。M3、M6。
+2. 静止点击期间仅投影版本改变，任何命中与未命中都不能修改历史。M9。
+3. 三页上传全忙且窗口要求退出，生产与消费都能收到停止消息。M5、M7、M8。
+4. 内容启动失败发生在窗口创建后和编辑器初始化前，回收次序仍正确。M8。
+5. 前一 Tick 临近坠日时 F5 或切换预览，渲染插值不能拉出跨场景光带。M2、M9。
+
+## 进度与依赖
+
+2026-12-22 完成设计、旧程序抽检与版本隔离。**实现 0/11**。下表仅在相应代码和证据存在时更新。预检不抵 M0。里程碑可按通过顺序合入，禁止跨过依赖启用后续开关。
+
+| 任务 | 依赖 | 交付与验收 | 状态 / 提交 |
+|---|---|---|---|
+| M0 | 基线 | 驱动和可复测对照 T01 | 未开工 |
+| M1 | M0 | 统一帧身份和追踪 T02–T03 | 未开工 |
+| M2 | M1 | 时间与表现采样 T04–T06 | 未开工 |
+| M3 | M1 | 代理与版本 T07–T09 | 未开工 |
+| M4 | M2、M3 | 多视角及实例准备 T10–T11 | 未开工 |
+| M5 | M3，接入前须 M4 | 命令、资源和 GL 所有权 T12–T14 | 未开工 |
+| M6 | M4、M5 | 同步全链回放及 UI T02、T11、T22 | 未开工 |
+| M7 | M1、M3，接入前须 M6 | 有界队列和故障注入 T15–T16 | 未开工 |
+| M8 | M6、M7 | 独立 RT、窗口和关闭 T14、T17、T21–T22 | 未开工 |
+| M9 | M8 | 编辑器、世界事务和预览 T18–T20 | 未开工 |
+| M10 | M9 | 同机对照、耐久与独立验收 T01–T24 | 未开工 |
+
+M2/M3 可分别实现纯计算和代理。M5 的命令校验与 M7 的模拟调度可在相应依赖满足后先写纯测试。项目文件、Runner、验证注册和共享驱动由一位集成人串行变更。任务不等于线程数或并发开发人数。
+
+## M0　建立可复测对照组
+
+**文件**　08 的 M0，加 `RuntimeVerificationArgs.cpp`、`RuntimeVerificationConfig.h`、`RuntimeApplicationEntry.cpp`、`RuntimeVerificationPreparedSceneLifecycle.cpp`。输入为当前脚本和预检记录，产出 C01 驱动及 manifest。
+
+- [ ] 在原提交独立产物目录构建两配置，按 11 跑原套件。固定相机、120 帧和种子重复同构建三次，定位带场景差分。分别记录材质时间、GPU 查询开关及可见稳定 ID。未解决差分的夹具单列阻塞。
+- [ ] 先构造 T01 的缺图、重复 ID、错误返回码和上一轮截图，断言驱动拒绝。验证初始简化驱动错误接受其中至少一项。
+- [ ] 创建隔离工作目录、manifest 与覆盖清单，注册主参数，CPU 路径在窗口前分发，GL 用例按准备完成后分发。归档原始运行身份。
+- [ ] Check T01。两个构建通过负例和有效样本，确认无黄金图或用户文件变化。
+- [ ] 提交 `test(frame): 建立同步基线和证据校验`。阻塞项未关闭前只允许继续与受影响图像无关的工作。
+
+## M1　让统计能追溯到来源帧
+
+**文件**　08 的 M1，加 `application/Application.cpp`、`RuntimeFrameLifecycle.cpp`、`RuntimeFrameRunner.cpp`、`RuntimeGuiHost.cpp`、`renderer/RendererGpuTimerQueryPool.h/.cpp`、`renderer/RendererFrameStats.h`。产出 C02 recordSpan、attachGpu 和 C01 解析。
+
+- [ ] 写 T02、T03。断言 `attachGpu(sample41)` 只更新 41 的记录，第二次返回 false。旧实现会把读回值附在当前统计上。记录失败。
+- [ ] 分开 Poll 和 Swap 的计时，在旧顺序中标明上轮交换。分配 tick 前的运行期帧号，旧 recorder 接收同号。保留旧验证入口的重置行为。
+- [ ] 实现 512 帧记录、8 组待查、缺值原因和 CSV 导出。已有查询打开时复用外层区间或单独补采，不能嵌套同目标。FPS 维持原显示，调试栏明确来源号。
+- [ ] Check T02、T03，重跑 VFX render/perf，开关诊断的确定性输出相同。
+- [ ] 提交 `feat(frame): 关联输入、CPU、GPU 和交换记录`。
+
+## M2　隔离模拟和表现
+
+**文件**　08 的 M2，加 `RuntimeFrameClock.cpp`、`RuntimeSolarSystemVerification.cpp`、`VfxSolarHost.cpp`、`scene/solar/SolarEjectionSource.cpp`、`renderer/vfx/VfxViewBuilder.cpp`。消费 C02 时钟输入，产出 deriveTime 和 sampleFlight。
+
+- [ ] 用 JSON 向量写 T04–T06。检查步长 20 ms 经过 47 ms 得到 27 ms，平滑路径在同一整数 Tick 内不同 u 处仍有位移，旧实现后一项失败。
+- [ ] 先实现时间派生与重置，再实现同计划连续锚点。相机、本体、尾部共用值。exact 保持原式。覆盖起始、终止、逆跳、预览和第二视角。
+- [ ] Check T04–T06，跑现有 VFX 五模式。对比保存字段、随机标识和相同整数 Tick 的逻辑结果。
+- [ ] 提交 `feat(frame): 分离世界模拟与流星表现采样`。
+
+## M3　冻结帧和增量渲染代理
+
+**文件**　08 的 M3，加 `RuntimeFrameRunner.cpp`、`RuntimeFrameRenderResourceAdapter.cpp`、`VfxSession.h`、`tools/sceneSetup/WorldSceneBuilder.cpp`、`mesh/mesh.cpp`。消费 C02，提供 C03 extract、apply。此时先影子对比，不接管绘制。
+
+- [ ] 写 T07–T09，冻结旧相机后立即修改原矩阵，检查旧摘要不变。测试删除后重建和批末无效句柄，确认旧路径别名或缺少拒绝。
+- [ ] 建全量代理和 GT 侧版本水位。增量处理父子依赖、共享材质、稳定顺序和空包。新旧列表并行比对，不允许双写 World 或重新导出场景。
+- [ ] Check T07–T09，重跑 world-authority 和 perf，主动检查 300 静止帧、移动一个叶与回滚。
+- [ ] 提交 `feat(render): 加入只读帧包和增量场景代理`。
+
+## M4　使视角准备脱离设备
+
+**文件**　08 的 M4，加 `renderer/RenderQueue.cpp`、`renderer/VisibilityView.h`、`scene/solar/SolarSystemScene.cpp`、`mesh/instancedMesh.h`、`renderer/renderer.cpp`。消费 C03，产出 prepareView 和按序的 PreparedFrame。
+
+- [ ] 写 T10、T11。在没有 GL 上下文时用固定包准备双视角。拦截上传尝试并断言调用数零，记录旧实现违规。
+- [ ] 将上传从可见列表生成中分离。保留实例稳定顺序、离屏投影候选、透明物件排序、VFX 的不可变输入。空批次显式传零。
+- [ ] Check T10、T11 并复测 T06。交换视角执行顺序两次，逐 ID 和实例槽对照。
+- [ ] 提交 `refactor(render): 按视角准备实例与绘制数据`。
+
+## M5　约束硬件边界
+
+**文件**　08 的 M5 加初筛文件中的设备路径，重点 `framework/geometry.cpp`、`framework/texture.cpp`、`framework/shader.cpp`、`mesh/instancedMesh.h`、`framebuffer/framebuffer.cpp`、`renderer/MeshDraw.cpp`、`renderer/RendererFramePassRegistry.cpp`。消费 C03，产出 C05。
+
+- [ ] 写 T12–T14，假完成点阻塞页 0–2，断言不可覆写。错线程调用须在 GL 前失败。无效末条命令不得执行前面命令。
+- [ ] 先完成纯校验和版本租约，再按资源创建/删除、上传、各类 Pass、合成及捕获分批迁移。每批将 GL 清单改成已审、仅同步或误报。每批独立编译和回归。
+- [ ] 用真实所有者串行回放，验证结果、错误路径以及最后释放的位置，覆盖构造失败和静态缓存退出。
+- [ ] Check T12–T14，重跑场景、PBR 与 Golden。未归属调用不得进入 threaded。
+- [ ] 提交 `feat(rhi): 校验命令并集中 OpenGL 资源寿命`。
+
+## M6　同步接通 UI、捕获与帧尾交换
+
+**文件**　08 的 M6，加 `RuntimeGuiHost.cpp`、`RuntimeFramePipeline.cpp`、`RuntimeFramePasses.cpp`、`RuntimeRendererFrameBridgeAdapter.cpp`、`RuntimeVerificationFrameCaptureLifecycle.cpp`、`application/Application.cpp`。消费 C05，产出 freezeUi、同步 Receipt。
+
+- [ ] 写 T22 和 T02 首尾捕获。覆盖字体替换、下一 UI 帧重用内存、未知回调。先验证借用方案无法保持旧帧数据。
+- [ ] 拆平台与设备初始化。冻结 UI，接通两级渲染计划和设备执行器。将交换移到对应帧尾，确认截图在正确附件及交换前完成。保留旧后端同步兼容。
+- [ ] Check T02、T11、T22，执行 11 的原套件。在 M0 通过的基线上核验 A/B。不同结果必须有归因和证据。
+- [ ] 提交 `refactor(frame): 贯通同步回放和界面绘制`。记下最后同步安全点。
+
+## M7　有界交换与模拟执行器
+
+**文件**　08 的 M7。消费 C03、C05，提供 C04。假执行器禁止初始化 GLFW 或使用 RuntimeNoOpRendererBackend。
+
+- [ ] T15–T16 写确定性屏障，执行 41、排入 42、finish 41 尚未 collect，断言第三次 tryAcquire 仍为 Busy。加入满队列停止与异常路径，先复现无上限或唤醒缺失。
+- [ ] 实现 move-only Lease、槽内终态、控制通道、停止谓词和异常收口。先内联，再用独立消费者跑同一序列。故障注入以显式栅栏为主，不能仅靠 sleep。
+- [ ] Check T15、T16，两个种子各跑 10000 票据。比对接受与完成集合，强制错序并验证捕获。
+- [ ] 提交 `feat(frame): 实现两个帧槽和可取消交接`。
+
+## M8　迁移上下文并启动 RT
+
+**文件**　08 的 M8，加 `RuntimeApplicationStartupLifecycle.cpp`、`RuntimeGraphicsLifecycle.cpp`、`RuntimeApplicationShutdownCleanupBridge.cpp`、`RuntimeApplicationShutdownDestroyBridge.cpp`、`RuntimeWindowLifecycle.cpp`、`RuntimeViewport.cpp`、`RuntimeFrameLifecycle.cpp`。消费 C04–C05，提供 C06 resize。只向专用验证开放 threaded。
+
+- [ ] 写 T17、T21。注入设备初始化和 prepareContent 失败、挂起、恢复和关闭，断言 GL owner 唯一、join 在 destroy 前，先记录启动拒绝或错序。
+- [ ] 窗口在主线程创建。实现 RT 设备握手，分离资源准备请求、确认与回执。GT 只更新世界与平台。测试旧场景通过后启用尺寸合并、挂起恢复及停发排空。
+- [ ] Check T14–T17、T21–T22，覆盖两配置与两种执行模式。对所有证据核实实际线程 ID。检查失败启动也执行逆序清理。
+- [ ] 提交 `feat(frame): 支持独立渲染线程与安全关闭`。
+
+## M9　接通编辑器与场景事务
+
+**文件**　08 的 M9，加 `RuntimeEditorLifecycle.cpp`、`RuntimeEditorPanelCoordinator.cpp`、`RuntimeReloadTransaction.cpp`、`VfxPreview.cpp`、`VfxSolarHost.cpp`、`tools/editor/EditorInputRouter.cpp`。消费 C04–C06，提供 stage、activate、abort、resolvePick。
+
+- [ ] 写 T18–T20，停住帧 42 以 41 进行输入。仅变化 projectionVersion，断言 StalePick 且选择不变。候选预备时提交新编辑，确保陈旧候选拒绝。
+- [ ] 将拾取、打开、保存、F5、预览和回滚接到代次协议。恢复正式时钟和过期输入隔离。双线程放行普通编辑器和太阳系，拒绝未迁移配置。
+- [ ] Check T06、T18–T22，重跑旧场景及 VFX 验证，检查 100 次替换后所有者和资源计数。
+- [ ] 提交 `feat(editor): 绑定交付帧并跨线程切换场景`。
+
+## M10　独立验收与晋级评估
+
+**文件**　08 的 M10 和 [证据模板](../examples/report-template.md)。消费 C01–C07。产出可复核报告和默认模式建议。
+
+- [ ] T23–T24 用缺轮次、程序散列不符、effective 错误及旧截图检查比较器会拒绝无效结论。先验证不完整样本会暴露问题。
+- [ ] 按 05 比较 A/B/C，分开顺序、追踪和交互测试。导出最慢帧的依赖和等待，验证确有跨帧重叠。记录不同场景的差异。
+- [ ] 独立重建跑全部 24 组、原测试与人工清单，提交原始证据位置、分档结论、已知限制和回退演练。未测项保留未测。
+- [ ] 提交 `test(frame): 记录双线程独立验收与晋级结论`。默认模式变更、合并原分支和第三线程实验另行决策。

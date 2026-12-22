@@ -1,0 +1,44 @@
+# 04　架构决策记录
+
+[项目设计书](../README.md) · [时序](02-design.md) · [接口](07-interface-contracts.md)
+
+以下决定适用于一期。每次重评记录日期、实测证据、受影响的契约和回退提交。
+
+## D01　时钟与模拟
+
+选择单一单调时源。原始经过时间、钳制后游戏增量、缩放后的世界时间、固定 Tick 与显示采样分别记录。呈现是观测事件，操作系统观测缺失时仍能运行。一个时源让事件可比较，世界时间允许暂停、回放、变速和重置。UI 与真实输入不随模拟缩放。
+
+每个渲染帧强行前进 1/60 秒会让演示随机器快慢改变。全局平滑增量会改变编辑器回放与事件边界。保留验证定步和 VFX 的整数步进。连续轨迹只在绘制层细化。将来引入碰撞求解器时独立评估累积器、追赶上限和插值延迟。
+
+## D02　共享数据
+
+GT 唯一写 World、文档和编辑命令。RenderScene 是可以由批准过的投影重建的派生缓存。静态资源以带代际的句柄引用，动态值最小化复制，稀疏更新用有序变更，视图、UI、实例和特效使用有所有权的冻结块。每个资源版本有独立生命周期。
+
+逐帧复制整个 Scene 会保留内部别名并扩大成本。给读取加锁只能阻止同时修改，无法保证读取的是正确帧。对变化密集的实例批次，连续数组整批发布比每个实例一个通用对象更合适。若实测提取成本随静态物体数线性增长，先检查脏标记、树遍历和诊断校验，不增加长锁。
+
+## D03　领先与背压
+
+同步模式调用结束前完成消费。双线程在整个 CPU 链共享两张许可，RT 运行一帧时 GT 最多再构造或排队一帧。申请失败时处理控制通知，保留输入，暂停生产。默认不丢场景增量。GPU 的流式内存另设三组可复用页，由完成标记保护。后者不代表有三张交换链图像。
+
+更深队列可能吸收偶发卡顿，但增加编辑与跟随的输入年龄。仅当充分测到等待来源、输入分位数及显示节奏才讨论更深队列。若插入第三线程，仍共享全链许可，不在两条队列各自新增两帧。可先试同一帧内分批提交。
+
+## D04　RHI 边界
+
+选资源描述、访问声明、上传切片、Pass、Draw、Resolve、读回及提交完成语义。策略层保留排序、视角、光照选择及后处理配置。后端处理 FBO、VAO、绑定、GL 状态恢复和同步。保留现有 RendererBackend 的注册职责，内部增加执行器，避免形成第二套引擎后端目录。
+
+把 gl* 函数逐个转发会泄漏隐式状态和对象名。直接做完整跨 API 驱动将迫使本项目提前定下尚无用例的能力。新后端须另行验证资源状态、队列、描述符与交换链。访问声明只是迁移起点。
+
+## D05　独立 RHIT 的进入与退出
+
+先跑同进程同步、双线程和空后端成本拆分。满足下列实验条件再独立立项。两个实际工作负载上，RT 的纯 CPU 准备与后端 CPU 执行各占剔除等待后 RT 总忙时至少 20%，且较短一段中位数至少 0.30 ms。证据须排除交换等待、GPU 饱和及资源读回主导。用同一冻结输入重放，估计可重叠部分大于测得命令移交成本两倍。达不到就保留 RT 内联执行器。若原型做出，必须重新通过 T12–T24 和 05 的晋级规则，第三线程本身没有达标分。
+
+## D06　迁移策略
+
+先做可重复观测与同步回放，再用无 GL 测试执行器重现竞争，最后一次性迁移上下文。备选的“主线程保留 GL、后台仅做纯准备”适合测量 VFX 或剔除的并行空间，可作为诊断实验，不增加第三种正式配置。直接把今天的 Renderer::render 放到线程池会让上下文、析构和指针寿命失去约束。
+
+## 资料定位
+
+- 用户提供的《一帧的生命周期》图解版，第 04 章代理、第 05 章背压、第 07 章测量、第 08–10 章时间与插值。[原讲解入口](https://dev.epicgames.com/community/learning/tutorials/DEwL/unreal-engine-a-frame-s-life-frame-timing-synchronization-and-latency-in-ue)
+- [Epic 的线程渲染说明](https://dev.epicgames.com/documentation/en-us/unreal-engine/threaded-rendering-in-unreal-engine)与[并行渲染说明](https://dev.epicgames.com/documentation/en-us/unreal-engine/parallel-rendering-overview-for-unreal-engine)用于核对代理和独立 RHI 线程开关。
+- [GLFW 主线程限制](https://www.glfw.org/docs/latest/intro_guide.html#thread_safety)和[上下文归属](https://www.glfw.org/docs/latest/context_guide.html#context_current)约束窗口、事件和交接。
+- [PresentMon 指标定义](https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md)与[OpenGL 观测限制](https://github.com/GameTechDev/PresentMon#analyzing-opengl-and-vulkan-applications)用于区分提交间隔与显示间隔。

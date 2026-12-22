@@ -1,0 +1,56 @@
+# 08　源码对照与文件责任
+
+[项目设计书](../README.md) · [计划](03-plan-and-progress.md) · [GL 调用初筛](../acceptance/gl-inventory.csv)
+
+以下路径相对源码仓库，基线 `389ee34`。行号只供定位，修改前复核符号。后半节为规划文件，此次没有创建。
+
+## 现有接缝与迁移风险
+
+| 现场 | 当前行为 | 首要动作 |
+|---|---|---|
+| `application/Application.cpp` L96–139、`application/RuntimeFrameLifecycle.cpp` L38–48 | 主线程绑定 Context、加载 GLAD。shouldContinue 经 update 轮询并交换 | 分开事件与交换。记录上一帧归属。启动分支决定唯一 owner |
+| `application/RuntimeFrameClock.cpp` L39、`application/RuntimeFrameClockTypes.h`、`application/RuntimeFrameLifecycle.cpp` L19–29、L94 | 可变步长默认上限 0.25，验证强制 1/60 | 同时暴露原始与应用增量。保持验证帧序 |
+| `application/RuntimeFrameRunner.cpp` L201 起、`application/RuntimeFrameRunner.h` | tick 后准备视角，再记录 checksum 和冻结 VFX，最后 UI | 记录是请求显示的状态。将槽许可、真实回执、GT 选择记录分别维护。保留 V15 的观测入口 |
+| `engine/RendererSubsystemFrameExecutionBridge.cpp`、`engine/RendererBackendFrameTypes.h`、`application/RuntimeRendererFrameBridgeAdapter.cpp` | 现有 Intent 给宽高，同步返回计数，adapter 绑定活上下文 | 保留后端注册。提取在 GT 结束，区分已接受与已执行 |
+| `application/RuntimeFramePipeline.cpp`、`application/RuntimeFramePasses.cpp`、`application/RuntimeFrameRenderResourceAdapter.cpp` | 外层 Pass 通过 AppRuntimeContext 拿资源、灯、裸相机及借用的 VFX 输入 | 只传配置值和经过校验的逻辑资源。两级顺序分别导出 |
+| `renderer/RendererFrameContext.h`、`renderer/renderer.cpp`、`renderer/RendererFramePassRegistry.cpp` | 后端工作区含 Scene、Camera、灯、全局材质、FBO、Pass 指针与缓存 | 限于所有者栈，替换为本地派生视图，禁止整体跨界复制 |
+| `renderer/RenderQueue.cpp`、`renderer/VisibilityView.h`、`mesh/mesh.cpp`、`framework/geometry.cpp` L181 | 队列持有 Mesh。边界可能惰性计算，ensureBounds 有 GL 缓冲读回路径 | CPU 元数据提前冻结，不得从 worker 或拾取回调触发读回。保留保守可见 |
+| `scene/solar/SolarSystemScene.cpp` L641、729、`mesh/instancedMesh.h` L69、280 | 轨道可直接求值，带可见矩阵仍直接上传，析构可能删 VBO | 分离源、准备和上传。开启阴影时保留完整实例所需覆盖 |
+| `renderer/MaterialBinder.cpp` L52、`renderer/PBRObjectUniformBinder.cpp` L28 | 上传 time 时直接读 glfwGetTime | 记录真实来源，验证固定着色时间。该读数是波动候选，尚未证明是差异根因 |
+| `application/VfxSession.h` L127、`application/VfxSolarHost.cpp` L767、`renderer/RendererVfxFrame.h` | 有 snapshotOwner，但 extraMeshes 是可写 mesh，渲染输入只借用到本次调用结束 | 复用冻结世界，额外本体提取值和句柄。保活至所有视图消费结束 |
+| `renderer/vfx/VfxViewBuilder.cpp`、`renderer/vfx/VfxRenderer.cpp`、`renderer/RendererGpuTimerQueryPool.cpp` L173 | 特效可按视图纯 CPU 构建，GPU 结果带来源。通用查询只带查询 ID 和 Pass | 统一来源标记。处理已有同目标 GL_TIME_ELAPSED 查询冲突 |
+| `application/RuntimeSolarSystemVerification.cpp` L609、L1198、`scene/solar/SolarEjectionSource.cpp`、`engine/vfx/VfxTypes.h` L33 | 相机和本体按整数 Tick，验证按帧索引 | 提供一次性表现锚点，不改权威 Tick |
+| `application/RuntimeEditorLifecycle.cpp` L117、`tools/editor/WorldAuthority.h` L132、`tools/editor/EditorInputRouter.h` | 投影版本、WorldIndex、点击有效性和内容键 | 增加场景和表面代次检查，保留原拒绝条件 |
+| `application/RuntimeReloadTransaction.h`、`application/RuntimeReloadTransaction.cpp`、`application/VfxPreview.cpp` | 候选预备、陈旧拒绝、一次性交换和预览 | 纳入 RT 资源预备与交换确认。GT 不从后台重进回调 |
+| `application/RuntimeGuiHost.cpp`、`third_party/imgui/imgui.h`、`application/RuntimeEditorPanelCoordinator.cpp` | 1.91.1 WIP。平台和图形后端在同一上下文，面板可触发场景编辑 | 把平台帧、图元冻结、字体注册和后端绘制拆开。第三方源码只读 |
+| `application/RuntimeWindowLifecycle.cpp`、`application/RuntimeWindowRenderResourceAdapter.cpp`、`application/RuntimeViewport.cpp` | onResize 同步影响目标、相机和 GL 视口 | 主线程只发送尺寸值，RT 确认后发布投影 |
+| `application/RuntimeGraphicsLifecycle.cpp`、`application/RuntimeNoOpRendererBackend.cpp`、`application/RuntimeVerificationCapture.cpp` | 能力查询、测试清屏、截图也依赖 GL | 一并约束所有者。无设备夹具另建 |
+| `application/RuntimeApplicationShutdownCleanupBridge.cpp`、`application/RuntimeApplicationShutdownDestroyBridge.cpp` | 当前清理时特意在 GL 仍有效时释放 VFX | 保留次序并扩展到所有资源，RT 解绑后 GT 才销毁窗口 |
+
+## 计划文件地图
+
+下表的 `.h/.cpp` 指同名头和实现。新增类型按职责合并，避免只为转发调用再建一层。所有编译单元登记 `text2.vcxproj` 及 `text2.vcxproj.filters`。验证注册用 `application/RuntimeVerificationArgs.cpp`、`application/RuntimeVerificationConfig.h` 和现有运行分发入口。
+
+| 任务 | 拟新增相对路径 | 独占职责 |
+|---|---|---|
+| M0 | `tools/verify_frame_pipeline.ps1`、`application/RuntimeFramePipelineVerification.h/.cpp` | 新驱动、断言注册、缺项检测、用例和固定触发点 |
+| M1 | `engine/frame/FrameTypes.h`、`engine/frame/FrameTrace.h/.cpp` | 票据、回执、时间字段、追踪与 GPU 来源归并 |
+| M2 | `engine/frame/FrameTime.h/.cpp`、`scene/solar/SolarPresentation.h/.cpp` | 时钟派生和太阳系连续锚点。通用层不包含太阳系类型 |
+| M3 | `application/RuntimeFrameExtraction.h/.cpp`、`renderer/scene/RenderScene.h/.cpp`、`engine/frame/FramePacket.h` | GT 提取、代理、变化量和发布水位 |
+| M4 | `renderer/scene/ViewPreparation.h/.cpp`、`renderer/scene/InstancePreparation.h/.cpp` | 多视角几何、实例和透明排序 |
+| M5 | `renderer/rhi/Commands.h/.cpp`、`renderer/rhi/ResourceRegistry.h/.cpp`、`renderer/rhi/gl/GlExecutor.h/.cpp` | 契约校验、代际资源、OpenGL 命令执行和退役 |
+| M6 | `application/RuntimeUiPacket.h/.cpp`、`renderer/rhi/gl/GlUiDraw.h/.cpp` | UI 值提取和所有者绘制，集成同步回放 |
+| M7 | `engine/frame/FrameExchange.h/.cpp`、`application/FrameTestExecutor.h/.cpp` | 槽位、停止、控制通道和无设备扰动器 |
+| M8 | `application/RuntimeFrameExecution.h/.cpp` | 模式选择、RT 启停、设备握手、逐帧消费 |
+| M9 | `application/RuntimeDisplayHistory.h/.cpp`、`application/RuntimeSceneHandoff.h/.cpp` | 交付帧、拾取记录、跨线程事务和预览代次 |
+| M10 | `tools/compare_frame_runs.ps1`、`docs/multithread-render/acceptance/<runId>/report.md` | 核验运行身份、统计差值、列出不通过与未验证项 |
+
+## 防止漏掉 GL 调用
+
+[初筛 CSV](../acceptance/gl-inventory.csv) 按文件给出命中行数、首尾行和首轮归属。使用 `git grep` 针对提交 389ee34，范围为 main.cpp、application、camera、engine、framebuffer、framework、light、materials、mesh、renderer、scene、tools/editor、tools/sceneSetup、wrapper 的 cpp/h/hpp/inl。正则如下。
+
+~~~text
+(gl[A-Z][A-Za-z0-9_]*|glfw[A-Z][A-Za-z0-9_]*|ImGui_ImplOpenGL3_[A-Za-z0-9_]+)[[:space:]]*\(
+~~~
+
+共 48 个文件、992 条文本行。包含窗口查询、时间、注释和宏参数，不等同于运行时调用量。第三方、函数指针、间接构造、静态析构及通过构造器触发的 GL 不会被完整覆盖。M5 在资产加载、失败回滚、缓存替换、退出等路径上扩查。每个命中点标记“主线程平台调用 / 设备所有者 / 删除 / 仅同步 / 误报”，以调用栈和运行线程断言双重确认。

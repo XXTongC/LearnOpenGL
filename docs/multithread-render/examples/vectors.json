@@ -1,0 +1,236 @@
+{
+  "schema": 1,
+  "units": {
+    "time": "ms",
+    "position": "world",
+    "ticksPerSecond": 60
+  },
+  "clock": [
+    {
+      "raw": 90,
+      "scale": 1,
+      "paused": false,
+      "worldAdvance": 90
+    },
+    {
+      "raw": 400,
+      "scale": 1,
+      "paused": false,
+      "worldAdvance": 250
+    },
+    {
+      "raw": 400,
+      "scale": 1,
+      "paused": true,
+      "worldAdvance": 0
+    },
+    {
+      "raw": 16,
+      "scale": 0,
+      "paused": false,
+      "worldAdvance": 0
+    },
+    {
+      "raw": 25,
+      "scale": 2,
+      "paused": false,
+      "worldAdvance": 50
+    }
+  ],
+  "interpolation": {
+    "fixedStep": 20,
+    "elapsed": 47,
+    "completedSteps": 2,
+    "remainder": 7,
+    "alpha": 0.35,
+    "sampleTime": 27
+  },
+  "rates": [
+    {
+      "hz": 60,
+      "intervals": 60,
+      "newTicks": 60,
+      "sameTick": 0
+    },
+    {
+      "hz": 120,
+      "intervals": 120,
+      "newTicks": 60,
+      "sameTick": 60
+    },
+    {
+      "hz": 144,
+      "intervals": 144,
+      "newTicks": 60,
+      "sameTick": 84
+    },
+    {
+      "hz": 200,
+      "intervals": 200,
+      "newTicks": 60,
+      "sameTick": 140
+    },
+    {
+      "hz": 240,
+      "intervals": 240,
+      "newTicks": 60,
+      "sameTick": 180
+    }
+  ],
+  "tick240": [
+    0,
+    0,
+    1,
+    1,
+    1,
+    1,
+    2,
+    2,
+    2
+  ],
+  "advance": [
+    {
+      "from": 17,
+      "to": 17,
+      "path": "noop"
+    },
+    {
+      "from": 17,
+      "to": 25,
+      "path": "step"
+    },
+    {
+      "from": 17,
+      "to": 26,
+      "path": "seek"
+    },
+    {
+      "from": 17,
+      "to": 16,
+      "path": "seek"
+    }
+  ],
+  "queue": [
+    [
+      "publish",
+      41,
+      "Ready"
+    ],
+    [
+      "take",
+      41,
+      "Executing"
+    ],
+    [
+      "publish",
+      42,
+      "Ready"
+    ],
+    [
+      "tryAcquire",
+      null,
+      "Busy"
+    ],
+    [
+      "finish",
+      41,
+      "Completed"
+    ],
+    [
+      "tryAcquire",
+      null,
+      "Busy"
+    ],
+    [
+      "collect",
+      41,
+      "Free"
+    ],
+    [
+      "acquire",
+      43,
+      "Building"
+    ],
+    [
+      "abandon",
+      43,
+      "Free"
+    ],
+    [
+      "take",
+      42,
+      "Executing"
+    ],
+    [
+      "finish",
+      42,
+      "Completed"
+    ],
+    [
+      "collect",
+      42,
+      "Free"
+    ]
+  ],
+  "delta": [
+    {
+      "epoch": 3,
+      "base": 0,
+      "next": 1,
+      "op": "full",
+      "key": "7@1",
+      "expect": "Ok"
+    },
+    {
+      "epoch": 3,
+      "base": 1,
+      "next": 2,
+      "op": "remove",
+      "key": "7@1",
+      "expect": "Ok"
+    },
+    {
+      "epoch": 3,
+      "base": 2,
+      "next": 3,
+      "op": "create",
+      "key": "7@2",
+      "expect": "Ok"
+    },
+    {
+      "epoch": 3,
+      "base": 3,
+      "next": 4,
+      "op": "update",
+      "key": "7@1",
+      "expect": "InvalidHandle"
+    }
+  ],
+  "independentGap": {
+    "epoch": 3,
+    "applied": 3,
+    "base": 4,
+    "next": 5,
+    "expect": "SequenceGap"
+  },
+  "surface": [
+    {
+      "epoch": 8,
+      "w": 1280,
+      "h": 720,
+      "action": "active"
+    },
+    {
+      "epoch": 9,
+      "w": 0,
+      "h": 0,
+      "action": "suspend"
+    },
+    {
+      "epoch": 10,
+      "w": 1920,
+      "h": 1080,
+      "action": "rebuild"
+    }
+  ]
+}

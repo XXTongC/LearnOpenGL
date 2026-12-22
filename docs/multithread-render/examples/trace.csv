@@ -1,0 +1,8 @@
+runId,frameId,stage,thread,beginNs,endNs,waitReason,gpuDurationNs,readAtFrame,displayTimeNs
+example,41,World,GT,1000000,2000000,,,,
+example,41,Prepare,RT,2100000,3600000,,,,
+example,42,World,GT,2200000,3200000,,,,
+example,41,Execute,RT,3600000,4000000,,,,
+example,41,Swap,RT,4000000,4500000,driver,,,
+example,42,Prepare,RT,4600000,5900000,,,,
+example,41,GpuPass,GPU,,,,580000,44,
