@@ -36,6 +36,10 @@ GT 唯一写 World、文档和编辑命令。RenderScene 是可以由批准过�
 
 先做可重复观测与同步回放，再用无 GL 测试执行器重现竞争，最后一次性迁移上下文。备选的“主线程保留 GL、后台仅做纯准备”适合测量 VFX 或剔除的并行空间，可作为诊断实验，不增加第三种正式配置。直接把今天的 Renderer::render 放到线程池会让上下文、析构和指针寿命失去约束。
 
+## D07　C++20 与停止协议（二审）
+
+明确采用 C++20。std::jthread 持有 RT，条件变量等待共享同一停止状态，帧及句柄使用可移动的所有权对象。双槽队列先用互斥量和带谓词的等待，阻塞驱动调用与 GPU 完成点单独管理。禁止把通知、线程停止、回执消费和 GPU 完成视作同一事件。正式实现以 [07 C09](07-interface-contracts.md) 和 [09 F](09-editor-and-lifetime.md) 为准。只有计时证明锁竞争显著影响关键路径，才评估无锁替换。
+
 ## 资料定位
 
 - 用户提供的《一帧的生命周期》图解版，第 04 章代理、第 05 章背压、第 07 章测量、第 08–10 章时间与插值。[原讲解入口](https://dev.epicgames.com/community/learning/tutorials/DEwL/unreal-engine-a-frame-s-life-frame-timing-synchronization-and-latency-in-ue)

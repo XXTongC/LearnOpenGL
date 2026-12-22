@@ -1,4 +1,4 @@
-# 07　接口契约 v1
+# 07　接口契约 v1.1
 
 [项目设计书](../README.md) · [时序](02-design.md) · [验收](06-verification.md) · [调用现场](08-source-map.md)
 
@@ -20,7 +20,10 @@
 ~~~cpp
 using Id = std::uint64_t;
 using Ns = std::int64_t;
-struct Ticket { Id frameId, sceneEpoch, surfaceEpoch, publicationSeq; };
+struct Ticket {
+    Id frameId, sceneEpoch, surfaceEpoch, publicationSeq;
+    bool operator==(const Ticket&) const = default;
+};
 struct Stamp { Id documentGeneration, stateRevision, operationSerial, projectionVersion; };
 struct FrameTime {
     Ns sampledAt, rawElapsed;
@@ -55,6 +58,11 @@ struct SceneDelta {
     std::vector<ProxyChange> changes;
 };
 struct FramePacket {
+    FramePacket() = default;
+    FramePacket(const FramePacket&) = delete;
+    FramePacket& operator=(const FramePacket&) = delete;
+    FramePacket(FramePacket&&) noexcept = default;
+    FramePacket& operator=(FramePacket&&) noexcept = default;
     FrameHeader header;
     SceneDelta scene;
     std::vector<ViewData> views;
@@ -88,19 +96,22 @@ struct Receipt {
     Ticket ticket; Stamp world; End end; Status status;
     Ns completedAt; std::optional<Ns> swapReturnedAt;
     PassCounts passes;
+    std::optional<CaptureOutcome> capture;
 };
+using Deadline = std::chrono::steady_clock::time_point;
+Result<Lease> tryAcquire();
 Result<Lease> acquire(Deadline until);
-Result<Ticket> publish(Lease&& lease, FramePacket&& packet);
-void abandon(Lease&& lease) noexcept;
+Result<Ticket> publish(Lease lease, FramePacket packet);
+void abandon(Lease lease) noexcept;
 std::optional<Receipt> pollReceipt();
-Status drainThrough(Id frameId, Deadline until);
+Status drainThrough(Ticket accepted, Deadline until);
 void requestStop(StopReason why) noexcept;
 Status join();
 ~~~
 
-- Deadline 是绝对单调时间。主线程用有限切片等候。acquire 返回唯一不可复制 Lease。其 ticket 由执行器提供，构造异常以析构回滚。abandon 只适用于未发布。publish 成败都消费 lease。失败同步归还槽与临时引用，无异步回执，GT 保留脏状态。
-- single 以相同消费函数内联执行，完成回执也由 pollReceipt 取走。threaded 发布只确认成功接收。完成以所有权转移或锁保护，禁止轮询未同步的布尔值。GT 收取后释放槽。每个已接受帧恰好一个 End，按发布顺序收取。错误也要归还资源。
-- drainThrough 只接受已发布票据的 frameId。调用方在 GT，内部泵事件和消费回执，经统一处理器保留最后状态。超时保留未完成所有权。禁止 RT 等 GT 回调，禁止完成回执依赖新帧。requestStop 幂等、可唤醒，join 仅 GT，细则见 09。
+- Deadline 是绝对单调时间。tryAcquire 无槽返回 Busy，acquire 到期仍无槽返回 Timeout，关停优先返回 Closing。成功取得 Lease 时固定 ticket，预留当前代下一 publicationSeq。仅 GT 可有一个 Building。若处理输入改变了场景或表面代次，先 abandon 并在安全点重领，不能原地改票据。构造异常由 Lease 析构放弃。publish 和 abandon 按值接管 move-only 对象，调用方显式 std::move。失败归还槽与临时引用，无异步回执，GT 保留脏状态。
+- single 以相同消费函数内联执行，完成回执也由 pollReceipt 取走。threaded 发布只确认成功接收。完成以所有权转移或锁保护，禁止轮询未同步的布尔值。GT 收取后释放槽。每个已接受帧恰好一个 End，按发布顺序收取。drainThrough 和 pollReceipt 共用一次性收取路径，捕获字节、计数和错误都必须转给同一个 GT 处理器。错误也要归还资源。
+- drainThrough 只接受本运行期已发布的完整 Ticket。只等待该票及之前的 CPU 终态，绝不等待未来帧或把它当 GPU 栅栏。允许传当前未收票据或最后一次收取的票据，其他已归档/无效票据立即拒绝，禁止用 frameId 加减一推断。调用方在 GT，内部泵事件和消费回执，经统一处理器保留最后状态。超时保留未完成所有权。禁止 RT 等 GT 回调，禁止完成回执依赖新帧。requestStop 幂等、可唤醒，join 仅 GT，细则见 09。
 - Swapped 表示当时有效的目标执行完成且交换调用返回，不能证明系统已显示。Captured 用于只捕获任务。正常帧附带截图仍返回 Swapped。尺寸失效不交换，end=SkippedSurface。替换场景或停止时未执行帧可 Cancelled，必须整代退役或关闭后才能放弃增量。
 
 ## C05　命令、资源与完成点
@@ -115,6 +126,8 @@ bool isComplete(Completion point);
 Result<Capture> readback(const CaptureRequest& request);
 Status present(const Surface& surface, Ticket ticket);
 ~~~
+
+CaptureOutcome 在 Receipt 前定义，含目标 ticket、读回状态、宽高、格式和仅移动的像素缓冲区。可选字段为空表示未请求。读回成功与最终写文件状态独立记录，详见 02 第 6 节。
 
 PreparedFrame 绑定同一 ticket 的多视角结果、配置和冻结块。Commands 是有序值列表和自有字节块。禁止使用 void*、GLuint、回调、未保活的 span、驱动映射指针。只读视图在调用期间有效。资源创建、retire、execute、isComplete、readback、present 在唯一设备所有者上执行。GT 通过可靠控制消息请求资源，拿回句柄和状态。RegistryView 只读元数据。Submission 给出提交序号、所用页、资源租约和完成点，GL 信号须覆盖最后相关命令。GPU 使用顺序与 CPU 命令序一致。
 
@@ -133,8 +146,8 @@ PreparedFrame 绑定同一 ticket 的多视角结果、配置和冻结块。Comm
 ~~~cpp
 Status resize(Surface desired);
 Result<StagedScene> stage(const SceneRequest& candidate);
-Status activate(StagedScene&& ready, const Stamp& expected);
-void abort(StagedScene&& ready) noexcept;
+Status activate(StagedScene ready, const Stamp& expected);
+void abort(StagedScene ready) noexcept;
 Result<UiPacket> freezeUi(const UiSource& input);
 Status resolvePick(const PickEvent& event, const PickRecord& displayed);
 ~~~
@@ -155,7 +168,7 @@ Result<T> 成功独占 T，失败含 code、stage、可选 ticket、资源键与
 | WrongThread / Unsupported / DeviceError | 进入 GL 前拦截错误线程，预检拒绝能力缺失，执行期设备故障停发 |
 | Closing / Cancelled / NeedsResync | 拒绝新帧，收齐旧任务。时间跳变按 10 的重建规则单独处理 |
 
-同一状态可反复观测，资源和回执只消费一次。错误路径的 frameId、epoch、完成点都必须能在追踪中定位。
+同一状态可反复观测，资源和回执只消费一次。Result<T> 采用项目内标签结果（例如 std::variant<T, Error> 的封装，T 允许仅可移动），不得要求 C++23 的 std::expected。错误路径的 frameId、epoch、完成点都必须能在追踪中定位。
 
 ## C08　现有对象怎样过渡到句柄
 
@@ -163,3 +176,17 @@ Result<T> 成功独占 T，失败含 code、stage、可选 ticket、资源键与
 2. GT 以 requestId 和候选代次提交资源描述。设备所有者返回同键的 Ready(handle) 或 Failed(code)。未就绪时保留旧可用版本，首次加载未就绪不得伪装成空几何成功。被取消候选的迟到成功结果只送退役。控制消息优先于等待它的帧，禁止资源请求等待尚未发布的后续帧。
 3. 旧 Binder 需要的后端对象可只在所有者内部由已上传资源构造或查找，不得回填 GT 的 Scene。命令材料参数按版本解析。调试覆盖、环境资源和共享纹理走相同寿命流程。GT 上保留的包围体、拾取和保存信息必须足以在无 GL 时使用。
 4. M3–M4 同步影子比对阶段可用临时逻辑键表对应旧对象。M5 引入真实 Registry 后删除该旁路。M8 启用前检查加载、编辑新增、Undo 恢复、预览、失败预备和析构六条路径，任何路径仍可能在 GT 触发 GL，就保持该路径仅同步。
+
+## C09　C++20 并发约束
+
+以下为实现约定。C04 为执行器成员，队列状态随运行实例存在，不能复用进程全局停止源。
+
+- **线程对象**　入口用 `std::jthread`，传入 `std::stop_token` 和有稳定地址的 ExchangeState。状态与锁先构造，线程成员最后声明。所有者启动后不可移动。仅 GT 操作线程对象和 join，其他路径只持有运行期的停止源副本或上报失败。每次启动创建新停止状态。入口捕获所有异常。当前执行中的帧若尚无终态则置 Failed，逐一取消尚未执行的余票，再通知 GT。完成过的票据不得重写。禁止异常越出线程入口。
+- **等待条件**　一个 `std::mutex` 保护生命周期、槽位、序号、队列及控制状态。`std::condition_variable_any` 使用带 token 与谓词的 wait / wait_until。唤醒后在锁内按「致命错误 → 停止/取消 → 可执行工作 → 超时」重判。等待返回 true 仅代表谓词为真，可能同时已停止。GT 在创建 jthread 后立即用 get_stop_source() 取得停止源副本，启动握手前不向其他调用者公开执行器。线程入口直接使用 jthread 注入的 token，同一运行期内各副本共享这份停止状态。停止阶段改走专用收尾循环，不能用已停止 token 自旋等待清理确认。2 ms 是事件泵等待切片，调度器可能更晚唤醒。
+- **停止顺序**　在锁内设置 Closing、保存首个失败原因，锁外 notify_all 并对共享停止源 request_stop。停止回调可能在请求方线程内同步执行，禁止带队列锁请求停止、注册或析构可能重入的回调。停止请求本身不代替 join，不能取消正在执行的驱动调用。不要用 `std::atomic::wait` 等待带截止时间的队列容量。
+- **线性化点**　publish 在同一临界区校验 owner、槽次、完整票据、当前运行状态和包头并将 Building 改 Ready。该点之前失败只走同步错误。该点之后不论 single 或 threaded，publish 都返回已接受的票据，执行错误只通过一次终态返回。单线程也在解锁后消费。先后顺序按发布记录，后票即使先取消也不可越过前票收取。
+- **所有权**　Lease 含槽号与每次领取递增的 slotVersion。移动构造必须使源无效。析构仅归还仍匹配且处于 Building 的槽。移动赋值须先放弃旧租约或直接禁用。Packet、Lease、StagedScene 和 ResourceLeases 都应静态断言不可复制、无抛移动构造。底层成员不满足要求时改为移动所有权指针。不得把已发布数据继续保存在调用方的引用、span 或 map 迭代器里。
+- **锁外清理**　用锁只交换所有权和小型状态。包、命令、带自定义删除器的 shared_ptr 在锁外析构。资源最后引用的通知路径不能等待控制队列空位，不分配、不抛异常。按已登记的资源槽预留退役标记，所有者扫描或收取。GPU 使用权必须在 CPU 帧释放前移交到 Submission，失败分支由设备所有者保留至安全回收。
+- **内存可见性**　所有者在发布前写完帧数据，解锁与消费端对同一互斥量加锁形成 happens-before；回执反向同理。唤醒只促使重新检查，不能替代同步。relaxed 原子计数仅作无依赖统计。无锁队列未列入一期。
+
+验证时将“停止已请求且谓词同时为真”“notify 早于 wait”“移动源对象先析构”“关闭时控制队列已满”作为必测子例。见 [二次审查](12-second-review.md) 和 [C++20 探针](../examples/cpp20-probe.md)。

@@ -19,9 +19,11 @@ GT 独占 GLFW 事件、窗口属性、键鼠、ImGui 上下文和业务 UI。RT
 
 GT 为帧保存不可变 PickRecord，包括 frameId、sceneEpoch、surfaceEpoch、完整 WorldCommitStamp、contentKey、相机矩阵、像素及逻辑尺寸、稳定 ID 映射、CPU 拾取边界。边界来自 CPU 描述或由设备预备好后回传，指针按下时禁止读 GPU。
 
-- GT 处理输入批次前先消费完成通知。仅有效 Swapped 推进 lastDelivered；不推断操作系统物理翻转。轮询回调捕获当时的 lastDelivered，事件处理不能在之后悄悄换帧。首帧未就绪时不选。
-- 按下时固定记录，抬起时用原记录解算点击或框选。镜头或拖动模型按已有路由取消。命中映射和现场的 generation、revision、operationSerial、projectionVersion、场景及尺寸代次必须匹配。任何冲突返回 StalePick，连清空选择也不做。
+- 每轮泵事件前 GT 先收取已完成回执。仅有效 Swapped 推进 lastDelivered，不推断操作系统物理翻转。即使还没有空槽，按下回调也要当场钉住 lastDelivered。无可用记录时忽略该手势，包括后续抬起。不得用 ImGui::GetFrameCount() 或最近发布的帧号代替。
+- 点击与框选分别用按下时的同一记录构造射线和矩形。按下、移动、抬起全过程携带固定的 gestureId 和完整 Ticket，不能在抬起时改读 router.pickFrame()。矩形起点、终点、窗口坐标缩放均绑定该记录。镜头或拖动模型按已有路由取消。命中映射和现场的 generation、revision、operationSerial、projectionVersion、场景及尺寸代次必须匹配。任何冲突返回 StalePick，连清空选择也不做。
 - 只保留待决两帧、当前交付帧及一次手势钉住的旧帧，最多四份，允许复用同版本索引。批次内已完成输入须在释放所依赖记录前解析或明确过期。缩放、失焦、打开文档、进入预览可以取消手势。太阳系沿用独立控制，无普通场景拾取。
+
+**迁移细节**　基线 EditorPickCandidate 含 shared_ptr<Object>，EditorBoxPickResult 也持对象。新增 GT 私有的 FrozenPickCandidate 仅含稳定选择键、实例原索引、世界矩阵、本地 AABB、可选性及稳定遍历序。投影不变但物体在运动时，矩阵和边界仍须随帧冻结。两种拾取都使用冻结值，禁止从当前 sceneOffScreen 重新收集。保留原射线线段 t、最近命中同距排序、框选宿主去重和 Ctrl 语义。完成查询后，在同一次 GT 操作中先复核全部版本，再把所有键解析到活世界。任一键缺失、降级、歧义或旧代即整批拒绝。Invalid/Stale 不得当作空白点击清空选择。仅确认完整的 Miss 可以清空。记录不包含可变 WorldIndex 的借用和 GL 析构对象。
 
 ## D　打开、F5、预览和保存
 
@@ -39,7 +41,7 @@ flowchart TD
   H -->|生命周期异常| J["保留新代并隔离输入"]
 ~~~
 
-沿用 ReloadTransaction 的 prepare / commit / abort。候选有唯一键，独立注册表、目标资源与预备代理，准备阶段可失败。等待期间若旧文档又被编辑，必须在交换点重读 stamp。预检含内存、资源、能力、下一代首包、激活控制槽预留。GT 与 RT 都到达屏障后，GT 做不可失败交换，RT 以预留控制消息切换预备状态并确认，期间不发普通帧。预备代理尚未作为一帧发布，新代首个全量包序号 1 绑定并验证该预备集合，禁止重复创建。
+沿用 ReloadTransaction 的 prepare / commit / abort。候选有唯一键，独立注册表、目标资源与预备代理，准备阶段可失败。等待期间若旧文档又被编辑，必须在交换点重读 stamp。预检含内存、资源、能力、下一代首包、激活控制槽预留。GT 与 RT 都到达屏障后，GT 做不可失败交换，RT 以预留控制消息切换预备状态并确认，期间不发普通帧。预备集合不计为已发布帧。提交后原有 applyProjectionPlan、beginPlay 和 postCommit 可能改变相机、灯光或对象。GT 在这些动作结束后按最终 stamp 再冻结全量包 1，RT 原子替换临时代理，复用已准备且版本匹配的资源。预备集合禁止交换显示。如发生额外资源需求，先保持新代隔离，等待资源就绪后再发首包，失败不退回旧文档。直到首个新代有效 Swapped 前不得恢复拾取。CommittedWithWarning 还须遵循原有隔离解除条件。
 
 旧代最后一次交换返回必须在新代激活前入账。晚到旧代 GPU 统计可归档，不能改当前结果。后提交回调失败沿用 CommittedWithWarning，保留新世界、隔离输入。若设备在激活期间失联，停止运行，不伪造回滚。F5 的脏文档确认、取消、保护样例、另存副本语义照旧。
 
@@ -52,3 +54,14 @@ flowchart TD
 - 资源遵循 Reserved → Live → Retiring → Free。换材质时旧版本可继续被已接受帧使用。注销后拒绝新的租约。最后 CPU 租约释放且覆盖最后 GPU 使用的标记完成，所有者才允许回收并增长 generation。上传页轮转须检查完成，不能按 N+3 猜测。旧 generation 即使 slot 相同也拒绝。静态资源和预览资源共享时按版本租约计数。
 - 关闭顺序为停止准入并唤醒 → 取消未发布工作 → 已执行帧到安全点、未消费帧逐一终结 → GT 收回执与释放 CPU 引用 → RT 排空资源退役、UI、VFX、查询、目标和设备 → 解绑 → join → GT 销毁窗口与 GLFW。保持退役通道开放到所有 CPU 生产者退出。不得让析构函数在 GT 最后一个 shared_ptr 释放时调用 GL。
 - 关机不持锁 join。若驱动永久阻塞，停止标志无法打断驱动内部等待。外部测试监视器记录最后阶段和超时并判失败。不得 detach 后销毁窗口，也不得在错误线程尝试强行释放。
+
+## F　有界关闭协议
+
+| 阶段 | GT 主线程 | RT 设备所有者 |
+|---|---|---|
+| Running → Closing | 拒绝新许可，放弃未发布槽，唤醒全部等待并泵消息 | 不再领取新绘制任务，当前执行到安全点。未执行票据按 FIFO 置 Cancelled |
+| Closing → CpuReleased | 逐个收齐终态，清候选、拾取、UI 与 GT 资源引用，最后置 cpuReleased | 释放包与命令的 CPU 引用，同时保留 GPU 仍使用的版本。持续服务退役，不等待新帧 |
+| CpuReleased → DeviceReleased | 等确认时继续事件泵，不再生产或申请资源 | 验证无 GT 租约，收尾最后标记、查询和 GL 资源，解绑后置 deviceReleased 并退出 |
+| DeviceReleased → Joined | 线程外、锁外 join，随后销毁窗口 | 已退出 |
+
+两个确认位与首个错误保存在运行状态内，不需要额外队列容量。启动失败也走已完成步骤对应的收尾分支。尚无 RT 时不等虚构回执，RT 未绑定成功时不执行 GL 清理。若设备丢失无法完成标记，报告 DeviceError 和未清对象，走受控退出，禁止把泄漏记成安全退役。关停始终先处理已接受票据，禁止 GT 在收回执前 join，同时 RT 等 GT 释放引用。

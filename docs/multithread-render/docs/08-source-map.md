@@ -54,3 +54,15 @@
 ~~~
 
 共 48 个文件、992 条文本行。包含窗口查询、时间、注释和宏参数，不等同于运行时调用量。第三方、函数指针、间接构造、静态析构及通过构造器触发的 GL 不会被完整覆盖。M5 在资产加载、失败回滚、缓存替换、退出等路径上扩查。每个命中点标记“主线程平台调用 / 设备所有者 / 删除 / 仅同步 / 误报”，以调用栈和运行线程断言双重确认。
+
+## 二审重点复核的接缝
+
+| 文件与基线事实 | 对应阻断点和任务 |
+|---|---|
+| `text2.vcxproj` 的 Debug/Release x64 都设置 stdcpp20、v143 和 ConformanceMode。Win32 不在本次范围 | M0 记录实际工具集。独立探针与工程不能混用二进制证据 |
+| `application/RuntimeFrameLifecycle.cpp` 在 Runner 后递增计数。`application/RuntimeVerificationFrameCaptureLifecycle.cpp` 调用读取后直接置 captureWritten。`application/RuntimeVerificationCapture.cpp` 绑定默认缓冲，读 GL_BACK，写完未检查最终流状态 | M6 同时移动捕获和交换，区分提交、读回和写入成功。`application/RuntimeVerificationStopPolicy.cpp` 要保证末票先处理完 |
+| `application/RuntimeEditorLifecycle.cpp` L80 使用 ImGui 帧号，点击路径又从当前 sceneOffScreen 获取候选。`tools/editor/EditorInputRouter.cpp` L223、266、307 在不同事件读取当时的 mPickFrame | M9 将按下票据贯穿手势，不能只改帧号的来源 |
+| `tools/editor/EditorPicking.h` 的候选和框选结果含 shared_ptr<Object>。`tools/editor/WorldAuthority.h` 的命中接口使用现场对象 | M9 冻结位置和稳定键，验证版本后在 GT 回查当前目标，不得让旧对象引用跨越换景 |
+| `application/RuntimeReloadTransaction.cpp` L452 以后才应用相机灯光和 beginPlay | M9 以最终世界重采首包。预备集合不可直接充当新代首帧 |
+| `application/RuntimeApplicationStartupLifecycle.cpp` 在 prepareContent 失败时显式 cleanup 和 destroy | M8 确认此分支以及窗口、GLAD、字体初始化中途失败都能关停。禁止假定主循环必然进入 |
+| `application/RuntimeApplicationEntry.cpp` 在运行前解析开关，最终还检查 RuntimeVerificationOutcome | M0 对齐 06 约定的进程退出码。纯 CPU 与有设备测试要走不同的启动分发点，不能把失败吞成返回 0 |

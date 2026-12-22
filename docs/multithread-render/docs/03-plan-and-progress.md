@@ -12,6 +12,7 @@
 - 以 `codex/multithread-render` 为唯一一期集成线。先读 [开工手册](11-handoff.md)。现有接口保护以 01 为准，无外部服务、新 SDK 或存档迁移。
 - 只在单线程回放等价之后启用真 RT。默认 single + exact，双线程最多两个 CPU 槽，OpenGL 上下文唯一所有者。独立 RHIT 不在本期。
 - 每项先写测试，记录预期断言失败，再最小实现和复测。环境、链接或启动错误不得代替目标断言失败。每项结束独立提交，附测试摘要与回退点。编译文件列表和 filters 同步。
+- 二审以 C++20 为明确实现基线。执行 07 的 C09，核对 [12 二次审查](12-second-review.md)。06 的强制子例随同号主项交付，M0–M6 先测已有的同步部分。M7 用可控调度器复验并发协议，M8–M10 补验真实路径。禁止把模拟器输出记作设备证据。
 - 共用测试文件 `application/RuntimeFramePipelineVerification.cpp`，按任务添加具。每项的创建路径以 08 同号行为准。下文省略前缀的 Runtime 文件都在 application/。方法名引用 07 的唯一签名。
 - 下文 `Check Txx` 为手册中的命令缩写，逐项映射到 [06](06-verification.md) 的模式与同名 case。不是现有 Shell 命令。脚本尚未开发。检查通过要求完整用例和退出 0。
 
@@ -45,12 +46,12 @@ M2/M3 可分别实现纯计算和代理。M5 的命令校验与 M7 的模拟调�
 
 ## M0　建立可复测对照组
 
-**文件**　08 的 M0，加 `RuntimeVerificationArgs.cpp`、`RuntimeVerificationConfig.h`、`RuntimeApplicationEntry.cpp`、`RuntimeVerificationPreparedSceneLifecycle.cpp`。输入为当前脚本和预检记录，产出 C01 驱动及 manifest。
+**文件**　08 的 M0，加 `RuntimeVerificationArgs.cpp`、`RuntimeVerificationConfig.h`、`RuntimeApplicationEntry.cpp`、`RuntimeVerificationPreparedSceneLifecycle.cpp`。输入为当前脚本和预检记录，产出 C01 验证入口、冻结旧路径对照 A 及 manifest。
 
-- [ ] 在原提交独立产物目录构建两配置，按 11 跑原套件。固定相机、120 帧和种子重复同构建三次，定位带场景差分。分别记录材质时间、GPU 查询开关及可见稳定 ID。未解决差分的夹具单列阻塞。
+- [ ] 将原提交标为 A0，在独立产物目录构建两配置，按 11 跑原套件。先复跑 [C++20 探针](../examples/cpp20-probe.md)，记录实际工具集版本和宏。固定相机、120 帧和种子重复同构建三次，定位带场景差分。分别记录材质时间、GPU 查询开关及可见稳定 ID。未解决差分的夹具单列阻塞。
 - [ ] 先构造 T01 的缺图、重复 ID、错误返回码和上一轮截图，断言驱动拒绝。验证初始简化驱动错误接受其中至少一项。
-- [ ] 创建隔离工作目录、manifest 与覆盖清单，注册主参数，CPU 路径在窗口前分发，GL 用例按准备完成后分发。归档原始运行身份。
-- [ ] Check T01。两个构建通过负例和有效样本，确认无黄金图或用户文件变化。
+- [ ] 创建隔离工作目录、manifest 与覆盖清单。注册验证主参数，CPU 路径在窗口前分发，GL 用例按准备完成后分发。用旧场景构建 API 和同一计时边界实现 05 的三组回放，保存逐帧动作、种子、计数与可见范围。A 基准进程保留旧的循环顺序和调用方式。
+- [ ] Check T01。两个构建通过负例和有效样本，确认无黄金图或用户文件变化。A0/A 通过共有场景检查后冻结 A 提交号与输入版本，禁止后续套用候选渲染器构造 A。
 - [ ] 提交 `test(frame): 建立同步基线和证据校验`。阻塞项未关闭前只允许继续与受影响图像无关的工作。
 
 ## M1　让统计能追溯到来源帧
@@ -74,7 +75,7 @@ M2/M3 可分别实现纯计算和代理。M5 的命令校验与 M7 的模拟调�
 
 ## M3　冻结帧和增量渲染代理
 
-**文件**　08 的 M3，加 `RuntimeFrameRunner.cpp`、`RuntimeFrameRenderResourceAdapter.cpp`、`VfxSession.h`、`tools/sceneSetup/WorldSceneBuilder.cpp`、`mesh/mesh.cpp`。消费 C02，提供 C03 extract、apply。此时先影子对比，不接管绘制。
+**文件**　08 的 M3，加 `RuntimeFrameRunner.cpp`、`RuntimeFrameRenderResourceAdapter.cpp`、`VfxSession.h`、`tools/sceneSetup/WorldSceneBuilder.cpp`、`mesh/mesh.cpp`。消费 C02，提供 C03 extract、apply。加入不依赖并发的发布水位测试替身，M7 替换为真实 Lease。此时先影子对比，不接管绘制。
 
 - [ ] 写 T07–T09，冻结旧相机后立即修改原矩阵，检查旧摘要不变。测试删除后重建和批末无效句柄，确认旧路径别名或缺少拒绝。
 - [ ] 建全量代理和 GT 侧版本水位。增量处理父子依赖、共享材质、稳定顺序和空包。新旧列表并行比对，不允许双写 World 或重新导出场景。
@@ -105,8 +106,8 @@ M2/M3 可分别实现纯计算和代理。M5 的命令校验与 M7 的模拟调�
 **文件**　08 的 M6，加 `RuntimeGuiHost.cpp`、`RuntimeFramePipeline.cpp`、`RuntimeFramePasses.cpp`、`RuntimeRendererFrameBridgeAdapter.cpp`、`RuntimeVerificationFrameCaptureLifecycle.cpp`、`application/Application.cpp`。消费 C05，产出 freezeUi、同步 Receipt。
 
 - [ ] 写 T22 和 T02 首尾捕获。覆盖字体替换、下一 UI 帧重用内存、未知回调。先验证借用方案无法保持旧帧数据。
-- [ ] 拆平台与设备初始化。冻结 UI，接通两级渲染计划和设备执行器。将交换移到对应帧尾，确认截图在正确附件及交换前完成。保留旧后端同步兼容。
-- [ ] Check T02、T11、T22，执行 11 的原套件。在 M0 通过的基线上核验 A/B。不同结果必须有归因和证据。
+- [ ] 拆平台与设备初始化。冻结 UI，接通两级渲染计划和设备执行器。迁移 RuntimeVerificationCapture.cpp 的写入校验与 RuntimeVerificationStopPolicy.cpp 的末帧排空职责，按 02 第 6 节将交换移到对应帧尾。保留旧后端同步兼容。
+- [ ] Check T02、T11、T22，提前执行 T24 的 write-fail 子例，执行 11 的原套件。在 M0 通过的基线上核验 A/B。不同结果必须有归因和证据。
 - [ ] 提交 `refactor(frame): 贯通同步回放和界面绘制`。记下最后同步安全点。
 
 ## M7　有界交换与模拟执行器
@@ -114,7 +115,7 @@ M2/M3 可分别实现纯计算和代理。M5 的命令校验与 M7 的模拟调�
 **文件**　08 的 M7。消费 C03、C05，提供 C04。假执行器禁止初始化 GLFW 或使用 RuntimeNoOpRendererBackend。
 
 - [ ] T15–T16 写确定性屏障，执行 41、排入 42、finish 41 尚未 collect，断言第三次 tryAcquire 仍为 Busy。加入满队列停止与异常路径，先复现无上限或唤醒缺失。
-- [ ] 实现 move-only Lease、槽内终态、控制通道、停止谓词和异常收口。先内联，再用独立消费者跑同一序列。故障注入以显式栅栏为主，不能仅靠 sleep。
+- [ ] 按 C09 实现 move-only Lease、槽内终态、控制通道、带 stop_token 的谓词等待和异常收口。补齐 T13 退役队列满、T15 停止与就绪并发、T16 票据缺口。先内联，再用独立消费者跑同一序列。故障注入以显式栅栏为主，不能仅靠 sleep。
 - [ ] Check T15、T16，两个种子各跑 10000 票据。比对接受与完成集合，强制错序并验证捕获。
 - [ ] 提交 `feat(frame): 实现两个帧槽和可取消交接`。
 
@@ -123,8 +124,8 @@ M2/M3 可分别实现纯计算和代理。M5 的命令校验与 M7 的模拟调�
 **文件**　08 的 M8，加 `RuntimeApplicationStartupLifecycle.cpp`、`RuntimeGraphicsLifecycle.cpp`、`RuntimeApplicationShutdownCleanupBridge.cpp`、`RuntimeApplicationShutdownDestroyBridge.cpp`、`RuntimeWindowLifecycle.cpp`、`RuntimeViewport.cpp`、`RuntimeFrameLifecycle.cpp`。消费 C04–C05，提供 C06 resize。只向专用验证开放 threaded。
 
 - [ ] 写 T17、T21。注入设备初始化和 prepareContent 失败、挂起、恢复和关闭，断言 GL owner 唯一、join 在 destroy 前，先记录启动拒绝或错序。
-- [ ] 窗口在主线程创建。实现 RT 设备握手，分离资源准备请求、确认与回执。GT 只更新世界与平台。测试旧场景通过后启用尺寸合并、挂起恢复及停发排空。
-- [ ] Check T14–T17、T21–T22，覆盖两配置与两种执行模式。对所有证据核实实际线程 ID。检查失败启动也执行逆序清理。
+- [ ] 在 M6 已验证的捕获链上复跑末帧、写入失败和截图后交换测试。窗口在主线程创建。实现 RT 设备握手，分离资源准备请求、确认与回执。GT 只更新世界与平台。测试旧场景通过后启用尺寸合并、挂起恢复及停发排空。
+- [ ] Check T14–T17、T21–T22，覆盖两配置与两种执行模式。对所有证据核实实际线程 ID。检查失败启动也执行逆序清理，关停状态按 09 F 逐项留证。
 - [ ] 提交 `feat(frame): 支持独立渲染线程与安全关闭`。
 
 ## M9　接通编辑器与场景事务
@@ -132,7 +133,7 @@ M2/M3 可分别实现纯计算和代理。M5 的命令校验与 M7 的模拟调�
 **文件**　08 的 M9，加 `RuntimeEditorLifecycle.cpp`、`RuntimeEditorPanelCoordinator.cpp`、`RuntimeReloadTransaction.cpp`、`VfxPreview.cpp`、`VfxSolarHost.cpp`、`tools/editor/EditorInputRouter.cpp`。消费 C04–C06，提供 stage、activate、abort、resolvePick。
 
 - [ ] 写 T18–T20，停住帧 42 以 41 进行输入。仅变化 projectionVersion，断言 StalePick 且选择不变。候选预备时提交新编辑，确保陈旧候选拒绝。
-- [ ] 将拾取、打开、保存、F5、预览和回滚接到代次协议。恢复正式时钟和过期输入隔离。双线程放行普通编辑器和太阳系，拒绝未迁移配置。
+- [ ] 改 tools/editor/EditorInputRouter.h/.cpp 与 tools/editor/EditorPicking.h/.cpp。将手势起始票据和无对象指针的候选值传入点击、框选路径，把打开、保存、F5、预览和回滚接到代次协议。恢复正式时钟和过期输入隔离。双线程放行普通编辑器和太阳系，拒绝未迁移配置。
 - [ ] Check T06、T18–T22，重跑旧场景及 VFX 验证，检查 100 次替换后所有者和资源计数。
 - [ ] 提交 `feat(editor): 绑定交付帧并跨线程切换场景`。
 
