@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "application/VfxSession.h"
+#include "engine/frame/FrameTime.h"
 #include "engine/serialization/PropertyBag.h"
 #include "engine/vfx/EffectWorld.h"
 #include "engine/vfx/RecipeStore.h"
@@ -168,6 +169,29 @@ namespace GL_RUNTIME
 		const GL_VFX::RecipeStore& recipes() const;
 		// Current frozen snapshot (the one returned by the last beginFrame).
 		const FrameExtras& lastFrameExtras() const;
+		// Smooth presentation (design 10 §2): when enabled, beginFrame() also
+		// derives the continuous anchor of the live flight at
+		// u = continuousTick(simulationSeconds, clockOriginSeconds,
+		// clockOriginTick) and publishes it in FrameExtras::smoothAnchor for
+		// the renderer. The integer simulation (advance / seek / events) is
+		// unchanged. Default false = exact path.
+		void setSmoothSampling(bool enabled);
+		bool smoothSampling() const;
+		// Presentation sample computed by the most recent beginFrame(): the
+		// continuous anchor when smooth sampling is on and the live flight is
+		// valid, otherwise an invalid Sample. Never advances the simulation.
+		GL_FRAME::Sample currentAnchor() const;
+		// Continuous relative tick u of the most recent beginFrame() (0 when no
+		// smooth anchor was computed).
+		double currentAnchorU() const;
+		// Stable key of the live flight plan of the most recent beginFrame()
+		// (0 when no live plan exists). A changed key means a new flight.
+		std::uint64_t currentPlanKey() const;
+		// Clock origin the flight clock is anchored to (the simulation seconds
+		// and integer tick captured when the host state was last applied).
+		// Exposed so presentation code can derive the same continuous tick u.
+		double clockOriginSeconds() const;
+		std::int64_t clockOriginTick() const;
 		SolarEjectionStatus status() const;
 
 		// Preview support: begin() builds an independent copy of the host from a

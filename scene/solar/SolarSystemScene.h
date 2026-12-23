@@ -159,6 +159,12 @@ namespace GL_SOLAR
 	// deterministic (fixed 1/60 s delta).
 	// A tracking camera needs the new body pose before instance visibility.
 	void advanceSolarBodies(SolarSystemBuildResult& build, float deltaSeconds);
+	// M2 derived clock: evaluates the solar system at an absolute world time
+	// that was already scaled by the frame clock (10-time-and-solar §10.2).
+	// The world time is assigned, never accumulated, and timeScale is not
+	// applied a second time. deterministicTime is cleared so the next
+	// advanceSolarBodies() keeps accumulating from this world time.
+	void setSolarWorldTime(SolarSystemBuildResult& build, double worldTime);
 	// Optional verification output records the stable (group, source index)
 	// corresponding to each uploaded matrix. Normal rendering leaves it null.
 	void prepareSolarBelt(SolarSystemBuildResult& build, const Camera* camera,

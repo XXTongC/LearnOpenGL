@@ -726,6 +726,16 @@ namespace GL_SOLAR
 
 	}
 
+	void setSolarWorldTime(SolarSystemBuildResult& build, double worldTime)
+	{
+		// The derived clock already multiplied by timeScale: store the world
+		// time as-is and re-evaluate at delta 0 (no accumulation, no second
+		// timeScale application).
+		build.deterministicTime = false;
+		build.simulationTimeSeconds = static_cast<float>(worldTime);
+		advanceSolarBodies(build, 0.0f);
+	}
+
 	void prepareSolarBelt(SolarSystemBuildResult& build, const Camera* camera,
 		std::vector<std::vector<std::size_t>>* submittedSourceIds)
 	{
@@ -882,7 +892,6 @@ namespace GL_SOLAR
 		return stream.str();
 	}
 }
-
 
 
 

@@ -15,6 +15,8 @@
 #include <memory>
 #include <vector>
 
+#include "renderer/vfx/VfxViewBuilder.h"
+
 namespace GL_VFX
 {
 	struct WorldSnapshot;
@@ -32,5 +34,8 @@ namespace GLframework
 		std::uint64_t frameId{ 0 };
 		int viewportWidth{ 0 };
 		int viewportHeight{ 0 };
+		// Smooth presentation anchor of the solar ejection (design 10 §2);
+		// inactive on the exact path.
+		GL_VFX::SmoothAnchor smoothAnchor{};
 	};
 }

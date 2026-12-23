@@ -32,6 +32,11 @@
 #include "RuntimeVerificationConfig.h"
 #include "VfxPreview.h"
 #include "VfxSolarHost.h"
+#include "RuntimeFrameTimeScenario.h"
+#include "RuntimeWindowLifecycle.h"
+#include "RuntimeWindowLifecycleTypes.h"
+#include "../engine/frame/FrameTime.h"
+#include "../scene/solar/SolarPresentation.h"
 
 namespace
 {
@@ -150,6 +155,92 @@ namespace
 	{
 		static SolarCameraRuntime state;
 		return state;
+	}
+
+	// ---- M2 T06: meteor presentation scenario state -------------------------
+	//
+	// One T06 process runs a fixed timeline: nine focus targets -> a fixed
+	// emission (impact or escape) -> follow -> end/trail -> F5 rebuild ->
+	// re-follow the new flight -> preview for five frames -> idle. One row is
+	// recorded per rendered frame for RuntimeFrameTimeScenario, which owns the
+	// CSV and the subchecks.
+	constexpr std::uint64_t kT06PlanSeed = 2468;
+	constexpr int kT06FocusTargets = 9;
+
+	struct FrameTimeScenarioState
+	{
+		bool active{ false };
+		bool smooth{ false };
+		bool escape{ false };
+		int phase{ 0 }; // 0 focus, 1 follow, 2 end, 3 f5, 4 preview, 5 idle
+		int focusCursor{ 0 };
+		bool focusRequested{ false };
+		int followFrames{ 0 };
+		int previewFrames{ 0 };
+		int idleFrames{ 0 };
+		bool hasFirstPlan{ false };
+		std::uint64_t firstPlanKey{ 0 };
+		std::int64_t firstEmitTick{ 0 };
+		std::int64_t firstDurationTicks{ 0 };
+		std::int64_t firstEndTick{ 0 };
+		std::int64_t firstRetireTick{ 0 };
+		int firstOutcome{ 0 };
+		std::uint64_t lastPlanKey{ 0 };
+		std::int64_t lastEmitTick{ 0 };
+		std::int64_t lastDurationTicks{ 0 };
+		std::int64_t lastEndTick{ 0 };
+		std::int64_t lastRetireTick{ 0 };
+		int lastOutcome{ 0 };
+		int listExitCount{ 0 };
+		bool listExitRecorded{ false };
+		bool f5Rebuilt{ false };
+		bool f5RefollowRequested{ false };
+		bool f5Refollowed{ false };
+		int f5Frames{ 0 };
+		bool resetThisFrame{ false };
+		double worldTime{ 0.0 };
+	};
+
+	FrameTimeScenarioState& frameTimeScenario()
+	{
+		static FrameTimeScenarioState state;
+		return state;
+	}
+
+	std::uint64_t t06EventHash(const std::vector<GL_VFX::EffectEvent>& events)
+	{
+		std::uint64_t hash = 14695981039346656037ull;
+		auto mix = [&hash](std::uint64_t value)
+		{
+			for (int i = 0; i < 8; ++i)
+			{
+				hash ^= (value >> (i * 8)) & 0xFFull;
+				hash *= 1099511628211ull;
+			}
+		};
+		for (const auto& event : events)
+		{
+			mix(static_cast<std::uint64_t>(event.kind) + 1u);
+			mix(static_cast<std::uint64_t>(event.id.sessionGeneration));
+			mix(static_cast<std::uint64_t>(event.id.slot));
+			mix(static_cast<std::uint64_t>(event.id.slotGeneration));
+			mix(static_cast<std::uint64_t>(event.tick));
+			mix(static_cast<std::uint64_t>(event.reason) + 1u);
+		}
+		return hash;
+	}
+
+	const char* t06PhaseName(int phase)
+	{
+		switch (phase)
+		{
+		case 0: return "focus";
+		case 1: return "follow";
+		case 2: return "end";
+		case 3: return "f5";
+		case 4: return "preview";
+		default: return "idle";
+		}
 	}
 
 	// Build options come from the runtime state so every rebuild path (layout
@@ -629,10 +720,34 @@ namespace
 			}
 			else
 			{
-				const auto position = GL_SOLAR::SolarFlight(*plan).bodyPosition(host.currentTick());
-				if (position)
+				// M2: smooth presentation samples the continuous anchor of the
+				// same flight plan (u from the world clock); exact keeps the
+				// integer SolarFlight::bodyPosition formula.
+				GL_VFX::Vec3 presented{};
+				bool havePosition = false;
+				if (frameTimeScenario().active && frameTimeScenario().smooth)
 				{
-					const auto& p = position.value;
+					const double u = GL_SOLAR::continuousTick(frameTimeScenario().worldTime,
+						host.clockOriginSeconds(), host.clockOriginTick());
+					const GL_SOLAR::FlightAnchor anchor = GL_SOLAR::anchorAtTick(*plan, u);
+					if (anchor.valid)
+					{
+						presented = anchor.position;
+						havePosition = true;
+					}
+				}
+				else
+				{
+					const auto position = GL_SOLAR::SolarFlight(*plan).bodyPosition(host.currentTick());
+					if (position)
+					{
+						presented = position.value;
+						havePosition = true;
+					}
+				}
+				if (havePosition)
+				{
+					const auto& p = presented;
 					meteor.rig.target = glm::vec3(p.x, p.y, p.z);
 					// Keep the user's viewing angle relative to the orbit.
 					const float radial = static_cast<float>(std::atan2(p.z - plan->sunCenter.z, p.x - plan->sunCenter.x));
@@ -698,6 +813,15 @@ namespace GL_RUNTIME
 	// layout switch); otherwise the current orbit pose is kept so a density
 	// change does not yank the camera away from a focused body.
 	static void rebuildSolarScene(bool resetView, bool reanchorEjection);
+
+	// M2 T06: drives one frame of the meteor presentation scenario (state
+	// machine, host advance, camera update and one evidence row).
+	static void runFrameTimeScenario(
+		GLframework::AppRuntimeContext& context,
+		const RuntimeVerificationConfig& verification,
+		const GL_FRAME::FrameTime& time,
+		unsigned int frameNumber
+	);
 
 	static void rebuildSolarScene(bool resetView, bool reanchorEjection)
 	{
@@ -788,6 +912,388 @@ namespace GL_RUNTIME
 		}
 
 		std::cout << GL_SOLAR::formatSolarSystemStats(build) << std::endl;
+	}
+
+	// ---- M2 T06: meteor presentation scenario --------------------------------
+	//
+	// One T06 process runs a fixed 90 Hz timeline (worldTime = frame / 90,
+	// tick = floor(2 * frame / 3 + 0.5), u = worldTime * 60 = 2 * frame / 3):
+	//
+	//   frames    1.. 729  focus   nine 0.9 s focus flights; the next target is
+	//                              requested only after the previous flight has
+	//                              settled, so the block takes 9 * 81 frames
+	//   frames  730..1179  follow  follow the fixed seed-2468 flight (emit 55,
+	//                              end 789, retire 849) from tick 487
+	//   frames 1180..1281  end     tick 787..854: the anchor matches the body
+	//                              while the flight lives; from endTick on the
+	//                              frozen trail only decays (no anchor, no core)
+	//   frames 1282..2400  f5      F5 rebuild re-anchors the plan at tick 855;
+	//                              the new flight (emit 910, end 1644, retire
+	//                              1704) is followed from frame 1365
+	//   frames 2401..2405  preview five frames of the forced outcome preview
+	//                              (the official clock is frozen while previewing)
+	//   frames 2406..2600  idle    the clock resumes after the preview
+	//
+	// The scenario owns the deterministic 1/90 s simulation step, the camera
+	// requests and the evidence row; RuntimeFrameTimeScenario owns the CSV and
+	// the eight subchecks.
+
+	namespace
+	{
+		constexpr unsigned int kT06F5Frame = 1282;
+		constexpr unsigned int kT06PreviewFirstFrame = 2401;
+		constexpr unsigned int kT06PreviewFrames = 5;
+		constexpr double kT06ViewportWidth = 1280.0;
+		constexpr double kT06ViewportHeight = 720.0;
+
+		struct T06Projected
+		{
+			bool valid{ false };
+			double x{ 0.0 };
+			double y{ 0.0 };
+		};
+
+		T06Projected t06Project(GLframework::AppRuntimeContext& context, const GL_VFX::Vec3& position)
+		{
+			T06Projected out{};
+			Camera* camera = context.cameraLights.camera;
+			if (camera == nullptr)
+			{
+				return out;
+			}
+			const glm::mat4 view = camera->getViewMatrix();
+			const glm::mat4 projection = camera->getProjectionMatrix();
+			const glm::vec4 clip = projection * view * glm::vec4(
+				static_cast<float>(position.x),
+				static_cast<float>(position.y),
+				static_cast<float>(position.z),
+				1.0f);
+			if (!(clip.w > 1e-6f) || !std::isfinite(clip.x) || !std::isfinite(clip.y) || !std::isfinite(clip.w))
+			{
+				return out;
+			}
+			const double ndcX = static_cast<double>(clip.x / clip.w);
+			const double ndcY = static_cast<double>(clip.y / clip.w);
+			if (!std::isfinite(ndcX) || !std::isfinite(ndcY))
+			{
+				return out;
+			}
+			out.valid = true;
+			out.x = (ndcX * 0.5 + 0.5) * kT06ViewportWidth;
+			out.y = (ndcY * 0.5 + 0.5) * kT06ViewportHeight;
+			return out;
+		}
+
+		GL_VFX::Vec3 t06Vec3(const glm::vec3& value)
+		{
+			return GL_VFX::Vec3{ static_cast<double>(value.x), static_cast<double>(value.y), static_cast<double>(value.z) };
+		}
+
+		void t06SetVec3(double (&out)[3], const GL_VFX::Vec3& value)
+		{
+			out[0] = value.x;
+			out[1] = value.y;
+			out[2] = value.z;
+		}
+	}
+
+	static void runFrameTimeScenario(
+		GLframework::AppRuntimeContext& context,
+		const RuntimeVerificationConfig& verification,
+		const GL_FRAME::FrameTime& time,
+		unsigned int frameNumber
+	)
+	{
+		(void)verification;
+		auto& state = runtimeState();
+		auto& cameraState = cameraRuntime();
+		auto& scenario = frameTimeScenario();
+		auto& host = VfxSolarHost::instance();
+		const auto& request = RuntimeFramePipelineVerification::request();
+		const bool smooth = request.sampling == "smooth";
+		const bool escape = request.frameTimeOutcome == "escape";
+
+		if (frameNumber == 1u)
+		{
+			RuntimeFrameTimeScenario::begin(request);
+			scenario = FrameTimeScenarioState{};
+			scenario.active = true;
+			scenario.smooth = smooth;
+			scenario.escape = escape;
+			scenario.phase = 0;
+			// Every focus flight is forced to the shortest transition (0.9 s =
+			// 81 frames at 90 Hz) so the nine-target block fits before the
+			// first flight ends.
+			cameraState.maxTransitionSeconds = 0.9f;
+			cameraState.transitioning = false;
+			cameraState.transitionElapsedSeconds = 0.0f;
+			cameraState.transitionDurationSeconds = 0.0f;
+			// Anchor the fixed seed-2468 plan at the current epoch tick (0):
+			// emit 55, end 789, retire 849. The requested ending is forced
+			// through the fall probability so the first plan already has it.
+			RuntimeSolarSystemVerification::SolarEjectionValues values = RuntimeSolarSystemVerification::ejectionValues();
+			values.enabled = true;
+			values.seed = static_cast<int>(kT06PlanSeed);
+			values.fallProbability = escape ? 0.0f : 1.0f;
+			std::string error;
+			if (!RuntimeSolarSystemVerification::ejectionCommit(values, true, &error))
+			{
+				std::cout << "T06 ejection commit failed: " << error << std::endl;
+			}
+		}
+
+		scenario.resetThisFrame = false;
+		scenario.worldTime = time.worldTime;
+
+		const bool previewActive = VfxPreview::instance().active();
+		const bool paused = time.paused || previewActive;
+
+		if (!paused)
+		{
+			// 1. Deterministic simulation advance: worldTime = frame / 90.
+			const float timeScale = state.build.timeScale > 0.0f ? state.build.timeScale : 1.0f;
+			state.build.deterministicTime = true;
+			state.build.deterministicTimeSeconds = static_cast<float>(time.worldTime / static_cast<double>(timeScale));
+			GL_SOLAR::advanceSolarBodies(state.build, static_cast<float>(time.gameDt));
+
+			// 2. F5: rebuild the scene at tick 855. The rebuild keeps the
+			//    simulation phase and re-anchors the committed plan at the
+			//    current tick (epoch 855 -> emit 910, end 1644, retire 1704).
+			if (frameNumber == kT06F5Frame)
+			{
+				rebuildSolarScene(false, true);
+				scenario.f5Rebuilt = true;
+				scenario.resetThisFrame = true;
+				auto& fresh = runtimeState().build;
+				const float freshScale = fresh.timeScale > 0.0f ? fresh.timeScale : 1.0f;
+				fresh.deterministicTime = true;
+				fresh.deterministicTimeSeconds = static_cast<float>(time.worldTime / static_cast<double>(freshScale));
+				GL_SOLAR::advanceSolarBodies(fresh, 0.0f);
+			}
+
+			// 3. Step the official host to this frame's tick.
+			host.advance(state.build, state.beltEnabled, &context);
+
+			// 4. Phase machine and camera requests. Requests happen before
+			//    updateCamera so the same frame already follows the new target.
+			if (scenario.phase == 4)
+			{
+				// First frame after the preview: the clock resumes; idle.
+				scenario.phase = 5;
+			}
+			if (scenario.phase == 5)
+			{
+				++scenario.idleFrames;
+			}
+			else if (scenario.focusCursor < kT06FocusTargets || (scenario.phase == 0 && cameraState.transitioning))
+			{
+				scenario.phase = 0;
+				if (!cameraState.transitioning && scenario.focusCursor < kT06FocusTargets)
+				{
+					RuntimeSolarSystemVerification::requestFocus(scenario.focusCursor);
+					++scenario.focusCursor;
+				}
+			}
+			else if (!scenario.hasFirstPlan || time.tick < scenario.firstEndTick - 2)
+			{
+				scenario.phase = 1;
+				++scenario.followFrames;
+				if (!cameraState.meteor.active && host.liveBodyPlan() != nullptr)
+				{
+					RuntimeSolarSystemVerification::requestFocus(RuntimeSolarSystemVerification::planetCount() + 1);
+				}
+			}
+			else if (time.tick < scenario.firstRetireTick + 6)
+			{
+				scenario.phase = 2;
+			}
+			else
+			{
+				scenario.phase = 3;
+				++scenario.f5Frames;
+				if (scenario.f5Rebuilt && !cameraState.meteor.active && host.liveBodyPlan() != nullptr)
+				{
+					RuntimeSolarSystemVerification::requestFocus(RuntimeSolarSystemVerification::planetCount() + 1);
+					scenario.f5RefollowRequested = true;
+				}
+			}
+
+			// 5. Camera: transitions, focus tracking, meteor follow, smooth anchor.
+			updateCamera(context, static_cast<float>(time.gameDt));
+
+			// 6. Frame 2400: leave the meteor view and start the five-frame
+			//    outcome preview; the official clock freezes from frame 2401.
+			if (frameNumber == kT06PreviewFirstFrame - 1u)
+			{
+				RuntimeSolarSystemVerification::requestFocus(-1);
+				std::string error;
+				if (!RuntimeSolarSystemVerification::ejectionBeginOutcomePreview(escape ? 1 : 0, &error))
+				{
+					std::cout << "T06 outcome preview failed: " << error << std::endl;
+				}
+			}
+
+			// 7. Freeze this frame's VFX snapshot (also publishes the smooth anchor).
+			host.beginFrame(frameNumber);
+		}
+		else
+		{
+			scenario.phase = 4;
+			++scenario.previewFrames;
+			if (frameNumber == kT06PreviewFirstFrame + kT06PreviewFrames - 1u)
+			{
+				// Last preview frame: close the preview so the clock resumes on
+				// the next frame.
+				RuntimeSolarSystemVerification::ejectionClosePreview();
+			}
+		}
+
+		// ---- evidence row -------------------------------------------------
+		FrameTimeScenarioFrame row{};
+		row.frameId = frameNumber;
+		row.paused = paused;
+		row.clamped = time.clamped;
+		row.rawElapsedNs = time.rawElapsed;
+		row.gameDt = time.gameDt;
+		row.worldTime = time.worldTime;
+		row.tick = time.tick;
+		row.reset = time.reset || scenario.resetThisFrame;
+		row.phase = t06PhaseName(scenario.phase);
+		row.view = cameraState.meteor.active ? 1 : 0;
+		row.focusIndex = cameraState.focusIndex;
+		row.meteorActive = cameraState.meteor.active;
+		row.previewActive = VfxPreview::instance().active();
+
+		const double u = smooth
+			? GL_SOLAR::continuousTick(time.worldTime, host.clockOriginSeconds(), host.clockOriginTick())
+			: static_cast<double>(time.tick);
+		row.u = u;
+
+		// Plan identity and timing of the period the host is currently showing.
+		const SolarEjectionStatus status = host.status();
+		const std::uint64_t planKey = host.currentPlanKey();
+		row.planKey = planKey;
+		if (planKey != 0)
+		{
+			row.emitTick = status.emitTick;
+			row.durationTicks = status.durationTicks;
+			row.endTick = status.emitTick + status.durationTicks;
+			row.retireTick = status.retireTick;
+			row.outcome = status.outcome == "escape" ? 1 : 0;
+			if (!scenario.hasFirstPlan)
+			{
+				scenario.hasFirstPlan = true;
+				scenario.firstPlanKey = planKey;
+				scenario.firstEmitTick = row.emitTick;
+				scenario.firstDurationTicks = row.durationTicks;
+				scenario.firstEndTick = row.endTick;
+				scenario.firstRetireTick = row.retireTick;
+				scenario.firstOutcome = row.outcome;
+			}
+			scenario.lastPlanKey = planKey;
+			scenario.lastEmitTick = row.emitTick;
+			scenario.lastDurationTicks = row.durationTicks;
+			scenario.lastEndTick = row.endTick;
+			scenario.lastRetireTick = row.retireTick;
+			scenario.lastOutcome = row.outcome;
+		}
+		if (scenario.hasFirstPlan && time.tick >= scenario.firstEndTick)
+		{
+			scenario.listExitCount = 1;
+		}
+		row.listExitCount = scenario.listExitCount;
+
+		// Anchor, body and target of this frame. The anchor is only valid while
+		// the meteor view follows a live flight: exact sampling uses the
+		// integer-tick body position, smooth sampling the continuous anchor at u.
+		GL_VFX::Vec3 anchorV{};
+		GL_VFX::Vec3 bodyV{};
+		GL_VFX::Vec3 targetV{};
+		bool anchorValid = false;
+		bool haveBody = false;
+		bool haveTarget = false;
+
+		const GL_SOLAR::FlightPlan* livePlan = host.liveBodyPlan();
+		if (row.view == 1 && livePlan != nullptr)
+		{
+			anchorValid = true;
+			if (smooth)
+			{
+				const GL_SOLAR::FlightAnchor anchor = GL_SOLAR::anchorAtTick(*livePlan, u);
+				if (anchor.valid)
+				{
+					anchorV = anchor.position;
+				}
+				bodyV = anchorV;
+			}
+			else
+			{
+				const auto position = GL_SOLAR::SolarFlight(*livePlan).bodyPosition(time.tick);
+				if (position)
+				{
+					anchorV = position.value;
+				}
+				bodyV = anchorV;
+			}
+			targetV = t06Vec3(cameraState.meteor.rig.target);
+			haveBody = true;
+			haveTarget = true;
+		}
+		else if (scenario.phase == 0 && row.focusIndex >= 0)
+		{
+			bodyV = t06Vec3(bodyPosition(row.focusIndex));
+			targetV = t06Vec3(cameraState.rig.target);
+			haveBody = true;
+			haveTarget = true;
+		}
+
+		t06SetVec3(row.anchor, anchorV);
+		t06SetVec3(row.body, bodyV);
+		t06SetVec3(row.target, targetV);
+		row.anchorValid = anchorValid;
+
+		const T06Projected anchorPx = t06Project(context, anchorV);
+		const T06Projected bodyPx = t06Project(context, bodyV);
+		const T06Projected targetPx = t06Project(context, targetV);
+		row.anchorPx[0] = anchorPx.x;
+		row.anchorPx[1] = anchorPx.y;
+		row.bodyPx[0] = bodyPx.x;
+		row.bodyPx[1] = bodyPx.y;
+		row.targetPx[0] = targetPx.x;
+		row.targetPx[1] = targetPx.y;
+		if (anchorValid)
+		{
+			row.projected = anchorPx.valid && bodyPx.valid && targetPx.valid;
+		}
+		else if (scenario.phase == 0 && haveBody)
+		{
+			row.projected = bodyPx.valid && targetPx.valid;
+		}
+
+		// Effect state of the frozen snapshot the host published this frame.
+		const FrameExtras& extras = host.lastFrameExtras();
+		if (extras.snapshot != nullptr)
+		{
+			for (const auto& effect : extras.snapshot->effects)
+			{
+				row.centerlinePoints += static_cast<int>(effect.centerline.size());
+				row.coreActive = row.coreActive || effect.coreActive;
+			}
+		}
+		const auto& events = host.recentEvents();
+		row.eventCount = static_cast<int>(events.size());
+		row.eventHash = t06EventHash(events);
+		row.bodyPresent = status.bodyPresent;
+		row.effectLive = status.effectLive > 0;
+		row.currentTick = status.currentTick;
+		row.snapshotValid = extras.snapshot != nullptr;
+
+		RuntimeFrameTimeScenario::recordFrame(row);
+	}
+
+	bool RuntimeSolarSystemVerification::finishFrameTimeScenario()
+	{
+		return RuntimeFrameTimeScenario::finish();
 	}
 
 	void RuntimeSolarSystemVerification::applySolarSystemScene(
@@ -1190,13 +1696,23 @@ namespace GL_RUNTIME
 		GLframework::AppRuntimeContext& context,
 		const RuntimeVerificationConfig& verification,
 		float deltaSeconds,
-		unsigned int frameNumber
+		unsigned int frameNumber,
+		const GL_FRAME::FrameTime* time
 	)
 	{
 		// --scene recipes animate without the legacy --solar-system switch.
 		auto& state = runtimeState();
 		if (!state.active)
 		{
+			return;
+		}
+
+		// M2 T06: the meteor presentation scenario owns the frame timeline
+		// (focus probes, fixed emission, follow, end/trail, F5 rebuild,
+		// preview) and records one evidence row per frame.
+		if (verification.framePipelineTime && verification.frameTimeCase == "T06" && time != nullptr)
+		{
+			runFrameTimeScenario(context, verification, *time, frameNumber);
 			return;
 		}
 
@@ -2186,7 +2702,6 @@ namespace GL_RUNTIME
 		return ejectionEditing().status;
 	}
 }
-
 
 
 

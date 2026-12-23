@@ -32,7 +32,8 @@ function Test-FrameEvidence {
     $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($line in $lines) {
         if (!$line.StartsWith('FrameCheck ')) { continue }
-        if ($line -cnotmatch '^FrameCheck id=(T[0-9]{2}) case=([a-z0-9-]+) execution=(single|threaded) passed=(yes|no)$') {
+        # case ids may be slash-separated (T04/time/clocks, T05/time/samples, T06/time/meteor)
+        if ($line -cnotmatch '^FrameCheck id=(T[0-9]{2}) case=([a-z0-9/-]+) execution=(single|threaded) passed=(yes|no)$') {
             return (Result 'MalformedCheck' $line)
         }
         $key = "$($Matches[1])/$($Matches[2])"

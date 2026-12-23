@@ -30,6 +30,13 @@
 // contains recipe/effect intensity and birth radianceScale; coverage is the
 // radiance curve clamped to [0,1]. The shader multiplies linearColor *
 // coverage * texture falloff and never multiplies a source alpha again.
+//
+// Smooth presentation (design 10 §2, M2): ViewInput::smoothAnchor carries the
+// continuous anchor of one effect (the solar ejection). When active, buildView
+// draws a temporary copy of that effect whose history is clipped to u, whose
+// same-time sample is replaced by the anchor and whose head is the anchor
+// point; the snapshot itself is never modified. With an inactive anchor (the
+// default) the packet is byte-for-byte the exact-path packet.
 
 #include <cstddef>
 #include <cstdint>
@@ -94,6 +101,23 @@ namespace GL_VFX
 		std::uint32_t layer{ 0 };
 	};
 
+	// Continuous presentation anchor of one effect (design 10 §2, 07 C02).
+	// u is the continuous relative tick; position/arcLength/emitScale/
+	// radianceScale/segmentId are the values of the flight at u. The caller
+	// sets active=false whenever u leaves [emitTick, endTick] or the body is
+	// not present; buildView never extrapolates on its own.
+	struct SmoothAnchor
+	{
+		bool active{ false };
+		EffectId effectId{};          // target effect id (compared with snapshot.effects[i].id)
+		double u{ 0.0 };              // continuous tick coordinate (may be fractional)
+		Vec3 position{};              // continuous anchor world position
+		double arcLength{ 0.0 };
+		float emitScale{ 1.0f };
+		float radianceScale{ 1.0f };
+		std::uint32_t segmentId{ 1 };
+	};
+
 	// Everything buildView needs for one camera view (07 C5 ViewInput).
 	struct ViewInput
 	{
@@ -109,6 +133,7 @@ namespace GL_VFX
 		int viewportWidth{ 0 };
 		int viewportHeight{ 0 };
 		bool orthographic{ false };
+		SmoothAnchor smoothAnchor{};
 	};
 
 	// Counters filled by buildView (07 C5 ViewPacket statistics).

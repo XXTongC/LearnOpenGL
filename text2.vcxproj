@@ -153,6 +153,7 @@
     <ClCompile Include="engine\Engine.cpp" />
     <ClCompile Include="engine\EngineObject.cpp" />
     <ClCompile Include="engine\frame\FrameTrace.cpp" />
+    <ClCompile Include="engine\frame\FrameTime.cpp" />
     <ClCompile Include="engine\LegacySceneWorldBuilder.cpp" />
     <ClCompile Include="engine\Level.cpp" />
     <ClCompile Include="engine\PersistentIdPolicy.cpp" />
@@ -272,12 +273,15 @@
     <ClCompile Include="application\RuntimeSolarSystemVerification.cpp" />
     <ClCompile Include="scene\solar\OrbitCameraRig.cpp" />
     <ClCompile Include="scene\solar\SolarSystemScene.cpp" />
+    <ClCompile Include="scene\solar\SolarPresentation.cpp" />
     <ClCompile Include="scene\solar\SolarSceneAdapter.cpp" />
     <ClCompile Include="application\RuntimeProbeSceneResourceAdapter.cpp" />
     <ClCompile Include="application\RuntimePBRStatsResourceAdapter.cpp" />
     <ClCompile Include="application\RuntimePBRStartupProfileVerification.cpp" />
     <ClCompile Include="application\RuntimeVerificationArgs.cpp" />
     <ClCompile Include="application\RuntimeFramePipelineVerification.cpp" />
+    <ClCompile Include="application\RuntimeFrameTimeVerification.cpp" />
+    <ClCompile Include="application\RuntimeFrameTimeScenario.cpp" />
     <ClCompile Include="application\RuntimeFrameBaselineReplay.cpp" />
     <ClCompile Include="application\RuntimeVerificationCleanupLifecycle.cpp" />
     <ClCompile Include="application\RuntimeVerificationCapture.cpp" />
@@ -504,6 +508,7 @@
     <ClInclude Include="engine\EngineSubsystem.h" />
     <ClInclude Include="engine\frame\FrameTypes.h" />
     <ClInclude Include="engine\frame\FrameTrace.h" />
+    <ClInclude Include="engine\frame\FrameTime.h" />
     <ClInclude Include="engine\LegacySceneWorldBuilder.h" />
     <ClInclude Include="engine\LegacySceneWorldStats.h" />
     <ClInclude Include="engine\Level.h" />
@@ -533,6 +538,8 @@
     <ClInclude Include="application\RuntimeProjectPathsSetup.h" />
     <ClInclude Include="application\RuntimeVerificationOutcome.h" />
     <ClInclude Include="application\RuntimeFramePipelineVerification.h" />
+    <ClInclude Include="application\RuntimeFrameTimeVerification.h" />
+    <ClInclude Include="application\RuntimeFrameTimeScenario.h" />
     <ClInclude Include="application\RuntimeFrameBaselineReplay.h" />
     <ClInclude Include="engine\serialization\ProjectPaths.h" />
     <ClInclude Include="engine\serialization\ContentHash.h" />
@@ -786,6 +793,7 @@
     <ClInclude Include="application\RuntimeVfxEditorVerification.h" />
     <ClInclude Include="application\RuntimeVfxSolarVerification.h" />
     <ClInclude Include="scene\solar\SolarEjectionSource.h" />
+    <ClInclude Include="scene\solar\SolarPresentation.h" />
     <ClInclude Include="scene\solar\SolarEjectionSettings.h" />
     <ClInclude Include="renderer\vfx\VfxRenderer.h" />
     <ClInclude Include="renderer\vfx\VfxViewBuilder.h" />

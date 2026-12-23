@@ -327,6 +327,9 @@
     <ClCompile Include="engine\frame\FrameTrace.cpp">
       <Filter>cppfile\GLengine</Filter>
     </ClCompile>
+    <ClCompile Include="engine\frame\FrameTime.cpp">
+      <Filter>cppfile\GLengine</Filter>
+    </ClCompile>
     <ClCompile Include="engine\LegacySceneWorldBuilder.cpp">
       <Filter>cppfile\GLengine</Filter>
     </ClCompile>
@@ -682,6 +685,12 @@
       <Filter>cppfile\Application</Filter>
     </ClCompile>
     <ClCompile Include="application\RuntimeFramePipelineVerification.cpp">
+      <Filter>cppfile\Application</Filter>
+    </ClCompile>
+    <ClCompile Include="application\RuntimeFrameTimeVerification.cpp">
+      <Filter>cppfile\Application</Filter>
+    </ClCompile>
+    <ClCompile Include="application\RuntimeFrameTimeScenario.cpp">
       <Filter>cppfile\Application</Filter>
     </ClCompile>
     <ClCompile Include="application\RuntimeFrameBaselineReplay.cpp">
@@ -1301,6 +1310,9 @@
     <ClInclude Include="engine\frame\FrameTrace.h">
       <Filter>include\GLengine</Filter>
     </ClInclude>
+    <ClInclude Include="engine\frame\FrameTime.h">
+      <Filter>include\GLengine</Filter>
+    </ClInclude>
     <ClInclude Include="engine\LegacySceneWorldBuilder.h">
       <Filter>include\GLengine</Filter>
     </ClInclude>
@@ -1401,6 +1413,12 @@
       <Filter>include\application</Filter>
     </ClInclude>
     <ClInclude Include="application\RuntimeFramePipelineVerification.h">
+      <Filter>include\application</Filter>
+    </ClInclude>
+    <ClInclude Include="application\RuntimeFrameTimeVerification.h">
+      <Filter>include\application</Filter>
+    </ClInclude>
+    <ClInclude Include="application\RuntimeFrameTimeScenario.h">
       <Filter>include\application</Filter>
     </ClInclude>
     <ClInclude Include="application\RuntimeFrameBaselineReplay.h">
@@ -4378,6 +4396,12 @@ e>
     <Filter>include\GLframework</Filter>
   </ClInclude>
   <ClCompile Include="scene\solar\SolarEjectionSource.cpp">
+    <Filter>cppfile\GLframework</Filter>
+  </ClCompile>
+  <ClInclude Include="scene\solar\SolarPresentation.h">
+    <Filter>include\GLframework</Filter>
+  </ClInclude>
+  <ClCompile Include="scene\solar\SolarPresentation.cpp">
     <Filter>cppfile\GLframework</Filter>
   </ClCompile>
   <ClInclude Include="application\RuntimeVfxSolarVerification.h">

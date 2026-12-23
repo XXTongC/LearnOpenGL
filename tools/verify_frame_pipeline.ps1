@@ -1,7 +1,17 @@
 #Requires -Version 5.1
-# Frame pipeline verification driver (M0 baseline + M1 trace).
+# Frame pipeline verification driver (M0 baseline + M1 trace + M2 time).
 #
-# Modes:   baseline (T01 manifest), trace (T02 CPU order trace, T03 late GPU trace).
+# Modes:   baseline (T01 manifest), trace (T02 CPU order trace, T03 late GPU trace),
+#          time (T04 clocks, T05 samples, T06 meteor presentation).
+# Time:    T04/T05 run one 3-frame exact-sampling solar frame at the fixed 1/60 s
+#          verification step with vectors.json in the case directory; T04 requires the
+#          FrameTimeVectors line (clock=5 interpolation=1 rates=5 tick240=9 advance=4) and
+#          T04/time/clocks, T05 requires T05/time/samples. T06 runs the 2x2 matrix
+#          exact|smooth x impact|escape (2600 frames each, out/time-meteor.csv + FrameTimeSample
+#          lines); both impact runs must agree on events and on positions at integer u, exact
+#          must hold one anchor per tick, smooth must move the anchor inside a tick.
+#          -BeltShadows and -Fixture are baseline-only; T06 always uses the solar fixture.
+#          T06 needs "-RunId" short enough for its sub-run ids (<RunId>-exact-impact).
 # Trace timing model (M1 keeps the legacy presentation order): iteration k runs
 #          Poll(k) -> Swap(k-1) -> World(k)..Receipt(k), and the stop branch runs Swap(N).
 #          Frame k's CSV block records Poll..Receipt, [Capture on the last frame], Swap; Swap(k)
@@ -11,8 +21,8 @@
 #          k+1 begins after Swap(k).end; Poll(k+1).begin <= Swap(k).begin; Swap(k).begin >=
 #          Receipt(k).end (last frame: >= Capture(N).end). Frame 1's first span is Poll and the
 #          earliest span of the run.
-# Cases:   T01, T02, T03. Without -Cases every automatic case of the selected modes runs
-#          (baseline -> T01, trace -> T02, T03). Without -Modes the modes are inferred from
+# Cases:   T01, T02, T03, T04, T05, T06. Without -Cases every automatic case of the selected modes runs
+#          (baseline -> T01, trace -> T02, T03, time -> T04, T05, T06). Without -Modes the modes are inferred from
 #          -Cases / -Subcases. Cases that do not belong to the selected modes are rejected.
 # Subcases: T02/last-back, T03/mixed-clock. A filtered case only requires and reports its
 #          subcheck (manifest.result becomes "Subcheck <case>/<sub>"); it never counts as the
@@ -22,9 +32,11 @@
 # trace-off; the captured picture must be identical too, except for the T02/last-back frameId
 # badge that only the trace-on run draws in the top-left corner (badge-only pixel diff).
 # -Frames: applies to baseline (T01) only. T02 always runs 120 frames and T03 always runs
-#          50 frames; -Frames is ignored for trace cases (recorded as framesArgument).
-# -Fixture: applies to baseline only. T02 always uses the editor fixture and T03 the
-#          pressure fixture. -BeltShadows is baseline-only and rejected with trace.
+#          50 frames; T04/T05 run 3 frames and T06 runs 2600 frames per run; -Frames is
+#          ignored for trace/time cases (recorded as framesArgument).
+# -Fixture: applies to baseline only. T02 always uses the editor fixture, T03 the
+#          pressure fixture and T04/T05/T06 the solar fixture. -BeltShadows is baseline-only
+#          and rejected with trace/time.
 # -Execution: only single is supported until M8; threaded/both exit 2.
 # Exit:    0 passed, 1 assertion/missing evidence, 2 usage/unsupported, 3 timeout.
 [CmdletBinding()]
@@ -83,9 +95,9 @@ if ($EvidenceOnly) {
 }
 
 # ---- Argument validation (usage errors exit 2) ----
-$knownCases = @('T01', 'T02', 'T03')
-$caseMode = @{ T01 = 'baseline'; T02 = 'trace'; T03 = 'trace' }
-$autoCases = @{ baseline = @('T01'); trace = @('T02', 'T03') }
+$knownCases = @('T01', 'T02', 'T03', 'T04', 'T05', 'T06')
+$caseMode = @{ T01 = 'baseline'; T02 = 'trace'; T03 = 'trace'; T04 = 'time'; T05 = 'time'; T06 = 'time' }
+$autoCases = @{ baseline = @('T01'); trace = @('T02', 'T03'); time = @('T04', 'T05', 'T06') }
 $knownSubcases = @{ T02 = @('last-back'); T03 = @('mixed-clock') }
 
 if ($Execution -ne 'single') {
@@ -96,8 +108,8 @@ $modeList = @()
 if ($Modes) {
     foreach ($token in ($Modes -split ',')) {
         $mode = $token.Trim()
-        if ($mode -cne 'baseline' -and $mode -cne 'trace') {
-            Write-Error "Unknown or unsupported mode '$mode'. Supported: baseline, trace." -ErrorAction Continue
+        if ($mode -cne 'baseline' -and $mode -cne 'trace' -and $mode -cne 'time') {
+            Write-Error "Unknown or unsupported mode '$mode'. Supported: baseline, trace, time." -ErrorAction Continue
             exit 2
         }
         if ($modeList -contains $mode) {
@@ -112,7 +124,7 @@ if ($Cases) {
     foreach ($token in ($Cases -split ',')) {
         $case = $token.Trim()
         if ($knownCases -cnotcontains $case) {
-            Write-Error "Unknown case '$case'. Supported: T01, T02, T03." -ErrorAction Continue
+            Write-Error "Unknown case '$case'. Supported: T01, T02, T03, T04, T05, T06." -ErrorAction Continue
             exit 2
         }
         if ($caseList -contains $case) {
@@ -145,7 +157,7 @@ if ($Subcases) {
     }
 }
 if (!$Modes -and !$Cases -and !$Subcases) {
-    Write-Error 'All-mode verification is not yet implemented at M1. Select -Modes baseline or -Modes trace (or -Cases T01/T02/T03).' -ErrorAction Continue
+    Write-Error 'All-mode verification is not yet implemented. Select -Modes baseline, trace or time (or -Cases T01..T06).' -ErrorAction Continue
     exit 2
 }
 if ($modeList.Count -eq 0) {
@@ -175,12 +187,20 @@ foreach ($subCase in @($subMap.Keys)) {
         exit 2
     }
 }
-if ($BeltShadows -and ($modeList -contains 'trace')) {
+if ($BeltShadows -and (($modeList -contains 'trace') -or ($modeList -contains 'time'))) {
     Write-Error '-BeltShadows is only supported in baseline mode.' -ErrorAction Continue
+    exit 2
+}
+if (($modeList -contains 'time') -and $Fixture -ne 'solar') {
+    Write-Error '-Fixture applies to baseline only; time cases always use the solar fixture.' -ErrorAction Continue
     exit 2
 }
 if (($modeList -contains 'trace') -and (($RunId + '-off').Length -gt 64)) {
     Write-Error 'RunId is too long for the trace control run (<RunId>-off must be at most 64 characters).' -ErrorAction Continue
+    exit 2
+}
+if (($modeList -contains 'time') -and (($RunId + '-exact-impact').Length -gt 64)) {
+    Write-Error 'RunId is too long for the T06 sub-runs (<RunId>-exact-impact must be at most 64 characters).' -ErrorAction Continue
     exit 2
 }
 
@@ -205,6 +225,7 @@ $run = (Resolve-Path -LiteralPath $run).Path
 
 Import-Module (Join-Path $PSScriptRoot 'frame_evidence.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'frame_trace_evidence.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'frame_time_evidence.psm1') -Force
 
 $script:Repo = $repo
 $script:ExePath = $ExePath
@@ -214,6 +235,7 @@ $script:Height = $Height
 $script:TimeoutSeconds = $TimeoutSeconds
 $script:BeltShadows = [bool]$BeltShadows
 $script:Frames = $Frames
+$script:TimeChecks = @{ T04 = 'time/clocks'; T05 = 'time/samples'; T06 = 'time/meteor' }
 
 function Save-Manifest($Manifest, [string]$Path) {
     $Manifest | ConvertTo-Json -Depth 8 | Set-Content -Encoding UTF8 $Path
@@ -233,9 +255,9 @@ function New-CaseDirectory([string]$Dir) {
 }
 
 function New-CaseManifest {
-    param([string]$Dir, [string]$CaseRunId, [string[]]$Arguments, [string]$FixtureName, [int]$CaseFrames, [string]$Mode, [string]$CaseId, [string]$TraceMode)
+    param([string]$Dir, [string]$CaseRunId, [string[]]$Arguments, [string]$FixtureName, [int]$CaseFrames, [string]$Mode, [string]$CaseId, [string]$TraceMode, [string]$Sampling = 'exact')
     return [ordered]@{
-        runId = $CaseRunId; configuration = $script:Configuration; requested = 'single'; sampling = 'exact'
+        runId = $CaseRunId; configuration = $script:Configuration; requested = 'single'; sampling = $Sampling
         mode = $Mode; case = $CaseId; trace = $TraceMode
         commit = (& git -C $script:Repo rev-parse HEAD); worktree = @(& git -C $script:Repo status --porcelain)
         executable = $script:ExePath; executableHash = (Get-FileHash -LiteralPath $script:ExePath).Hash
@@ -586,11 +608,174 @@ function Invoke-TraceCase {
     return [pscustomobject]@{ Code = $finalCode; Detail = $finalDetail; Passed = $passed; ManifestPath = $manifestPath; Manifest = $manifest; ExitCode = $exitCode; Dir = $Dir }
 }
 
+# ---- time cases (T04 clocks, T05 samples, T06 meteor presentation) ----
+function Invoke-TimeSingleRun {
+    param([string]$Dir, [string]$CaseRunId, [string]$CaseId)
+    New-CaseDirectory $Dir
+    $vectorsSource = Join-Path $script:Repo 'docs\multithread-render\examples\vectors.json'
+    $vectorsCopy = Join-Path $Dir 'vectors.json'
+    Copy-Item -LiteralPath $vectorsSource -Destination $vectorsCopy -Force
+    $caseFrames = 3
+    $argsList = @('--verify-frame-pipeline=time', "--frame-time-case=$CaseId", '--render-sampling=exact',
+        '--frame-baseline-fixture=solar', "--verify-frame-limit=$caseFrames", "--frame-run-id=$CaseRunId",
+        '--render-execution=single', '--frame-trace=off', '--project=.')
+    $manifest = New-CaseManifest -Dir $Dir -CaseRunId $CaseRunId -Arguments $argsList -FixtureName 'solar' -CaseFrames $caseFrames -Mode 'time' -CaseId $CaseId -TraceMode 'off'
+    $manifest.framesArgument = $script:Frames
+    $manifest.vectors = 'vectors.json'
+    $manifest.vectorsSource = 'docs/multithread-render/examples/vectors.json'
+    $manifest.vectorsSha256 = (Get-FileHash -LiteralPath $vectorsCopy).Hash
+    $manifestPath = Join-Path $Dir 'manifest.json'
+    $started = [DateTime]::UtcNow
+    $manifest.startedUtc = $started.ToString('o')
+    Save-Manifest $manifest $manifestPath
+    $stdout = Join-Path $Dir 'stdout.log'
+    $stderr = Join-Path $Dir 'stderr.log'
+    $exitCode = Invoke-EngineRun -Dir $Dir -Arguments $argsList -Stdout $stdout -Stderr $stderr
+    if ($exitCode -eq 'Timeout') {
+        $manifest.result = @{ code = 'Timeout'; detail = '' }
+        $manifest.completedUtc = [DateTime]::UtcNow.ToString('o')
+        Save-Manifest $manifest $manifestPath
+        return [pscustomobject]@{ Code = 'Timeout'; Detail = ''; Passed = $false; ManifestPath = $manifestPath; Manifest = $manifest; ExitCode = 'Timeout'; Dir = $Dir; Stdout = $stdout }
+    }
+    $checkName = $script:TimeChecks[$CaseId]
+    $result = Test-FrameEvidence -RunId $CaseRunId -Execution single -StartedUtc $started -ExitCode $exitCode -Stdout $stdout -Stderr $stderr -RequiredChecks @("$CaseId/$checkName")
+    Write-Host "Evidence checked $($result.Code)"
+    $manifest.exitCode = [int]$exitCode
+    if ($result.Code -eq 'Ok') {
+        $result = Test-TimeVectors -Stdout $stdout -CaseId $CaseId
+    }
+    $manifest.result = @{ code = [string]$result.Code; detail = [string]$result.Detail }
+    if ($result.PSObject.Properties['Stats'] -and $result.Stats) { $manifest.stats = $result.Stats }
+    $manifest.completedUtc = [DateTime]::UtcNow.ToString('o')
+    if (Test-Path -LiteralPath $stdout) {
+        $manifest.observations = @([IO.File]::ReadAllLines($stdout) | Where-Object { $_ -match '^(FrameConfig |FrameRun |FrameTime|FrameCheck |FrameSubcheck |Capture GL renderer:)' })
+    }
+    Save-Manifest $manifest $manifestPath
+    return [pscustomobject]@{ Code = [string]$result.Code; Detail = [string]$result.Detail; Passed = ([string]$result.Code -eq 'Ok'); ManifestPath = $manifestPath; Manifest = $manifest; ExitCode = $exitCode; Dir = $Dir; Stdout = $stdout }
+}
+
+function Invoke-TimeMeteorRun {
+    param([string]$ParentDir, [string]$CaseRunId, [string]$Name, [string]$Sampling, [string]$Outcome)
+    $dir = Join-Path $ParentDir $Name
+    New-CaseDirectory $dir
+    $caseFrames = 2600
+    $argsList = @('--verify-frame-pipeline=time', '--frame-time-case=T06', "--frame-time-outcome=$Outcome", "--render-sampling=$Sampling",
+        '--frame-baseline-fixture=solar', "--verify-frame-limit=$caseFrames", "--frame-run-id=$CaseRunId",
+        '--render-execution=single', '--frame-trace=off', '--project=.')
+    $manifest = New-CaseManifest -Dir $dir -CaseRunId $CaseRunId -Arguments $argsList -FixtureName 'solar' -CaseFrames $caseFrames -Mode 'time' -CaseId 'T06' -TraceMode 'off' -Sampling $Sampling
+    $manifest.outcome = $Outcome
+    $manifest.subRun = $Name
+    $manifest.framesArgument = $script:Frames
+    $manifestPath = Join-Path $dir 'manifest.json'
+    $started = [DateTime]::UtcNow
+    $manifest.startedUtc = $started.ToString('o')
+    Save-Manifest $manifest $manifestPath
+    $stdout = Join-Path $dir 'stdout.log'
+    $stderr = Join-Path $dir 'stderr.log'
+    $exitCode = Invoke-EngineRun -Dir $dir -Arguments $argsList -Stdout $stdout -Stderr $stderr
+    $csvPath = Join-Path $dir 'out\time-meteor.csv'
+    if ($exitCode -eq 'Timeout') {
+        $result = [pscustomobject]@{ Code = 'Timeout'; Detail = ''; Stats = $null }
+    } else {
+        $result = Test-FrameEvidence -RunId $CaseRunId -Execution single -StartedUtc $started -ExitCode $exitCode -Stdout $stdout -Stderr $stderr -RequiredChecks @('T06/time/meteor')
+        Write-Host "Evidence checked $($result.Code)"
+        if ($result.Code -eq 'Ok') {
+            $result = Test-TimeMeteorCsv -Path $csvPath -Stdout $stdout -RunId $CaseRunId -Sampling $Sampling -Outcome $Outcome -ExpectedFrames $caseFrames -StartedUtc $started
+        }
+    }
+    $manifest.exitCode = if ($exitCode -eq 'Timeout') { $null } else { [int]$exitCode }
+    $manifest.result = @{ code = [string]$result.Code; detail = [string]$result.Detail }
+    if ($result.Stats) {
+        $manifest.stats = $result.Stats
+        $manifest.observations = @([IO.File]::ReadAllLines($stdout) | Where-Object { $_ -match '^(FrameConfig |FrameRun |FrameTimePlan|FrameTimeExport|FrameCheck |FrameSubcheck |Capture GL renderer:)' })
+    }
+    if (Test-Path -LiteralPath $csvPath) { $manifest.csvHash = (Get-FileHash -LiteralPath $csvPath).Hash }
+    $manifest.completedUtc = [DateTime]::UtcNow.ToString('o')
+    Save-Manifest $manifest $manifestPath
+    return [pscustomobject]@{ Name = $Name; Sampling = $Sampling; Outcome = $Outcome; Code = [string]$result.Code; Detail = [string]$result.Detail; Passed = ([string]$result.Code -eq 'Ok'); ManifestPath = $manifestPath; Manifest = $manifest; Dir = $dir; Stdout = $stdout; CsvPath = $csvPath; Stats = $result.Stats }
+}
+
+function Invoke-TimeMeteorSuite {
+    param([string]$Dir, [string]$CaseRunId)
+    New-Item -ItemType Directory -Path $Dir -Force | Out-Null
+    $manifestPath = Join-Path $Dir 'manifest.json'
+    $started = [DateTime]::UtcNow
+    $manifest = [ordered]@{
+        runId = $CaseRunId; configuration = $script:Configuration; requested = 'single'; sampling = 'exact+smooth'
+        mode = 'time'; case = 'T06'; trace = 'off'; outcome = 'impact+escape'
+        commit = (& git -C $script:Repo rev-parse HEAD); worktree = @(& git -C $script:Repo status --porcelain)
+        executable = $script:ExePath; executableHash = (Get-FileHash -LiteralPath $script:ExePath).Hash
+        workingDirectory = $Dir; machine = $env:COMPUTERNAME; framesArgument = $script:Frames
+    expectedFramesPerRun = 2600; startedUtc = $started.ToString('o'); runs = @(); comparisons = @(); result = $null
+    }
+    Save-Manifest $manifest $manifestPath
+    $runResults = @{}
+    $runOrder = @('exact-impact', 'exact-escape', 'smooth-impact', 'smooth-escape')
+    foreach ($name in $runOrder) {
+        $parts = $name -split '-'
+        $subRunId = "$CaseRunId-$name"
+        $runResult = Invoke-TimeMeteorRun -ParentDir $Dir -CaseRunId $subRunId -Name $name -Sampling $parts[0] -Outcome $parts[1]
+        $runResults[$name] = $runResult
+        $entry = [ordered]@{ name = $name; runId = $subRunId; sampling = $runResult.Sampling; outcome = $runResult.Outcome; code = $runResult.Code; detail = $runResult.Detail; manifest = "time\T06\$name\manifest.json"; csv = "time\T06\$name\out\time-meteor.csv"; passed = $runResult.Passed }
+        $manifest['runs'] = @($manifest['runs']) + @($entry)
+        Save-Manifest $manifest $manifestPath
+        Write-Host "Frame verification $($runResult.Code) - $name $($runResult.Detail) - $($runResult.ManifestPath)"
+    }
+    $firstFailure = $null
+    foreach ($name in $runOrder) {
+        $runResult = $runResults[$name]
+        if (!$runResult.Passed -and $null -eq $firstFailure) { $firstFailure = [pscustomobject]@{ Code = $runResult.Code; Detail = "run $name failed: $($runResult.Detail)" } }
+    }
+    $comparisonOrder = @(
+        @{ name = 'impact'; exact = 'exact-impact'; smooth = 'smooth-impact' },
+        @{ name = 'escape'; exact = 'exact-escape'; smooth = 'smooth-escape' }
+    )
+    foreach ($spec in $comparisonOrder) {
+        $exactRun = $runResults[$spec.exact]
+        $smoothRun = $runResults[$spec.smooth]
+        if (!$exactRun.Passed -or !$smoothRun.Passed) {
+            $code = 'Skipped'
+            $detail = 'run failed'
+            $stats = $null
+        } else {
+            $comparison = Compare-TimeMeteorRuns -ExactPath $exactRun.CsvPath -SmoothPath $smoothRun.CsvPath
+            $code = [string]$comparison.Code
+            $detail = [string]$comparison.Detail
+            $stats = $comparison.Stats
+            if ($comparison.Code -ne 'Ok' -and $null -eq $firstFailure) {
+                $firstFailure = [pscustomobject]@{ Code = $code; Detail = "comparison $($spec.name): $detail" }
+            }
+        }
+        $entry = [ordered]@{ outcome = $spec.name; exact = "time\T06\$($spec.exact)\out\time-meteor.csv"; smooth = "time\T06\$($spec.smooth)\out\time-meteor.csv"; code = $code; detail = $detail; stats = $stats }
+        $manifest['comparisons'] = @($manifest['comparisons']) + @($entry)
+        Write-Host "Frame comparison $($spec.name) $code - $detail"
+    }
+    $comparisonSummary = (@($manifest['comparisons']) | ForEach-Object { "$($_.outcome)=$($_.code)" }) -join ';'
+    $runSummary = (@($manifest['runs']) | ForEach-Object { "$($_.name)=$($_.code)" }) -join ';'
+    if ($null -eq $firstFailure) {
+        $overallCode = 'Ok'
+        $overallDetail = "runs: $runSummary; comparisons: $comparisonSummary"
+    } else {
+        $overallCode = [string]$firstFailure.Code
+        $overallDetail = "$($firstFailure.Detail) (runs: $runSummary; comparisons: $comparisonSummary)"
+    }
+    $manifest['result'] = @{ code = $overallCode; detail = $overallDetail }
+    $manifest['completedUtc'] = [DateTime]::UtcNow.ToString('o')
+    Save-Manifest $manifest $manifestPath
+    return [pscustomobject]@{ Code = $overallCode; Detail = $overallDetail; Passed = ($overallCode -eq 'Ok'); ManifestPath = $manifestPath; Manifest = $manifest; Dir = $Dir }
+}
+
 $results = @()
 foreach ($case in $caseList) {
     if ($case -eq 'T01') {
         $dir = Join-Path $run "$Configuration\single\baseline"
         $caseResult = Invoke-BaselineCase -Dir $dir -CaseRunId $RunId -FixtureName $Fixture -CaseFrames $Frames
+    } elseif ($case -eq 'T04' -or $case -eq 'T05') {
+        $dir = Join-Path $run "$Configuration\single\time\$case"
+        $caseResult = Invoke-TimeSingleRun -Dir $dir -CaseRunId $RunId -CaseId $case
+    } elseif ($case -eq 'T06') {
+        $dir = Join-Path $run "$Configuration\single\time\$case"
+        $caseResult = Invoke-TimeMeteorSuite -Dir $dir -CaseRunId $RunId
     } else {
         $dir = Join-Path $run "$Configuration\single\trace\$case"
         $subs = @()

@@ -11,6 +11,14 @@ namespace GL_RUNTIME
         bool valid{ true };
         std::string runId;
         std::string fixture;
+        // C01: --verify-frame-pipeline=baseline|trace|time.
+        std::string mode{ "baseline" };
+        // C01: --render-sampling=exact|smooth (default exact).
+        std::string sampling{ "exact" };
+        // C02 time verification: T04 | T05 | T06.
+        std::string timeCase;
+        // T06 outcome: impact | escape.
+        std::string frameTimeOutcome{ "impact" };
         // C01: --frame-trace=off|cpu|gpu. "off" is the default; trace
         // verification (--verify-frame-pipeline=trace) requires cpu or gpu.
         std::string traceMode{ "off" };
@@ -30,6 +38,17 @@ namespace GL_RUNTIME
         static bool traceEnabled();
         static bool traceGpu();
         static const std::string& traceMode();
+        // M2: sampling / time verification state.
+        static bool smoothSampling();
+        static const std::string& timeCase();
+        static const std::string& timeOutcome();
+        // T06: the scenario module reads the active verification request
+        // (run id, sampling, outcome) through this accessor instead of
+        // re-parsing the command line.
+        static const FrameVerificationRequest& request();
+        // M2: a time-case module reports its own FrameCheck result so finish()
+        // can fold it into the run outcome without printing a duplicate line.
+        static void reportTimeCaseResult(bool passed);
         // Poll/Swap are measured by the lifecycle loop (Application::pollEvents
         // and Application::swapBuffers are separate steps). onPoll stores the
         // poll interval until onFrameBegin opens the frame; onSwapSpan records

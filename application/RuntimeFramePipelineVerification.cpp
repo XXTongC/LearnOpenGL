@@ -1,5 +1,7 @@
 #include "RuntimeFramePipelineVerification.h"
 
+#include "RuntimeFrameTimeVerification.h"
+#include "RuntimeSolarSystemVerification.h"
 #include "../engine/frame/FrameTrace.h"
 
 #include <algorithm>
@@ -33,6 +35,9 @@ namespace GL_RUNTIME
         bool workloadOk = true;
         bool capturedOk = false;
         bool finished = false;
+        bool result = true;
+        bool timeCaseOk = true;
+        bool timeCaseReported = false;
         PendingPoll pendingPoll{};
         bool hasPendingPoll = false;
 
@@ -52,14 +57,17 @@ namespace GL_RUNTIME
     {
         FrameVerificationRequest result;
         unsigned int modes = 0, ids = 0, fixtures = 0, executions = 0, samplings = 0, traces = 0;
+        unsigned int timeCases = 0, outcomes = 0;
         bool otherVerification = false;
         bool traceVerification = false;
+        bool timeVerification = false;
         for (int index = 1; index < argc; ++index)
         {
             const std::string_view arg(argv[index]);
             if (arg == "--verify-frame-pipeline" || arg == "--frame-run-id"
                 || arg == "--frame-baseline-fixture" || arg == "--render-execution"
-                || arg == "--render-sampling" || arg == "--frame-trace")
+                || arg == "--render-sampling" || arg == "--frame-trace"
+                || arg == "--frame-time-case" || arg == "--frame-time-outcome")
             {
                 result.error = "Frame option requires a value";
                 continue;
@@ -69,9 +77,23 @@ namespace GL_RUNTIME
                 result.active = true;
                 ++modes;
                 if (arg == "--verify-frame-pipeline=baseline")
+                {
                     traceVerification = false;
+                    timeVerification = false;
+                    result.mode = "baseline";
+                }
                 else if (arg == "--verify-frame-pipeline=trace")
+                {
                     traceVerification = true;
+                    timeVerification = false;
+                    result.mode = "trace";
+                }
+                else if (arg == "--verify-frame-pipeline=time")
+                {
+                    traceVerification = false;
+                    timeVerification = true;
+                    result.mode = "time";
+                }
                 else
                     result.error = "Unsupported frame verification mode";
             }
@@ -94,8 +116,11 @@ namespace GL_RUNTIME
             else if (arg.starts_with("--render-sampling="))
             {
                 ++samplings;
-                if (arg != "--render-sampling=exact")
-                    result.error = "Only exact sampling is currently supported";
+                const std::string_view sampling = arg.substr(18);
+                if (sampling == "exact" || sampling == "smooth")
+                    result.sampling = std::string(sampling);
+                else
+                    result.error = "Unsupported render sampling mode";
             }
             else if (arg.starts_with("--frame-trace="))
             {
@@ -106,14 +131,25 @@ namespace GL_RUNTIME
                 else
                     result.error = "Unsupported frame trace mode";
             }
+            else if (arg.starts_with("--frame-time-case="))
+            {
+                ++timeCases;
+                result.timeCase = std::string(arg.substr(18));
+            }
+            else if (arg.starts_with("--frame-time-outcome="))
+            {
+                ++outcomes;
+                result.frameTimeOutcome = std::string(arg.substr(21));
+            }
             else if (arg.starts_with("--verify-") && !arg.starts_with("--verify-frame-limit="))
             {
                 otherVerification = true;
             }
         }
-        if (modes > 1 || ids > 1 || fixtures > 1 || executions > 1 || samplings > 1 || traces > 1)
+        if (modes > 1 || ids > 1 || fixtures > 1 || executions > 1 || samplings > 1 || traces > 1
+            || timeCases > 1 || outcomes > 1)
             result.error = "Duplicate frame option";
-        if (!result.active && (ids || fixtures || (traces && result.traceMode != "off")))
+        if (!result.active && (ids || fixtures || (traces && result.traceMode != "off") || timeCases || outcomes))
             result.error = "Frame identity, fixture and trace require a frame verification mode";
         if (result.active)
         {
@@ -131,16 +167,39 @@ namespace GL_RUNTIME
             if (result.fixture != "solar" && result.fixture != "solar-follow"
                 && result.fixture != "editor" && result.fixture != "pressure")
                 result.error = "Unsupported baseline fixture";
-            if (traceVerification)
+            if (timeVerification)
             {
-                if (!traceModeActive(result.traceMode))
-                    result.error = "Trace verification requires --frame-trace=cpu or gpu";
-                if (result.fixture != "editor" && result.fixture != "pressure")
-                    result.error = "Trace verification requires the editor or pressure fixture";
+                if (result.traceMode != "off")
+                    result.error = "Frame trace requires --verify-frame-pipeline=trace";
+                if (timeCases != 1 || (result.timeCase != "T04" && result.timeCase != "T05" && result.timeCase != "T06"))
+                    result.error = "Time verification requires --frame-time-case=T04, T05 or T06";
+                if (result.timeCase == "T06")
+                {
+                    if (result.fixture != "solar")
+                        result.error = "T06 requires the solar fixture";
+                    if (result.frameTimeOutcome != "impact" && result.frameTimeOutcome != "escape")
+                        result.error = "Unsupported frame time outcome";
+                }
+                else if (outcomes != 0)
+                {
+                    result.error = "Frame time outcome requires --frame-time-case=T06";
+                }
             }
-            else if (result.traceMode != "off")
+            else
             {
-                result.error = "Frame trace requires --verify-frame-pipeline=trace";
+                if (timeCases != 0 || outcomes != 0)
+                    result.error = "Frame time case requires --verify-frame-pipeline=time";
+                if (traceVerification)
+                {
+                    if (!traceModeActive(result.traceMode))
+                        result.error = "Trace verification requires --frame-trace=cpu or gpu";
+                    if (result.fixture != "editor" && result.fixture != "pressure")
+                        result.error = "Trace verification requires the editor or pressure fixture";
+                }
+                else if (result.traceMode != "off")
+                {
+                    result.error = "Frame trace requires --verify-frame-pipeline=trace";
+                }
             }
         }
         result.valid = result.error.empty();
@@ -149,7 +208,9 @@ namespace GL_RUNTIME
 
     const char* RuntimeFramePipelineVerification::legacyMode(const FrameVerificationRequest& request)
     {
-        return request.active && request.valid && !traceModeActive(request.traceMode)
+        if (!request.active || !request.valid || request.mode == "time")
+            return nullptr;
+        return !traceModeActive(request.traceMode)
             && (request.fixture == "solar" || request.fixture == "solar-follow")
             ? "--verify-solar-system-belt-timing" : nullptr;
     }
@@ -161,6 +222,9 @@ namespace GL_RUNTIME
         workloadOk = true;
         capturedOk = false;
         finished = false;
+        result = true;
+        timeCaseOk = true;
+        timeCaseReported = false;
         pendingPoll = {};
         hasPendingPoll = false;
         if (traceModeActive(request.traceMode))
@@ -172,13 +236,42 @@ namespace GL_RUNTIME
                 workloadOk = false;
         }
         std::cout << "FrameRun runId=" << request.runId << " execution=single\n";
-        std::cout << "FrameConfig requested=single effective=single sampling=exact trace=" << request.traceMode
+        std::cout << "FrameConfig requested=single effective=single sampling=" << request.sampling
+                  << " trace=" << request.traceMode
                   << " backend=OpenGL contextOwner=main fixture=" << request.fixture << '\n';
+        if (request.mode == "time")
+            RuntimeFrameTimeVerification::begin(request);
     }
 
     void RuntimeFramePipelineVerification::reportCapture(bool passed)
     {
         capturedOk = passed;
+    }
+
+    bool RuntimeFramePipelineVerification::smoothSampling()
+    {
+        return current.sampling == "smooth";
+    }
+
+    const std::string& RuntimeFramePipelineVerification::timeCase()
+    {
+        return current.timeCase;
+    }
+
+    const std::string& RuntimeFramePipelineVerification::timeOutcome()
+    {
+        return current.frameTimeOutcome;
+    }
+
+    const FrameVerificationRequest& RuntimeFramePipelineVerification::request()
+    {
+        return current;
+    }
+
+    void RuntimeFramePipelineVerification::reportTimeCaseResult(bool passed)
+    {
+        timeCaseOk = passed;
+        timeCaseReported = true;
     }
 
     bool RuntimeFramePipelineVerification::active()
@@ -309,8 +402,21 @@ namespace GL_RUNTIME
 
     bool RuntimeFramePipelineVerification::finish(unsigned int expectedFrames)
     {
-        if (finished) return workloadOk;
+        if (finished) return result;
         finished = true;
+        if (current.mode == "time")
+        {
+            // T04/T05 are pure CPU checks; T06 drives the solar scenario and
+            // reports its own FrameCheck through reportTimeCaseResult().
+            bool timeOk = RuntimeFrameTimeVerification::finish(expectedFrames);
+            if (current.timeCase == "T06")
+            {
+                const bool scenarioOk = RuntimeSolarSystemVerification::finishFrameTimeScenario();
+                timeOk = timeOk && scenarioOk && timeCaseOk;
+            }
+            result = timeOk && workloadOk;
+            return result;
+        }
         workloadOk &= capturedOk && boundaries.size() == expectedFrames;
         std::ofstream csv("out/frame-boundaries.csv", std::ios::trunc);
         csv << "frameId,beginNs,drawDoneNs,swapReturnedNs,intervalNs\n";
@@ -332,7 +438,8 @@ namespace GL_RUNTIME
         {
             std::cout << "FrameCheck id=T01 case=manifest execution=single passed="
                       << (workloadOk ? "yes" : "no") << '\n';
-            return workloadOk;
+            result = workloadOk;
+            return result;
         }
 
         GL_FRAME::FrameTrace& trace = GL_FRAME::FrameTrace::instance();
@@ -425,6 +532,7 @@ namespace GL_RUNTIME
         const bool passed = workloadOk && traceOk && subOk;
         std::cout << "FrameCheck id=" << (current.traceMode == "gpu" ? "T03" : "T02")
                   << " case=trace execution=single passed=" << (passed ? "yes" : "no") << '\n';
-        return passed;
+        result = passed;
+        return result;
     }
 }

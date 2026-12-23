@@ -142,6 +142,7 @@ namespace
 		input.nearClip = context.camera->mNear;
 		input.viewportWidth = vfxFrame->viewportWidth;
 		input.viewportHeight = vfxFrame->viewportHeight;
+		input.smoothAnchor = vfxFrame->smoothAnchor;
 
 		const auto buildStart = std::chrono::steady_clock::now();
 		const GL_VFX::Result<GL_VFX::ViewPacket> buildResult = GL_VFX::buildView(*vfxFrame->snapshot, input);

@@ -171,6 +171,12 @@ namespace GL_RUNTIME
 		// --verify-frame-pipeline=trace; frameTraceMode keeps the raw selection.
 		bool framePipelineTrace{ false };
 		std::string frameTraceMode{ "off" };
+		// M2: --verify-frame-pipeline=time (T04/T05/T06) and the time-case
+		// selection, outcome and C01 render sampling mode.
+		bool framePipelineTime{ false };
+		std::string frameTimeCase;
+		std::string frameTimeOutcome{ "impact" };
+		std::string renderSampling{ "exact" };
 		int maxFrames{ 3 };
 		int captureFrame{ 2 };
 		std::string capturePath{ "out/pbr_verification.ppm" };

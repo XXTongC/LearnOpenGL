@@ -12,7 +12,9 @@
 #include "RuntimeVerificationFrameCaptureLifecycle.h"
 #include "RuntimeVerificationStopPolicy.h"
 #include "RuntimeVerificationOutcome.h"
+#include "VfxPreview.h"
 #include "../engine/Engine.h"
+#include "../engine/frame/FrameTime.h"
 #include "../engine/frame/FrameTrace.h"
 
 namespace GL_RUNTIME
@@ -28,6 +30,34 @@ namespace GL_RUNTIME
 				frameClockConfig.fixedDeltaSeconds = 1.0f / 60.0f;
 			}
 			return frameClockConfig;
+		}
+
+		// M2: one accepted frame's clock inputs. The sample is taken when the
+		// frame is accepted; the official world is paused while a preview is
+		// active; the solar time scale is applied exactly once by deriveTime.
+		GL_FRAME::ClockInput makeClockInput(
+			const RuntimeFrameLifecycleConfig& config,
+			unsigned int frameId
+		)
+		{
+			GL_FRAME::ClockInput input{};
+			input.hasSample = true;
+			input.nowNs = GL_FRAME::FrameTrace::nowNs();
+			input.paused = VfxPreview::instance().active();
+			input.timeScale = static_cast<double>(RuntimeSolarSystemVerification::simulationTimeScale());
+			input.smoothSampling = config.verification.renderSampling == "smooth";
+			input.hasVerificationFrame = config.verification.enabled;
+			input.verificationFrame = static_cast<std::int64_t>(frameId);
+			// T04/T05 keep the historical 60 Hz verification step. T06 samples
+			// the meteor at 90 Hz so smooth presentation sees sub-tick u values
+			// (2/3 tick per frame) while the authoritative tick still advances
+			// by at most one per frame.
+			input.verificationStepSeconds = config.verification.frameTimeCase == "T06" ? (1.0 / 90.0) : (1.0 / 60.0);
+			input.maxDeltaSeconds = static_cast<double>(config.frameClock.maxDeltaSeconds);
+			input.fallbackDeltaSeconds = static_cast<double>(config.frameClock.fixedDeltaSeconds);
+			input.originSeconds = 0.0;
+			input.originTick = 0;
+			return input;
 		}
 	}
 
@@ -55,6 +85,11 @@ namespace GL_RUNTIME
 				RuntimeFramePipelineVerification::onSwapSpan(
 					state.renderedFrameCount(), swapBeginNs, swapEndNs, "presents-final-frame");
 				RuntimeFramePipelineVerification::onSwap(state.renderedFrameCount());
+				if (!RuntimeFramePipelineVerification::finish(config.verification.maxFrames))
+					RuntimeVerificationOutcome::markFailed();
+			}
+			else if (config.verification.framePipelineTime)
+			{
 				if (!RuntimeFramePipelineVerification::finish(config.verification.maxFrames))
 					RuntimeVerificationOutcome::markFailed();
 			}
@@ -123,14 +158,20 @@ namespace GL_RUNTIME
 			frameCallbacks.renderUi = callbacks.renderUi;
 		}
 
-		const float deltaSeconds = state.frameClock().tick(makeFrameClockConfig(config));
+		const unsigned int frameId = static_cast<unsigned int>(state.renderedFrameCount() + 1);
+		const GL_FRAME::FrameTime frameTime = state.frameClock().tickFrame(
+			makeFrameClockConfig(config),
+			makeClockInput(config, frameId)
+		);
+		const float deltaSeconds = static_cast<float>(frameTime.gameDt);
 		if (config.verification.framePipelineBaseline)
-			RuntimeFramePipelineVerification::onFrameBegin(state.renderedFrameCount() + 1);
+			RuntimeFramePipelineVerification::onFrameBegin(frameId);
 		RuntimeSolarSystemVerification::advanceFrame(
 			context,
 			config.verification,
 			deltaSeconds,
-			state.renderedFrameCount() + 1
+			frameId,
+			&frameTime
 		);
 
 		RuntimeFrameRunner::run(

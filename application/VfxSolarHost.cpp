@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "engine/serialization/ProjectPaths.h"
+#include "scene/solar/SolarPresentation.h"
 #include "scene/solar/SolarSystemScene.h"
 #include "mesh/instancedMesh.h"
 #include "materials/pbrMaterial/PBRMaterial.h"
@@ -380,6 +381,25 @@ namespace GL_RUNTIME
 			int mReplaySteps{ 0 };
 			std::vector<GL_VFX::EffectEvent> mEvents{};
 		};
+
+		// The solar ejection effect is the one spawned by SolarSourceProvider
+		// with emitterKey "solar-eject". A single-effect snapshot falls back to
+		// its only effect so the anchor still resolves.
+		GL_VFX::EffectId solarEjectionEffectId(const GL_VFX::WorldSnapshot& snapshot)
+		{
+			for (const GL_VFX::EffectSnapshot& effect : snapshot.effects)
+			{
+				if (effect.emitterKey == "solar-eject")
+				{
+					return effect.id;
+				}
+			}
+			if (snapshot.effects.size() == 1u)
+			{
+				return snapshot.effects.front().id;
+			}
+			return GL_VFX::EffectId{};
+		}
 	}
 
 	struct VfxSolarHost::Impl
@@ -428,6 +448,13 @@ namespace GL_RUNTIME
 		// Official host is frozen while a preview is active (09 §C): advance()
 		// keeps the clock but does not step the official session.
 		bool frozenByPreview{ false };
+		// Smooth presentation (design 10 §2). The anchor is recomputed from the
+		// current plan and clock on every beginFrame(); nothing is cached
+		// across frames.
+		bool smoothSampling{ false };
+		GL_FRAME::Sample currentAnchor{};
+		double currentAnchorU{ 0.0 };
+		std::uint64_t currentPlanKey{ 0 };
 
 		void applySettings(const GL_SOLAR::EjectionSettings& value)
 		{
@@ -767,6 +794,9 @@ namespace GL_RUNTIME
 	const FrameExtras* VfxSolarHost::beginFrame(std::uint64_t frameId)
 	{
 		Impl& impl = *mImpl;
+		impl.currentAnchor = GL_FRAME::Sample{};
+		impl.currentAnchorU = 0.0;
+		impl.currentPlanKey = 0;
 		if (!impl.session.active() || impl.provider == nullptr || !impl.provider->hasPlan())
 		{
 			impl.frameExtras = FrameExtras{};
@@ -782,18 +812,60 @@ namespace GL_RUNTIME
 			impl.frameExtras = FrameExtras{};
 			return nullptr;
 		}
+		impl.currentPlanKey = GL_SOLAR::flightPlanKey(plan);
+
+		// Smooth presentation (design 10 §2): derive the continuous anchor from
+		// the current plan and the current clock on every call. The integer
+		// simulation stays at |tick|; only the presentation sample moves.
+		const bool liveBody = liveBodyPlan() != nullptr;
+		bool smoothValid = false;
+		GL_SOLAR::FlightAnchor anchor{};
+		if (impl.smoothSampling && liveBody)
+		{
+			const double u = GL_SOLAR::continuousTick(impl.simulationSeconds,
+				impl.clockOriginSeconds, impl.clockOriginTick);
+			impl.currentAnchorU = u;
+			anchor = GL_SOLAR::anchorAtTick(plan, u);
+			const bool bodyPresent = GL_SOLAR::SolarFlight(plan).bodyPresent(tick);
+			smoothValid = anchor.valid && bodyPresent && tick >= plan.emitTick && tick <= plan.endTick();
+			if (smoothValid)
+			{
+				impl.currentAnchor.valid = true;
+				impl.currentAnchor.planKey = impl.currentPlanKey;
+				impl.currentAnchor.position[0] = anchor.position.x;
+				impl.currentAnchor.position[1] = anchor.position.y;
+				impl.currentAnchor.position[2] = anchor.position.z;
+				impl.currentAnchor.arcLength = anchor.arcLength;
+				impl.currentAnchor.emitScale = anchor.emitScale;
+				impl.currentAnchor.radianceScale = anchor.radianceScale;
+				impl.currentAnchor.segmentId = anchor.segmentId;
+				impl.currentAnchor.reset = false;
+			}
+		}
 		if (!impl.hasFrozen || impl.frozenFrame != frameId)
 		{
 			impl.frameExtras = impl.session.freeze(frameId);
-			if (liveBodyPlan() && plan.referenceGroup < impl.bodyMeshes.size())
+			if (liveBody && plan.referenceGroup < impl.bodyMeshes.size())
 			{
 				const auto& mesh = impl.bodyMeshes[plan.referenceGroup];
-				const auto position = GL_SOLAR::SolarFlight(plan).bodyPosition(tick);
-				if (mesh && position)
+				if (mesh && smoothValid)
 				{
-					mesh->setPosition(glm::vec3(position.value.x, position.value.y, position.value.z));
+					// The body, the camera follow target and the trail head
+					// share the same continuous anchor.
+					mesh->setPosition(glm::vec3(static_cast<float>(anchor.position.x),
+						static_cast<float>(anchor.position.y), static_cast<float>(anchor.position.z)));
 					mesh->setScale(glm::vec3(static_cast<float>(plan.bodyScale)));
 					impl.frameExtras.extraMeshes.push_back(mesh);
+				}
+				else
+				{
+					const auto position = GL_SOLAR::SolarFlight(plan).bodyPosition(tick);
+					if (mesh && position)
+					{
+						mesh->setPosition(glm::vec3(position.value.x, position.value.y, position.value.z));
+						mesh->setScale(glm::vec3(static_cast<float>(plan.bodyScale)));
+						impl.frameExtras.extraMeshes.push_back(mesh);
+					}
 				}
 			}
 			impl.frozenFrame = frameId;
@@ -801,6 +873,26 @@ namespace GL_RUNTIME
 			if (impl.frameExtras.snapshot != nullptr)
 			{
 				impl.frozen = *impl.frameExtras.snapshot;
+			}
+		}
+		// Publish the smooth anchor on the frame extras. The frozen snapshot is
+		// still the authoritative integer-tick state; the anchor only adjusts
+		// the presentation of the solar ejection effect.
+		impl.frameExtras.smoothAnchor = GL_VFX::SmoothAnchor{};
+		if (smoothValid && impl.frameExtras.snapshot != nullptr)
+		{
+			const GL_VFX::EffectId effectId = solarEjectionEffectId(*impl.frameExtras.snapshot);
+			if (effectId.valid())
+			{
+				GL_VFX::SmoothAnchor& out = impl.frameExtras.smoothAnchor;
+				out.active = true;
+				out.effectId = effectId;
+				out.u = impl.currentAnchorU;
+				out.position = anchor.position;
+				out.arcLength = anchor.arcLength;
+				out.emitScale = anchor.emitScale;
+				out.radianceScale = anchor.radianceScale;
+				out.segmentId = anchor.segmentId;
 			}
 		}
 		return &impl.frameExtras;
@@ -1007,6 +1099,41 @@ namespace GL_RUNTIME
 	const FrameExtras& VfxSolarHost::lastFrameExtras() const
 	{
 		return mImpl->frameExtras;
+	}
+
+	void VfxSolarHost::setSmoothSampling(bool enabled)
+	{
+		mImpl->smoothSampling = enabled;
+	}
+
+	bool VfxSolarHost::smoothSampling() const
+	{
+		return mImpl->smoothSampling;
+	}
+
+	GL_FRAME::Sample VfxSolarHost::currentAnchor() const
+	{
+		return mImpl->currentAnchor;
+	}
+
+	double VfxSolarHost::currentAnchorU() const
+	{
+		return mImpl->currentAnchorU;
+	}
+
+	std::uint64_t VfxSolarHost::currentPlanKey() const
+	{
+		return mImpl->currentPlanKey;
+	}
+
+	double VfxSolarHost::clockOriginSeconds() const
+	{
+		return mImpl->clockOriginSeconds;
+	}
+
+	std::int64_t VfxSolarHost::clockOriginTick() const
+	{
+		return mImpl->clockOriginTick;
 	}
 
 	GL_VFX::Result<void> VfxSolarHost::capture(GLengine::Serialization::PropertyBag& candidate, double simulationSeconds) const

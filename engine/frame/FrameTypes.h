@@ -2,11 +2,12 @@
 
 #include <cstdint>
 
+// M2: FrameTime moved to engine/frame/FrameTime.h (C02 deriveTime). FrameHeader
+// keeps its |time| member; the type is now the full derived time.
+#include "FrameTime.h"
+
 namespace GL_FRAME
 {
-    using Id = std::uint64_t;
-    using Ns = std::int64_t;
-
     struct Ticket
     {
         Id frameId{ 0 };
@@ -23,19 +24,6 @@ namespace GL_FRAME
         Id operationSerial{ 0 };
         Id projectionVersion{ 0 };
         bool operator==(const Stamp&) const = default;
-    };
-
-    struct FrameTime
-    {
-        Ns sampledAt{ 0 };
-        Ns rawElapsed{ 0 };
-        double gameDt{ 0 };
-        double worldTime{ 0 };
-        double sampleTime{ 0 };
-        std::int64_t tick{ 0 };
-        bool paused{ false };
-        bool clamped{ false };
-        bool reset{ false };
     };
 
     struct FrameHeader

@@ -2,6 +2,8 @@
 
 #include <memory>
 
+#include "../engine/frame/FrameTime.h"
+
 namespace GL_RUNTIME
 {
 	struct RuntimeFrameClockConfig;
@@ -19,6 +21,13 @@ namespace GL_RUNTIME
 
 		void reset();
 		float tick(const RuntimeFrameClockConfig& config);
+
+		// M2 derived clock (07 C02): derives the frame time from the accepted
+		// sample and commits the new clock state exactly once.
+		GL_FRAME::FrameTime tickFrame(
+			const RuntimeFrameClockConfig& config,
+			const GL_FRAME::ClockInput& input
+		);
 
 	private:
 		struct Impl;

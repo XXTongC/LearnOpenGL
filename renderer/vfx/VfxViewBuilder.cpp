@@ -1084,6 +1084,73 @@ namespace GL_VFX
 			return std::isfinite(bounds.minimum.x) && std::isfinite(bounds.minimum.y) && std::isfinite(bounds.minimum.z) &&
 				std::isfinite(bounds.maximum.x) && std::isfinite(bounds.maximum.y) && std::isfinite(bounds.maximum.z);
 		}
+
+		// Smooth presentation (design 10 §2): builds the temporary draw copy of
+		// one effect for a continuous anchor at u.
+		//   * history samples later than u are skipped (they have not happened
+		//     yet at the presentation time);
+		//   * a sample at the same time as u is replaced in place by the anchor
+		//     values (one sample per tick, never duplicated);
+		//   * otherwise the anchor is appended as the head, carrying its own
+		//     segment id, so a different segment starts a new strip and a single
+		//     point never connects back to the previous segment or to the
+		//     origin;
+		//   * the core follows the same anchor (position and multipliers);
+		//     coreActive stays the authoritative snapshot value, so a draining
+		//     effect at the end tick keeps no bright core.
+		// The source snapshot is only read.
+		void applySmoothAnchor(const EffectSnapshot& source, const SmoothAnchor& anchor, Tick snapshotTick,
+			EffectSnapshot& out)
+		{
+			constexpr double kSameTimeEpsilon = 1e-6;
+			out = source;
+			out.centerline.clear();
+			out.centerline.reserve(source.centerline.size() + 1u);
+			bool replaced = false;
+			for (const CenterlinePoint& sample : source.centerline)
+			{
+				const double sampleTick = static_cast<double>(sample.tick);
+				if (sampleTick > anchor.u + kSameTimeEpsilon)
+				{
+					continue;
+				}
+				if (std::abs(sampleTick - anchor.u) < kSameTimeEpsilon)
+				{
+					if (replaced)
+					{
+						continue;
+					}
+					CenterlinePoint point = sample;
+					point.position = anchor.position;
+					point.arcLength = anchor.arcLength;
+					point.emitScale = anchor.emitScale;
+					point.radianceScale = anchor.radianceScale;
+					point.segmentId = anchor.segmentId;
+					out.centerline.push_back(point);
+					replaced = true;
+					continue;
+				}
+				out.centerline.push_back(sample);
+			}
+			if (!replaced)
+			{
+				// The head is the anchor itself. Its tick is the snapshot tick
+				// so the head has age 0 in the existing age-clip path; the
+				// anchor is only active inside [emitTick, endTick], so the
+				// snapshot tick is the authoritative integer tick of the frame.
+				CenterlinePoint head{};
+				head.tick = snapshotTick;
+				head.position = anchor.position;
+				head.arcLength = anchor.arcLength;
+				head.emitScale = anchor.emitScale;
+				head.radianceScale = anchor.radianceScale;
+				head.segmentId = anchor.segmentId;
+				out.centerline.push_back(head);
+			}
+			out.corePosition = anchor.position;
+			out.coreEmitScale = anchor.emitScale;
+			out.coreRadianceScale = anchor.radianceScale;
+		}
 	}
 
 	Result<ViewPacket> buildView(const WorldSnapshot& frame, const ViewInput& view)
@@ -1139,12 +1206,27 @@ namespace GL_VFX
 
 		for (std::size_t index = 0; index < frame.effects.size(); ++index)
 		{
-			const EffectSnapshot& effect = frame.effects[index];
-			if (!effect.recipe || !effect.started)
+			const EffectSnapshot& stored = frame.effects[index];
+			if (!stored.recipe || !stored.started)
 			{
 				continue;
 			}
 			++stats.activeEffects;
+
+			// Smooth presentation (design 10 §2): the anchored effect is drawn
+			// from a temporary copy whose history is clipped to u, whose
+			// same-time sample is replaced by the anchor and whose head is the
+			// anchor point. The frozen snapshot and every other effect stay
+			// untouched, so two views of the same frame never write into each
+			// other or into the simulation state.
+			EffectSnapshot smoothCopy{};
+			const EffectSnapshot* effectPtr = &stored;
+			if (view.smoothAnchor.active && stored.id == view.smoothAnchor.effectId)
+			{
+				applySmoothAnchor(stored, view.smoothAnchor, frame.tick, smoothCopy);
+				effectPtr = &smoothCopy;
+			}
+			const EffectSnapshot& effect = *effectPtr;
 
 			GLframework::WorldBounds bounds{};
 			const bool reliableBounds = computeEffectBounds(effect, view, maxWppNear, bounds);

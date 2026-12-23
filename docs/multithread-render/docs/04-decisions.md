@@ -40,6 +40,14 @@ GT 唯一写 World、文档和编辑命令。RenderScene 是可以由批准过�
 
 明确采用 C++20。std::jthread 持有 RT，条件变量等待共享同一停止状态，帧及句柄使用可移动的所有权对象。双槽队列先用互斥量和带谓词的等待，阻塞驱动调用与 GPU 完成点单独管理。禁止把通知、线程停止、回执消费和 GPU 完成视作同一事件。正式实现以 [07 C09](07-interface-contracts.md) 和 [09 F](09-editor-and-lifetime.md) 为准。只有计时证明锁竞争显著影响关键路径，才评估无锁替换。
 
+## D08　M2 时间派生与流星平滑采样的验收口径（2026-12-24）
+
+- T06 的 `view=1` 指 `cameraState.meteor.active`（流星跟随视角），允许出现在 follow/end/f5；`anchorValid=1` 仍只限 view=1 且计划 live（tick∈[emitTick,endTick]）且本体存在的帧。T06 校验口径为 `viewZeroRows>=100 && viewOneAnchors>=10 && viewOneRows>=20 && anchorRows>=100`，不要求 view=0 行也有锚点（focus 期间无 live 计划）。
+- 驱动与证据校验用 0.6 像素、2e-4 场景单位作为浮点容差；06 矩阵文字为投影差 ≤0.5 像素，未改。本轮实测同 Tick 事件、同 u 锚点差全部为 0，容差未承压；若严格按 0.5 像素复算仍通过。
+- T06 固定验证步进 1/90 s（T04/T05 仍为 1/60 s），worldTime 按帧号赋值 `frame/90`，tick=`floor(worldTime*60+0.5)`，u=`worldTime*60`，无累积、无双重倍率。T06 固定 `seed=2468`、`epochTick=0`，首个计划 emitTick=55、durationTicks=734、retireTick=849；impact/escape 由 `fallProbability=1/0` 强制。
+- F5（帧 1282）用 `rebuildSolarScene(false, true)` 重建场景并以 `host.tickAt(simSeconds)` 重锚 `committed.epochTick`（`preserveClock` 保留时钟原点），新计划 emitTick=910、retireTick=1704；`reset` 仅在帧 1 与 F5 帧置 1。预览（帧 2401–2405）冻结官方时钟（tick 1600、worldTime 26.6666667），帧 2406 恢复；校验允许 preview→非 preview 的 `dw>0 且 dt∈[1,12]`。
+- time 模式的 captureFrame 不执行 baseline 太阳系帧报告（没有 baseline sourceIds）。T06 证据为逐帧 `FrameTimeSample`、`out/time-meteor.csv` 与运行期 `FrameTimePlan/FrameTimeExport/FrameCheck`，不声称截图对比。
+
 ## 资料定位
 
 - 用户提供的《一帧的生命周期》图解版，第 04 章代理、第 05 章背压、第 07 章测量、第 08–10 章时间与插值。[原讲解入口](https://dev.epicgames.com/community/learning/tutorials/DEwL/unreal-engine-a-frame-s-life-frame-timing-synchronization-and-latency-in-ue)

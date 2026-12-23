@@ -25,6 +25,11 @@ namespace GL_SOLAR
 	struct SolarSystemBuildResult;
 }
 
+namespace GL_FRAME
+{
+	struct FrameTime;
+}
+
 namespace GL_RUNTIME
 {
 	struct RuntimeVerificationConfig;
@@ -63,8 +68,12 @@ namespace GL_RUNTIME
 			GLframework::AppRuntimeContext& context,
 			const RuntimeVerificationConfig& verification,
 			float deltaSeconds,
-			unsigned int frameNumber
+			unsigned int frameNumber,
+			const GL_FRAME::FrameTime* time = nullptr
 		);
+
+		// M2 T06: finishes the meteor presentation scenario (idempotent).
+		static bool finishFrameTimeScenario();
 
 		// Re-enables the renderer's per-pass GPU queries for the solar timing
 		// probe. Must run after the PBR pass-profile verification step, which

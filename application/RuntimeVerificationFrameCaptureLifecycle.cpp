@@ -53,7 +53,9 @@ namespace GL_RUNTIME
 		}
 		RuntimeVerificationReport::reportRenderedFrameRuntimeStats(context, engine, rendererSubsystem);
 		RuntimePBRRendererStatsVerification::reportRenderedFrame(context);
-		if (config.framePipelineBaseline)
+		// M2 time verification (T04/T05/T06) reports through its own FrameCheck;
+		// the baseline solar frame report belongs to the baseline fixtures only.
+		if (config.framePipelineBaseline && !config.framePipelineTime)
 		{
 			const auto& fixture = RuntimeFramePipelineVerification::fixture();
 			const bool solarOk = (fixture != "solar" && fixture != "solar-follow")

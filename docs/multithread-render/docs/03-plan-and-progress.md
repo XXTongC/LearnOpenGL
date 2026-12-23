@@ -26,13 +26,13 @@
 
 ## 进度与依赖
 
-2026-12-22 正式启动 M0，已建立初版证据驱动与太阳系旧路径入口。2026-12-23 M0 关闭：A 提交 `test(frame): 建立同步基线和证据校验` 已冻结（提交号见下方 M0 行），T01 通过，双配置回放与共有场景检查完成；原版太阳系捕获逐字节不稳定列为阻塞项（见 [M0 开工与关闭记录](../acceptance/m0-start.md)）。**完整里程碑 2/11，M2 进行中**。下表仅在相应代码和证据存在时更新。预检不抵 M0。里程碑可按通过顺序合入，禁止跨过依赖启用后续开关。
+2026-12-22 正式启动 M0，已建立初版证据驱动与太阳系旧路径入口。2026-12-23 M0 关闭：A 提交 `test(frame): 建立同步基线和证据校验` 已冻结（提交号见下方 M0 行），T01 通过，双配置回放与共有场景检查完成；原版太阳系捕获逐字节不稳定列为阻塞项（见 [M0 开工与关闭记录](../acceptance/m0-start.md)）。2026-12-24 M2 关闭：T04–T06 在 Debug/Release 双配置通过，T06 四组合同 Tick 事件与同 u 锚点一致，VFX Release 五模式 104/104（见 [M2 关闭记录](../acceptance/m2-frame-time.md)）。**完整里程碑 3/11，M2 已关闭**。下表仅在相应代码和证据存在时更新。预检不抵 M0。里程碑可按通过顺序合入，禁止跨过依赖启用后续开关。
 
 | 任务 | 依赖 | 交付与验收 | 状态 / 提交 |
 |---|---|---|---|
 | M0 | 基线 | 驱动和可复测对照 T01 | 完成：T01 通过，A 已冻结（`test(frame): 建立同步基线和证据校验`） |
 | M1 | M0 | 统一帧身份和追踪 T02–T03 | 完成：T02、T03 通过（`feat(frame): 关联输入、CPU、GPU 和交换记录`） |
-| M2 | M1 | 时间与表现采样 T04–T06 | 未开工 |
+| M2 | M1 | 时间与表现采样 T04–T06 | 完成：T04–T06 通过，VFX 五模式 104/104（`feat(frame): 分离世界模拟与流星表现采样`） |
 | M3 | M1 | 代理与版本 T07–T09 | 未开工 |
 | M4 | M2、M3 | 多视角及实例准备 T10–T11 | 未开工 |
 | M5 | M3，接入前须 M4 | 命令、资源和 GL 所有权 T12–T14 | 未开工 |
@@ -68,10 +68,10 @@ M2/M3 可分别实现纯计算和代理。M5 的命令校验与 M7 的模拟调�
 
 **文件**　08 的 M2，加 `RuntimeFrameClock.cpp`、`RuntimeSolarSystemVerification.cpp`、`VfxSolarHost.cpp`、`scene/solar/SolarEjectionSource.cpp`、`renderer/vfx/VfxViewBuilder.cpp`。消费 C02 时钟输入，产出 deriveTime 和 sampleFlight。
 
-- [ ] 用 JSON 向量写 T04–T06。检查步长 20 ms 经过 47 ms 得到 27 ms，平滑路径在同一整数 Tick 内不同 u 处仍有位移，旧实现后一项失败。
-- [ ] 先实现时间派生与重置，再实现同计划连续锚点。相机、本体、尾部共用值。exact 保持原式。覆盖起始、终止、逆跳、预览和第二视角。
-- [ ] Check T04–T06，跑现有 VFX 五模式。对比保存字段、随机标识和相同整数 Tick 的逻辑结果。
-- [ ] 提交 `feat(frame): 分离世界模拟与流星表现采样`。
+- [x] 用 JSON 向量写 T04–T06。检查步长 20 ms 经过 47 ms 得到 27 ms，平滑路径在同一整数 Tick 内不同 u 处仍有位移，旧实现后一项失败。（`tools/frame_time_evidence.psm1` 校验 CSV，`Compare-TimeMeteorRuns` 对比同 Tick 事件与同 u 位置；T04 8 子项、T05 6 子项、T06 8 子项全部通过，含 47 ms→0.027 s、跨 8/9 Tick 与逆向、同 Tick 不重放、NeedsResync）
+- [x] 先实现时间派生与重置，再实现同计划连续锚点。相机、本体、尾部共用值。exact 保持原式。覆盖起始、终止、逆跳、预览和第二视角。（`engine/frame/FrameTime.*`、`scene/solar/SolarPresentation.*`、`RuntimeFrameClock.*`、`VfxViewBuilder.*`；T06 走 9 聚焦、强制 impact/escape、F5 重锚、结束点前后与 5 帧预览冻结，exact/smooth 同 Tick 事件不匹配 0、同 u 锚点差 0）
+- [x] Check T04–T06，跑现有 VFX 五模式。对比保存字段、随机标识和相同整数 Tick 的逻辑结果。（Debug `f56-time-3`、Release `lead-m2-time-release` 均 `T04=Ok;T05=Ok;T06=Ok`；源码 `frame_time_evidence.psm1` 校验与 T06 内存子项两套；VFX Release 104/104；单测 `test_frame_time` 16652 checks、`test_vfx_smooth` 11/11；见 [M2 关闭记录](../acceptance/m2-frame-time.md)）
+- [x] 提交 `feat(frame): 分离世界模拟与流星表现采样`。
 
 ## M3　冻结帧和增量渲染代理
 

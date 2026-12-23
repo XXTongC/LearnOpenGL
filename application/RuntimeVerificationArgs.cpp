@@ -580,6 +580,15 @@ GL_RUNTIME::RuntimeApplicationShellConfig GL_RUNTIME::makeShellConfigFromArgumen
 				}
 			}
 		}
+		else if (frameRequest.mode == "time")
+		{
+			// M2 time verification: the solar scene (belt + ejection) is applied
+			// by applySolarSystemScene; no baseline replay scene is generated.
+			config.enableGui = true;
+			config.verification.capturePath = "out/frame_time_verification.ppm";
+			config.verification.maxFrames = 720;
+			config.verification.captureFrame = 720;
+		}
 		else
 		{
 			config.enableGui = true;
@@ -594,6 +603,19 @@ GL_RUNTIME::RuntimeApplicationShellConfig GL_RUNTIME::makeShellConfigFromArgumen
 		config.verification.framePipelineTrace =
 			frameRequest.traceMode == "cpu" || frameRequest.traceMode == "gpu";
 		config.verification.frameTraceMode = frameRequest.traceMode;
+		config.verification.framePipelineTime = frameRequest.mode == "time";
+		config.verification.frameTimeCase = frameRequest.timeCase;
+		config.verification.frameTimeOutcome = frameRequest.frameTimeOutcome;
+		config.verification.renderSampling = frameRequest.sampling;
+		if (frameRequest.mode == "time")
+		{
+			// M2 time verification: T06 drives the solar scenario with the belt
+			// and ejection enabled; T04/T05 are pure CPU checks that still run
+			// through the normal frame loop so the run has a manifest.
+			config.verification.solarSystem.enabled = true;
+			config.verification.solarSystem.beltEnabled = true;
+			config.verification.solarSystem.realScale = false;
+		}
 		if (frameRequest.fixture == "solar-follow")
 		{
 			config.enableGui = true;

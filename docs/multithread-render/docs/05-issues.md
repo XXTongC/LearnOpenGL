@@ -51,3 +51,10 @@
 - 固定输入对照在 M0 固化每帧时间表、摄像机、运动曲线、种子、有效几何与可见特效数。校验实际工作量，隐藏窗口、少画一层、漏掉 UI、失去跟随的帧不能算作提速。A 的交换先于下一轮 tick，明确记录其对应的上一轮图像，检查最后一次交换。
 - B/C 对每条已消费测试输入记录 callbackNs、sampledAt、frameId、swapReturnedAt。主门槛按该输入**首次实际影响**的交换返回减 callbackNs，含背压等待，单位 ms。另报 sampledAt 至交换时间及输入排队时间。若未产生画面、输入被合并或过期须单列计数并判定脚本是否符合预期。每一对需有相同数量的可匹配动作。不得用轮询前的时间冒充物理输入时刻。
 - 回退率为 100 × (新值 − 旧值) / 旧值，改善率取负。输入 P95 增量是逐对相减再取 6 个差值的中位数。任一必测条件不具备时记录未测，不用平均值抵消其他负载失败。
+
+## 本轮问题记录（M2）
+
+| 编号 | 现象 | 根因 | 处理与复核 |
+|---|---|---|---|
+| M2-1 | T05 `time/samples` 失败：`advanceTo(16/17/24/25/26)` 缺 source sample；`-Modes time` 整轮非零 | `RuntimeFrameTimeVerification.cpp` 的 `TestEjectionProvider.sourcesAt` 只在 `tick <= kEmitThrough(8)` 发样本；`EffectWorld` 要求 live 非 draining slot 每步有样本；`onAfterStep` 在 tick 9 请求 Drain stop，stop 当步仍需样本（与 `VfxSolarHost.cpp` 的 `tick <= endTick()`、`RuntimeVfxCoreCases.cpp` 的约定一致） | 删除 `kEmitThrough`，`sourcesAt` 改为 `tick <= kStopTick`（保留 `kStopTick = 9`）；`f56-t05-fix1` 单跑 T05 4.1 s 通过（6 子项 yes）；`f56-time-3`、`lead-m2-time-release` 全套 T04–T06 通过 |
+| M2-2 | T06 四组合与 compare 全部 Ok，但 time 进程退出码为 1 | `RuntimeVerificationFrameCaptureLifecycle.cpp` 的 captureFrame 对 fixture=solar 无条件调用 `RuntimeSolarSystemVerification::reportBaselineFrame()`；time 模式未开 baseline replay，F5 重建后 sourceIds 不匹配，`markFailed` 使进程失败 | 该报告仅在 `config.framePipelineBaseline && !config.framePipelineTime` 时执行；复核 `f56-time-3`、`lead-m2-time-release` 全套 exit 0、stderr 0 字节 |

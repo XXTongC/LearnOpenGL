@@ -24,6 +24,10 @@ void GL_RUNTIME::RuntimeFrameRenderResourceAdapter::renderSceneColor(
 	vfxFrame.frameId = frameExtras != nullptr ? frameExtras->frameId : 0;
 	vfxFrame.viewportWidth = static_cast<int>(targets.getWidth());
 	vfxFrame.viewportHeight = static_cast<int>(targets.getHeight());
+	if (frameExtras != nullptr)
+	{
+		vfxFrame.smoothAnchor = frameExtras->smoothAnchor;
+	}
 	renderResources.renderer()->render(
 		renderResources.sceneOffScreen(),
 		cameraLights.camera,

@@ -25,6 +25,7 @@
 #include "engine/vfx/EffectRecipe.h"
 #include "engine/vfx/EffectWorld.h"
 #include "engine/vfx/VfxTypes.h"
+#include "renderer/vfx/VfxViewBuilder.h"
 
 namespace GLframework
 {
@@ -131,6 +132,9 @@ namespace GL_RUNTIME
 		const GL_VFX::WorldSnapshot* snapshot{ nullptr };
 		std::shared_ptr<const GL_VFX::WorldSnapshot> snapshotOwner;
 		std::vector<std::shared_ptr<GLframework::Mesh>> extraMeshes;
+		// Smooth presentation anchor of the solar ejection (design 10 §2).
+		// Inactive on the exact path; the renderer forwards it into ViewInput.
+		GL_VFX::SmoothAnchor smoothAnchor{};
 
 		bool hasVfx() const { return snapshot != nullptr; }
 	};

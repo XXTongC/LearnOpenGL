@@ -2,7 +2,7 @@
 
 [项目设计书](../README.md) · [实施进度](03-plan-and-progress.md) · [预算](05-issues.md) · [输入](../examples/README.md)
 
-**本期 T01–T03 已执行（M0–M1，见文末执行记录）；T04–T24 尚未执行。** 开工预检只证明旧程序的部分行为，不能替代本矩阵。沿用项目已有 VFX、PBR、场景和世界权威测试，另增独立驱动。用例名是驱动必须核对的覆盖键，不能只统计总数。
+**本期 T01–T06 已执行（M0–M2，见文末执行记录）；T07–T24 尚未执行。** 开工预检只证明旧程序的部分行为，不能替代本矩阵。沿用项目已有 VFX、PBR、场景和世界权威测试，另增独立驱动。用例名是驱动必须核对的覆盖键，不能只统计总数。
 
 ## 新驱动约定
 
@@ -74,3 +74,4 @@
 |---|---|---|---|
 | 2026-12-23 | M0 / T01 baseline manifest | 通过：FrameEvidence 12 case + FrameBoundary 5 case 全 passed；editor/pressure 721 帧与 image-fixed 120 帧×3 双配置；A0/A 共有场景检查两配置通过；A0 太阳系捕获逐字节不稳定列为阻塞 | [M0 开工与关闭记录](../acceptance/m0-start.md)、[图像对照](../acceptance/m0-image-samples.csv) |
 | 2026-12-23 | M1 / T02 trace order、T03 trace late-gpu | 通过（Debug/Release）：T02 120 帧、trace 行 1081、trace-off 回放逐字节相同、捕获仅角标区域差 1305 像素（bbox 8,6–84,22）、T02/last-back；T03 pressure 50 帧、GPU 450（Ready 441、Missing 9）、T03/mixed-clock、单元测试通过；T01 双配置与 VFX Release 104/104 回归通过 | [M1 关闭记录](../acceptance/m1-trace.md)、`audit/run/frame/m1-trace-dbg-3`、`m1-trace-rel-2`、`m1-t01-dbg-2`、`m1-t01-rel-2` |
+| 2026-12-24 | M2 / T04 time clocks、T05 time samples、T06 time meteor | 通过（Debug/Release）：T04 8 子项（vectors、first-frame、clamp-025、scale-zero、pause-resume、negative-anomaly、tick-reverse、fixed-verification-clock）；T05 6 子项（interpolation-47ms 0.027 s、rates、tick240、advance-paths、same-tick-no-replay、resync-limit）；T06 四组合（exact/smooth × impact/escape，各 2600 帧）8 子项全 yes；emitTick 55 / durationTicks 734 / retireTick 849、plans 3、anchors 1488、view0 1112 / view1 1488、preview 5；同 Tick 事件不匹配 0、同 u 锚点差 0，smooth 最大位移 0.75566（impact）/ 1.206748（escape）；单测 test_frame_time 16652 checks、test_vfx_smooth 11/11；VFX Release 104/104 | [M2 关闭记录](../acceptance/m2-frame-time.md)、`audit/run/frame/lead-m2-time-release`、`f56-time-3` |
