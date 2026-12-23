@@ -6,6 +6,8 @@
 #include "RuntimeApplicationState.h"
 #include "RuntimeEngineLifecycleCleanupRefs.h"
 #include "RuntimeFrameRenderResourceAdapter.h"
+#include "RuntimeFrameBaselineReplay.h"
+#include "RuntimeVerificationConfig.h"
 
 namespace GL_RUNTIME
 {
@@ -14,6 +16,11 @@ namespace GL_RUNTIME
 		const RuntimeVerificationConfig& config
 	)
 	{
+		if (config.framePipelineBaseline)
+		{
+			state.runtime().frameExtras = nullptr;
+			RuntimeFrameBaselineReplay::reset();
+		}
 		const RuntimeEngineLifecycleCleanupRefs cleanupRefs =
 			RuntimeApplicationShutdownEngineBridge::beginCleanup(state);
 		// VFX GL objects live on the renderer; release them while the GL

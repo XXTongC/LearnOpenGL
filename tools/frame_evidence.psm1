@@ -73,4 +73,31 @@ function Test-FrameEvidence {
     }
     return (Result 'Ok')
 }
-Export-ModuleMember -Function Test-FrameEvidence
+function Test-FrameBoundaries {
+    param([string]$Path, [datetime]$StartedUtc, [int]$ExpectedFrames)
+    function BoundaryResult([string]$Code, [string]$Detail = '') {
+        [pscustomobject]@{ Code = $Code; Detail = $Detail }
+    }
+    if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return (BoundaryResult 'MissingBoundaries') }
+    if ((Get-Item -LiteralPath $Path).LastWriteTimeUtc -lt $StartedUtc) { return (BoundaryResult 'StaleBoundaries') }
+    $rows = @(Import-Csv -LiteralPath $Path)
+    if ($rows.Count -ne $ExpectedFrames) { return (BoundaryResult 'WrongBoundaryCount' "$($rows.Count)") }
+    [long]$previousSwap = 0
+    for ($i = 0; $i -lt $rows.Count; ++$i) {
+        $row = $rows[$i]
+        [long]$begin = 0; [long]$draw = 0; [long]$swap = 0; [long]$interval = 0
+        if ($row.frameId -cne [string]($i+1) -or ![long]::TryParse($row.beginNs, [ref]$begin) -or
+            ![long]::TryParse($row.drawDoneNs, [ref]$draw) -or ![long]::TryParse($row.swapReturnedNs, [ref]$swap) -or
+            $begin -le 0 -or $begin -lt $previousSwap -or $draw -lt $begin -or $swap -lt $draw) {
+            return (BoundaryResult 'InvalidBoundary' "frame $($i+1)")
+        }
+        if ($i -eq 0) {
+            if ($row.intervalNs -ne '') { return (BoundaryResult 'InvalidBoundary' 'first interval') }
+        } elseif (![long]::TryParse($row.intervalNs,[ref]$interval) -or $interval -le 0 -or $interval -ne $swap - $previousSwap) {
+            return (BoundaryResult 'InvalidBoundary' "interval $($i+1)")
+        }
+        $previousSwap = $swap
+    }
+    return (BoundaryResult 'Ok')
+}
+Export-ModuleMember -Function Test-FrameEvidence, Test-FrameBoundaries

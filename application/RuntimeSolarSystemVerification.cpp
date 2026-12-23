@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <iomanip>
 #include <memory>
+#include <sstream>
 #include <vector>
 
 #include "../camera/camera.h"
@@ -24,6 +26,9 @@
 #include "RuntimeRenderResourceState.h"
 #include "RuntimeRendererStateResourceAdapter.h"
 #include "../renderer/RendererFramePassProfile.h"
+#include "../renderer/renderer.h"
+#include "../framework/shader.h"
+#include "../materials/MaterialTypes.h"
 #include "RuntimeVerificationConfig.h"
 #include "VfxPreview.h"
 #include "VfxSolarHost.h"
@@ -115,6 +120,11 @@ namespace
 		bool beltCullLogged{ false };
 		bool orbitFadeLogged{ false };
 		int verificationFrameIndex{ 0 };
+		bool baselineReplay{ false };
+		bool baselineFollow{ false };
+		bool baselineCaptureIds{ false };
+		int baselineFollowFrames{ 0 };
+		std::vector<std::vector<std::size_t>> baselineSourceIds;
 		GL_SOLAR::SolarSystemBuildResult build{};
 		// Post-process settings owned by AppRuntimeContext; the solar panel
 		// edits them through the accessors below.
@@ -1208,6 +1218,8 @@ namespace GL_RUNTIME
 			state.build.deterministicTimeSeconds =
 				static_cast<float>(frameNumber) * (1.0f / 60.0f);
 		}
+		state.baselineCaptureIds = state.baselineReplay
+			&& frameNumber == static_cast<unsigned int>(verification.captureFrame);
 
 		if (VfxPreview::instance().active())
 		{
@@ -1223,14 +1235,124 @@ namespace GL_RUNTIME
 			GL_SOLAR::advanceSolarBodies(state.build, deltaSeconds);
 			VfxSolarHost::instance().advance(state.build, state.beltEnabled, &context);
 		}
+		if (state.baselineFollow && displayedHost().liveBodyPlan() && !cameraRuntime().meteor.active)
+		{
+			requestFocus(planetCount() + 1);
+			std::cout << "FrameBaselineSolarAction frame=" << frameNumber
+				<< " action=follow-meteor" << std::endl;
+		}
 		updateCamera(context, deltaSeconds);
+		if (state.baselineFollow && cameraRuntime().meteor.active)
+			++state.baselineFollowFrames;
+	}
+
+	bool RuntimeSolarSystemVerification::configureBaselineReplay(bool follow)
+	{
+		auto& state = runtimeState();
+		if (!state.active || !state.beltEnabled || state.build.asteroidCount != 1200)
+			return false;
+		state.baselineReplay = true;
+		state.baselineFollow = follow;
+		state.baselineFollowFrames = 0;
+		state.baselineSourceIds.clear();
+		if (follow)
+		{
+			GL_SOLAR::EjectionSettings settings{};
+			settings.present = true;
+			settings.enabled = true;
+			settings.seed = GL_SOLAR::kEjectDefaultSeed;
+			const auto result = VfxSolarHost::instance().applySceneState(settings, state.build,
+				state.beltEnabled, state.build.simulationTimeSeconds, state.options.beltSeed);
+			if (!result)
+			{
+				std::cerr << "Baseline solar ejection: " << result.error.toString() << std::endl;
+				return false;
+			}
+			std::cout << "FrameBaselineSolarAction frame=0 action=enable-ejection seed="
+				<< settings.seed << " beltShadows=" << (state.beltCastShadows ? 1 : 0) << std::endl;
+		}
+		return true;
+	}
+
+	bool RuntimeSolarSystemVerification::reportBaselineFrame(GLframework::AppRuntimeContext& context)
+	{
+		const auto& state = runtimeState();
+		const auto* eye = context.cameraLights.camera;
+		const auto renderer = context.renderResources.renderer();
+		if (!state.baselineReplay || !state.active || state.context != &context || !eye || !renderer)
+			return false;
+
+		std::size_t submittedCount = 0;
+		const auto& sourceIds = state.baselineSourceIds;
+		if (sourceIds.size() != state.build.asteroidGroups.size()) return false;
+		for (std::size_t groupIndex = 0; groupIndex < sourceIds.size(); ++groupIndex)
+		{
+			const auto& indices = sourceIds[groupIndex];
+			const auto& group = state.build.asteroidGroups[groupIndex];
+			if (indices.size() != (state.beltCastShadows ? group.matrices.size() : group.visibleMatrices.size()))
+				return false;
+			std::ostringstream line;
+			line << "FrameBaselineSolarIds group=" << groupIndex << " count=" << indices.size() << " ids=";
+			for (std::size_t i = 0; i < indices.size(); ++i)
+			{
+				if (indices[i] >= group.positions.size() || (i && indices[i - 1] >= indices[i]))
+					return false;
+				if (i) line << ',';
+				line << indices[i];
+			}
+			submittedCount += indices.size();
+			std::cout << line.str() << std::endl;
+		}
+		if (submittedCount != static_cast<std::size_t>(state.build.beltVisibleInstances)) return false;
+		const auto status = displayedHost().status();
+		std::ostringstream summary;
+		summary << std::setprecision(9) << "FrameBaselineSolar frame=" << state.verificationFrameIndex
+			<< " simulationTime=" << state.build.simulationTimeSeconds
+			<< " beltSeed=" << state.options.beltSeed << " submitted=" << submittedCount
+			<< " beltShadows=" << (state.beltCastShadows ? 1 : 0)
+			<< " gpuTiming=" << (renderer->getFramePassProfile().rendererGpuTimingEnabled ? 1 : 0)
+			<< " eye=" << eye->mPosition.x << ',' << eye->mPosition.y << ',' << eye->mPosition.z
+			<< " right=" << eye->mRight.x << ',' << eye->mRight.y << ',' << eye->mRight.z
+			<< " up=" << eye->mUp.x << ',' << eye->mUp.y << ',' << eye->mUp.z
+			<< " followFrames=" << state.baselineFollowFrames << " bodyPresent=" << status.bodyPresent
+			<< " effectLive=" << status.effectLive << " emitTick=" << status.emitTick
+			<< " currentTick=" << status.currentTick << " durationTicks=" << status.durationTicks;
+		std::cout << summary.str() << std::endl;
+
+		// Observe the actual linked-program uniform rather than assuming the
+		// binder's glfwGetTime() argument is consumed by every material.
+		using GLframework::MaterialType;
+		const MaterialType materialTypes[] = {
+			MaterialType::PBRMaterial, MaterialType::PBRCelestialMaterial,
+			MaterialType::PBRInstancedMaterial, MaterialType::UnlitTexturedMaterial,
+			MaterialType::AtmosphereMaterial
+		};
+		for (const auto type : materialTypes)
+		{
+			const auto shader = renderer->getShader(type);
+			if (!shader) return false;
+			const auto location = glGetUniformLocation(shader->getProgram(), "time");
+			std::ostringstream time;
+			time << "FrameBaselineMaterialTime type=" << static_cast<int>(type)
+				<< " active=" << (location >= 0 ? 1 : 0);
+			if (location >= 0)
+			{
+				GLfloat value = 0.0f;
+				glGetUniformfv(shader->getProgram(), location, &value);
+				time << " value=" << std::setprecision(9) << value;
+			}
+			std::cout << time.str() << std::endl;
+		}
+		return !state.baselineFollow || (status.bodyPresent && status.effectLive > 0
+			&& cameraRuntime().meteor.active && state.baselineFollowFrames > 0);
 	}
 
 	void RuntimeSolarSystemVerification::prepareView(GLframework::AppRuntimeContext& context)
 	{
 		auto& state = runtimeState();
 		if (!state.active || state.context != &context) return;
-		GL_SOLAR::prepareSolarBelt(state.build, context.cameraLights.camera);
+		GL_SOLAR::prepareSolarBelt(state.build, context.cameraLights.camera,
+			state.baselineCaptureIds ? &state.baselineSourceIds : nullptr);
 		if (!state.beltCullLogged && state.build.asteroidCount > 0)
 		{
 			state.beltCullLogged = true;

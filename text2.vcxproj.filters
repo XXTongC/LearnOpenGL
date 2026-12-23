@@ -681,6 +681,9 @@
     <ClCompile Include="application\RuntimeFramePipelineVerification.cpp">
       <Filter>cppfile\Application</Filter>
     </ClCompile>
+    <ClCompile Include="application\RuntimeFrameBaselineReplay.cpp">
+      <Filter>cppfile\Application</Filter>
+    </ClCompile>
     <ClCompile Include="application\RuntimeVerificationCleanupLifecycle.cpp">
       <Filter>cppfile\Application</Filter>
     </ClCompile>
@@ -1391,6 +1394,9 @@
     <ClInclude Include="application\RuntimeFramePipelineVerification.h">
       <Filter>include\application</Filter>
     </ClInclude>
+    <ClInclude Include="application\RuntimeFrameBaselineReplay.h">
+      <Filter>include\application</Filter>
+    </ClInclude>
     <ClInclude Include="engine\SceneComponent.h">
       <Filter>include\GLengine</Filter>
     </ClInclude>
@@ -1914,6 +1920,9 @@
       <Filter>include\GLframework\renderer</Filter>
     </ClInclude>
     <ClInclude Include="renderer\PBRSceneRenderPass.h">
+      <Filter>include\GLframework\renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="renderer\StableMaterialOrder.h">
       <Filter>include\GLframework\renderer</Filter>
     </ClInclude>
     <ClInclude Include="renderer\PBRShadowAtlasRenderPass.h">

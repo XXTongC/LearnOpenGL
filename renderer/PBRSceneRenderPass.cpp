@@ -14,6 +14,7 @@
 #include "renderer/PBRMaterialBinder.h"
 #include "renderer/RenderState.h"
 #include "renderer/ShaderLibrary.h"
+#include "renderer/StableMaterialOrder.h"
 
 using namespace GLframework;
 
@@ -126,8 +127,8 @@ struct PBRSceneRenderPass::Cache
 	std::vector<Entry> opaqueEntries;
 	std::vector<Entry> transparentEntries;
 
-	// Opaque: stable-sorted indices (equivalent to sorting the whole opaque
-	// list by material pointer and then filtering per group).
+	// Opaque: grouped by stable first occurrence of each material, then
+	// filtered per shader group.
 	std::vector<size_t> opaqueSorted;
 	std::vector<size_t> opaqueByGroup[kPbrGroupCount];
 	// Transparent: input-order indices per group.
@@ -195,21 +196,12 @@ struct PBRSceneRenderPass::Cache
 			opaqueEntries.push_back(entry);
 		}
 
-		opaqueSorted.resize(opaqueEntries.size());
-		for (size_t i = 0; i < opaqueSorted.size(); ++i)
+		// Heap placement changes across runs. Preserve material batching and
+		// equal-material order while removing address-dependent draw ordering.
+		opaqueSorted = stableMaterialOrder(opaqueEntries.size(), [this](size_t index)
 		{
-			opaqueSorted[i] = i;
-		}
-		// Material grouping is free for depth-tested opaque draws; the stable
-		// sort keeps equal-material draws in their incoming order.
-		std::stable_sort(
-			opaqueSorted.begin(),
-			opaqueSorted.end(),
-			[this](size_t a, size_t b)
-			{
-				return opaqueEntries[a].material < opaqueEntries[b].material;
-			}
-		);
+			return opaqueEntries[index].material;
+		});
 		for (auto& list : opaqueByGroup)
 		{
 			list.clear();

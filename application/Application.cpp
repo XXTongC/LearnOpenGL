@@ -130,9 +130,13 @@ bool GL_APPLICATION::Application::update()
 	if (glfwWindowShouldClose(mWindow))
 		return false;
 	glfwPollEvents();
-	glfwSwapBuffers(mWindow);
+	swapBuffers();
 
 	return true;
+}
+void GL_APPLICATION::Application::swapBuffers()
+{
+	glfwSwapBuffers(mWindow);
 }
 void GL_APPLICATION::Application::destroy()
 {

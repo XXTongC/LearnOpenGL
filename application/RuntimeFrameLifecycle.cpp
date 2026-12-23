@@ -7,9 +7,11 @@
 #include "RuntimeFrameLifecycleState.h"
 #include "RuntimeFrameRunner.h"
 #include "RuntimeFrameRunnerTypes.h"
+#include "RuntimeFramePipelineVerification.h"
 #include "RuntimeSolarSystemVerification.h"
 #include "RuntimeVerificationFrameCaptureLifecycle.h"
 #include "RuntimeVerificationStopPolicy.h"
+#include "RuntimeVerificationOutcome.h"
 #include "../engine/Engine.h"
 
 namespace GL_RUNTIME
@@ -42,10 +44,22 @@ namespace GL_RUNTIME
 	{
 		if (RuntimeVerificationStopPolicy::shouldStopAfterFrames(config.verification, state.renderedFrameCount()))
 		{
+			if (config.verification.framePipelineBaseline)
+			{
+				// Keep the old loop: every normal swap displays the previous frame.
+				// Explicitly present the final captured frame before stopping.
+				GL_APP->swapBuffers();
+				RuntimeFramePipelineVerification::onSwap(state.renderedFrameCount());
+				if (!RuntimeFramePipelineVerification::finish(config.verification.maxFrames))
+					RuntimeVerificationOutcome::markFailed();
+			}
 			return false;
 		}
 
-		return GL_APP->update();
+		const bool continued = GL_APP->update();
+		if (continued && config.verification.framePipelineBaseline)
+			RuntimeFramePipelineVerification::onSwap(state.renderedFrameCount());
+		return continued;
 	}
 
 	void RuntimeFrameLifecycle::runFrame(
@@ -92,6 +106,8 @@ namespace GL_RUNTIME
 		}
 
 		const float deltaSeconds = state.frameClock().tick(makeFrameClockConfig(config));
+		if (config.verification.framePipelineBaseline)
+			RuntimeFramePipelineVerification::onFrameBegin(state.renderedFrameCount() + 1);
 		RuntimeSolarSystemVerification::advanceFrame(
 			context,
 			config.verification,
@@ -107,7 +123,8 @@ namespace GL_RUNTIME
 				rendererSubsystem,
 				framebufferWidth,
 				framebufferHeight,
-				deltaSeconds
+				deltaSeconds,
+				config.verification.framePipelineBaseline ? static_cast<unsigned int>(state.renderedFrameCount() + 1) : 0
 			},
 			frameCallbacks
 		);

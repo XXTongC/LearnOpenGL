@@ -33,6 +33,13 @@ int main()
     const auto defaults = parse({ "--verify-frame-pipeline=baseline", "--frame-run-id=x" });
     if (!defaults.valid || defaults.fixture != "solar")
         return 3;
+    for (const char* fixture : { "editor", "pressure" })
+    {
+        const auto request = parse({ "--verify-frame-pipeline=baseline", "--frame-run-id=generic",
+            std::string("--frame-baseline-fixture=") + fixture });
+        if (!request.valid || request.fixture != fixture || RuntimeFramePipelineVerification::legacyMode(request))
+            return 5;
+    }
     for (const auto& arguments : {
         std::initializer_list<std::string>{ "--verify-frame-pipeline=baseline" },
         { "--verify-frame-pipeline=baseline", "--frame-run-id=x", "--frame-run-id=y" },
@@ -52,6 +59,6 @@ int main()
         if (parse(arguments).valid)
             return 4;
     }
-    std::cout << "Frame argument tests passed (3 valid, 13 rejected)\n";
+    std::cout << "Frame argument tests passed (5 valid, 13 rejected)\n";
     return 0;
 }

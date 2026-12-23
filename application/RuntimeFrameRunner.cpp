@@ -12,6 +12,8 @@
 #include "../framework/scene.h"
 #include "../tools/sceneSetup/WorldSceneBuilder.h"
 #include "RuntimeFrameCallbacks.h"
+#include "RuntimeFrameBaselineReplay.h"
+#include "RuntimeFramePipelineVerification.h"
 #include "RuntimeLegacyExperimentLifecycle.h"
 #include "RuntimeFrameRunnerTypes.h"
 #include "RuntimeRendererFrameBridgeAdapter.h"
@@ -214,6 +216,8 @@ namespace GL_RUNTIME
 		{
 			config.engine->tick(config.deltaSeconds);
 		}
+		const bool baseline = config.baselineFrameId != 0;
+		const bool replayOk = !baseline || RuntimeFrameBaselineReplay::advance(context, config.baselineFrameId);
 
 		// View-dependent data must follow both camera controls and the world tick.
 		RuntimeSolarSystemVerification::prepareView(context);
@@ -230,7 +234,11 @@ namespace GL_RUNTIME
 		// editor preview is displayed its frozen frame replaces the official
 		// host's frame; closing the preview restores the official context.
 		const std::uint64_t vfxFrameId = RuntimeFrameDisplayRecorder::snapshot().frameId;
-		if (VfxPreview::instance().previewing())
+		if (baseline && RuntimeFramePipelineVerification::fixture() == "pressure")
+		{
+			context.frameExtras = RuntimeFrameBaselineReplay::extras(vfxFrameId);
+		}
+		else if (VfxPreview::instance().previewing())
 		{
 			context.frameExtras = VfxPreview::instance().frameExtras(vfxFrameId);
 		}
@@ -261,6 +269,11 @@ namespace GL_RUNTIME
 		if (callbacks.renderUi)
 		{
 			callbacks.renderUi();
+		}
+		if (baseline)
+		{
+			const bool reported = RuntimeFrameBaselineReplay::report(context, config.baselineFrameId);
+			RuntimeFramePipelineVerification::onFrameRendered(config.baselineFrameId, replayOk && reported);
 		}
 	}
 }

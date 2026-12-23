@@ -159,7 +159,10 @@ namespace GL_SOLAR
 	// deterministic (fixed 1/60 s delta).
 	// A tracking camera needs the new body pose before instance visibility.
 	void advanceSolarBodies(SolarSystemBuildResult& build, float deltaSeconds);
-	void prepareSolarBelt(SolarSystemBuildResult& build, const Camera* camera);
+	// Optional verification output records the stable (group, source index)
+	// corresponding to each uploaded matrix. Normal rendering leaves it null.
+	void prepareSolarBelt(SolarSystemBuildResult& build, const Camera* camera,
+		std::vector<std::vector<std::size_t>>* submittedSourceIds = nullptr);
 	void updateSolarSystem(
 			SolarSystemBuildResult& build,
 			float deltaSeconds,

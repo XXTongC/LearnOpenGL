@@ -6,6 +6,7 @@
 #include "RuntimeVerificationReport.h"
 #include "RuntimeVerificationOutcome.h"
 #include "RuntimeFramePipelineVerification.h"
+#include "RuntimeSolarSystemVerification.h"
 
 namespace GL_RUNTIME
 {
@@ -34,8 +35,11 @@ namespace GL_RUNTIME
 		RuntimePBRRendererStatsVerification::reportRenderedFrame(context);
 		if (config.framePipelineBaseline)
 		{
-			RuntimeFramePipelineVerification::reportCapture(captured);
-			if (!captured)
+			const auto& fixture = RuntimeFramePipelineVerification::fixture();
+			const bool solarOk = (fixture != "solar" && fixture != "solar-follow")
+				|| RuntimeSolarSystemVerification::reportBaselineFrame(context);
+			RuntimeFramePipelineVerification::reportCapture(captured && solarOk);
+			if (!captured || !solarOk)
 				RuntimeVerificationOutcome::markFailed();
 		}
 		captureWritten = true;

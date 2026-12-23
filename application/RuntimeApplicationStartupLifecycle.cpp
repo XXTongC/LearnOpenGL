@@ -8,6 +8,10 @@
 #include "RuntimeApplicationGraphicsStartupLifecycle.h"
 #include "RuntimeApplicationShutdownLifecycle.h"
 #include "RuntimeApplicationWindowStartupLifecycle.h"
+#include "RuntimeApplicationState.h"
+#include "RuntimeFramePipelineVerification.h"
+#include "RuntimeFrameBaselineReplay.h"
+#include "RuntimeSolarSystemVerification.h"
 #include "RuntimeWindowLifecycleTypes.h"
 
 namespace GL_RUNTIME
@@ -39,6 +43,22 @@ namespace GL_RUNTIME
 			return false;
 		}
 
+		if (config.verification.framePipelineBaseline
+			&& !RuntimeFrameBaselineReplay::prepare(state.runtime(), RuntimeFramePipelineVerification::fixture(),
+				&state.editorLifecycle()))
+		{
+			RuntimeApplicationShutdownLifecycle::cleanup(state, config.verification);
+			RuntimeApplicationShutdownLifecycle::destroy();
+			return false;
+		}
+		const auto& fixture = RuntimeFramePipelineVerification::fixture();
+		if (config.verification.framePipelineBaseline && (fixture == "solar" || fixture == "solar-follow")
+			&& !RuntimeSolarSystemVerification::configureBaselineReplay(fixture == "solar-follow"))
+		{
+			RuntimeApplicationShutdownLifecycle::cleanup(state, config.verification);
+			RuntimeApplicationShutdownLifecycle::destroy();
+			return false;
+		}
 		RuntimeApplicationEditorStartupLifecycle::initializeEditor(state, config, window);
 		RuntimeApplicationFrameStartupLifecycle::resetFrameLifecycle(state);
 		return true;

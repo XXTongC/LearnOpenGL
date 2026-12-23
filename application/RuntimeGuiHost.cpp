@@ -9,6 +9,7 @@
 #include "../tools/Logger/LogManager.h"
 #include "RuntimeGuiHostTypes.h"
 #include "RuntimeViewport.h"
+#include "RuntimeFramePipelineVerification.h"
 
 namespace GL_RUNTIME
 {
@@ -17,6 +18,8 @@ namespace GL_RUNTIME
 		LogInfo("GUI Initializing...");
 		ImGui::CreateContext();
 		ImGui::StyleColorsDark();
+		if (RuntimeFramePipelineVerification::active())
+			ImGui::GetIO().IniFilename = nullptr;
 
 		ImGui_ImplGlfw_InitForOpenGL(context.window, true);
 		ImGui_ImplOpenGL3_Init(context.glslVersion);
@@ -27,6 +30,12 @@ namespace GL_RUNTIME
 	{
 		ImGui_ImplOpenGL3_NewFrame();
 		ImGui_ImplGlfw_NewFrame();
+		if (RuntimeFramePipelineVerification::active())
+		{
+			// The replay drives editor operations explicitly. The FPS overlay and
+			// animation of the replay's UI follow its fixed simulation clock.
+			ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+		}
 		ImGui::NewFrame();
 
 		if (context.drawPanels)

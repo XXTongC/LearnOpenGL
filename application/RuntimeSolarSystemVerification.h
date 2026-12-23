@@ -49,6 +49,10 @@ namespace GL_RUNTIME
 		);
 
 		static void prepareView(GLframework::AppRuntimeContext& context);
+		// M0 deterministic replay. The overview capture stays on the old
+		// verification path. Follow explicitly enables the ordinary VFX host.
+		static bool configureBaselineReplay(bool follow);
+		static bool reportBaselineFrame(GLframework::AppRuntimeContext& context);
 
 		// Advances the orbital/spin animation and the orbit camera. Called once
 		// per frame with the frame delta, before rendering, so captures stay

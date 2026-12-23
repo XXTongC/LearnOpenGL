@@ -11,6 +11,11 @@ param(
     [string]$ExePath = '',
     [string]$RunRoot = '',
     [ValidateRange(1,1000000)][int]$Frames = 120,
+    [ValidateSet('solar','solar-follow','editor','pressure')][string]$Fixture = 'solar',
+    [ValidateRange(640,3840)][int]$Width = 1280,
+    [ValidateRange(360,2160)][int]$Height = 720,
+    [switch]$BeltShadows,
+    [ValidateRange(10,3600)][int]$TimeoutSeconds = 600,
     [switch]$EvidenceOnly
 )
 $ErrorActionPreference = 'Stop'
@@ -71,12 +76,14 @@ Copy-Item -Path (Join-Path $repo 'config\*.example.ini') -Destination (Join-Path
 [IO.File]::WriteAllText((Join-Path $dir 'project.ini'), '# Project root marker')
 $argsList = @('--verify-frame-pipeline=baseline', "--frame-run-id=$RunId",
     '--render-execution=single','--render-sampling=exact','--frame-trace=off',
-    '--frame-baseline-fixture=solar',"--verify-frame-limit=$Frames",'--project=.')
+    "--frame-baseline-fixture=$Fixture","--verify-frame-limit=$Frames",'--project=.')
+if ($BeltShadows) { $argsList += '--belt-shadows' }
 $manifest = [ordered]@{
     runId = $RunId; configuration = $Configuration; requested = 'single'; sampling = 'exact'
     commit = (& git -C $repo rev-parse HEAD); worktree = @(& git -C $repo status --porcelain)
     executable = $ExePath; executableHash = (Get-FileHash -LiteralPath $ExePath).Hash
     arguments = $argsList; workingDirectory = $dir; machine = $env:COMPUTERNAME
+    fixture = $Fixture; expectedFrames = $Frames; requestedWidth = $Width; requestedHeight = $Height
     shaderHashes = @(Get-ChildItem -LiteralPath (Join-Path $repo 'shaders') -File -Recurse | ForEach-Object {
         [ordered]@{ path = $_.FullName.Substring($repo.Length + 1); sha256 = (Get-FileHash $_.FullName).Hash }
     })
@@ -90,14 +97,24 @@ $manifest.startedUtc = $started.ToString('o')
 $manifest | ConvertTo-Json -Depth 8 | Set-Content -Encoding UTF8 $manifestPath
 $stdout = Join-Path $dir 'stdout.log'
 $stderr = Join-Path $dir 'stderr.log'
-$capture = Join-Path $dir 'out\solar_system_belt_timing_verification.ppm'
-$child = Start-Process -FilePath $ExePath -ArgumentList $argsList -WorkingDirectory $dir -WindowStyle Hidden -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+$captureName = if ($Fixture -like 'solar*') { 'solar_system_belt_timing_verification.ppm' } else { 'frame_baseline_verification.ppm' }
+$capture = Join-Path (Join-Path $dir 'out') $captureName
+$oldWidth = $env:DSH_VFX_VERIFY_WIDTH
+$oldHeight = $env:DSH_VFX_VERIFY_HEIGHT
+try {
+    $env:DSH_VFX_VERIFY_WIDTH = "$Width"
+    $env:DSH_VFX_VERIFY_HEIGHT = "$Height"
+    $child = Start-Process -FilePath $ExePath -ArgumentList $argsList -WorkingDirectory $dir -WindowStyle Hidden -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+} finally {
+    $env:DSH_VFX_VERIFY_WIDTH = $oldWidth
+    $env:DSH_VFX_VERIFY_HEIGHT = $oldHeight
+}
 # Keep the process handle alive to preserve the actual exit code on Windows
 # PowerShell after the child has exited.
 $null = $child.Handle
 Write-Host "Started process $($child.Id)"
 try {
-    Wait-Process -Id $child.Id -Timeout 120 -ErrorAction Stop
+    Wait-Process -Id $child.Id -Timeout $TimeoutSeconds -ErrorAction Stop
 } catch {
     # Wait-Process can race a fast exit. Only stop the child if it remains live.
 }
@@ -116,8 +133,30 @@ $manifest.exitCode = [int]$exitCode
 $manifest.result = @{ code = [string]$result.Code; detail = [string]$result.Detail }
 $manifest.completedUtc = [DateTime]::UtcNow.ToString('o')
 if (Test-Path -LiteralPath $capture) { $manifest.captureHash = (Get-FileHash -LiteralPath $capture).Hash }
+$boundaryPath = Join-Path $dir 'out\frame-boundaries.csv'
+if ($result.Code -eq 'Ok') {
+    $result = Test-FrameBoundaries -Path $boundaryPath -StartedUtc $started -ExpectedFrames $Frames
+    if ($result.Code -eq 'Ok') {
+        $manifest.boundariesHash = (Get-FileHash -LiteralPath $boundaryPath).Hash
+    }
+}
+if ($Fixture -eq 'editor' -or $Fixture -eq 'pressure') {
+    $replayPath = Join-Path $dir 'out\frame-baseline-replay.csv'
+    $scenePath = Join-Path $dir 'out\frame-baseline.scene'
+    if ($result.Code -eq 'Ok' -and (!(Test-Path -LiteralPath $replayPath) -or !(Test-Path -LiteralPath $scenePath))) {
+        $result = [pscustomobject]@{Code='MissingReplay'; Detail=$Fixture}
+    } elseif ($result.Code -eq 'Ok') {
+        $replayRows = @(Import-Csv -LiteralPath $replayPath)
+        if ($replayRows.Count -ne $Frames) {
+            $result = [pscustomobject]@{Code='WrongReplayCount'; Detail="$($replayRows.Count)"}
+        }
+        $manifest.replayHash = (Get-FileHash -LiteralPath $replayPath).Hash
+        $manifest.generatedSceneHash = (Get-FileHash -LiteralPath $scenePath).Hash
+    }
+}
+$manifest.result = @{ code = [string]$result.Code; detail = [string]$result.Detail }
 if (Test-Path -LiteralPath $stdout) {
-    $manifest.observations = @([IO.File]::ReadAllLines($stdout) | Where-Object { $_ -match '^(FrameConfig |FrameCheck |Capture GL renderer:|Belt culling:|Runtime engine lifecycle snapshot stats:)' })
+    $manifest.observations = @([IO.File]::ReadAllLines($stdout) | Where-Object { $_ -match '^(FrameConfig |FrameCheck |FrameBaselineSolar|FrameBaselineReplay|Capture GL renderer:|Belt culling:|Runtime engine lifecycle snapshot stats:)' })
 }
 $manifest | ConvertTo-Json -Depth 8 | Set-Content -Encoding UTF8 $manifestPath
 Write-Host "Frame verification $($result.Code) - $($result.Detail) - $manifestPath"

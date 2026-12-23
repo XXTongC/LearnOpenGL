@@ -1,11 +1,38 @@
 #include "RuntimeFramePipelineVerification.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <fstream>
 #include <iostream>
 #include <string_view>
+#include <vector>
 
 namespace GL_RUNTIME
 {
+    namespace
+    {
+        using Ns = std::int64_t;
+        struct FrameBoundary
+        {
+            unsigned int frameId;
+            Ns beginNs;
+            Ns drawDoneNs{ 0 };
+            Ns swapReturnedNs{ 0 };
+        };
+        FrameVerificationRequest current;
+        std::vector<FrameBoundary> boundaries;
+        bool workloadOk = true;
+        bool capturedOk = false;
+        bool finished = false;
+
+        Ns nowNs()
+        {
+            return std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+        }
+    }
+
     FrameVerificationRequest RuntimeFramePipelineVerification::parse(int argc, char** argv)
     {
         FrameVerificationRequest result;
@@ -78,7 +105,8 @@ namespace GL_RUNTIME
                 result.error = "Frame verification conflicts with an existing verification mode";
             if (fixtures == 0)
                 result.fixture = "solar";
-            if (result.fixture != "solar")
+            if (result.fixture != "solar" && result.fixture != "solar-follow"
+                && result.fixture != "editor" && result.fixture != "pressure")
                 result.error = "Unsupported baseline fixture";
         }
         result.valid = result.error.empty();
@@ -87,12 +115,18 @@ namespace GL_RUNTIME
 
     const char* RuntimeFramePipelineVerification::legacyMode(const FrameVerificationRequest& request)
     {
-        return request.active && request.valid && request.fixture == "solar"
+        return request.active && request.valid
+            && (request.fixture == "solar" || request.fixture == "solar-follow")
             ? "--verify-solar-system-belt-timing" : nullptr;
     }
 
     void RuntimeFramePipelineVerification::begin(const FrameVerificationRequest& request)
     {
+        current = request;
+        boundaries.clear();
+        workloadOk = true;
+        capturedOk = false;
+        finished = false;
         std::cout << "FrameRun runId=" << request.runId << " execution=single\n";
         std::cout << "FrameConfig requested=single effective=single sampling=exact trace=off"
                   << " backend=OpenGL contextOwner=main fixture=" << request.fixture << '\n';
@@ -100,7 +134,73 @@ namespace GL_RUNTIME
 
     void RuntimeFramePipelineVerification::reportCapture(bool passed)
     {
+        capturedOk = passed;
+    }
+
+    bool RuntimeFramePipelineVerification::active()
+    {
+        return current.active && current.valid;
+    }
+
+    const std::string& RuntimeFramePipelineVerification::fixture()
+    {
+        return current.fixture;
+    }
+
+    void RuntimeFramePipelineVerification::onFrameBegin(unsigned int frameId)
+    {
+        if (!active()) return;
+        if (frameId != boundaries.size() + 1)
+            workloadOk = false;
+        boundaries.push_back({ frameId, nowNs() });
+    }
+
+    void RuntimeFramePipelineVerification::onFrameRendered(unsigned int frameId, bool valid)
+    {
+        if (!active()) return;
+        if (boundaries.empty() || boundaries.back().frameId != frameId)
+        {
+            workloadOk = false;
+            return;
+        }
+        workloadOk &= valid;
+        boundaries.back().drawDoneNs = nowNs();
+    }
+
+    void RuntimeFramePipelineVerification::onSwap(unsigned int frameId)
+    {
+        if (!active() || frameId == 0) return;
+        if (boundaries.empty() || boundaries.back().frameId != frameId
+            || boundaries.back().swapReturnedNs != 0)
+        {
+            workloadOk = false;
+            return;
+        }
+        boundaries.back().swapReturnedNs = nowNs();
+    }
+
+    bool RuntimeFramePipelineVerification::finish(unsigned int expectedFrames)
+    {
+        if (finished) return workloadOk;
+        finished = true;
+        workloadOk &= capturedOk && boundaries.size() == expectedFrames;
+        std::ofstream csv("out/frame-boundaries.csv", std::ios::trunc);
+        csv << "frameId,beginNs,drawDoneNs,swapReturnedNs,intervalNs\n";
+        Ns previousSwap = 0;
+        for (const auto& frame : boundaries)
+        {
+            workloadOk &= frame.drawDoneNs >= frame.beginNs && frame.swapReturnedNs >= frame.drawDoneNs
+                && (previousSwap == 0 || frame.swapReturnedNs > previousSwap);
+            csv << frame.frameId << ',' << frame.beginNs << ',' << frame.drawDoneNs << ','
+                << frame.swapReturnedNs << ',';
+            if (previousSwap != 0) csv << frame.swapReturnedNs - previousSwap;
+            csv << '\n';
+            previousSwap = frame.swapReturnedNs;
+        }
+        csv.close();
+        workloadOk &= !csv.fail();
         std::cout << "FrameCheck id=T01 case=manifest execution=single passed="
-                  << (passed ? "yes" : "no") << '\n';
+                  << (workloadOk ? "yes" : "no") << '\n';
+        return workloadOk;
     }
 }

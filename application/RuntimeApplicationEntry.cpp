@@ -6,6 +6,7 @@
 #include "RuntimeVerificationArgs.h"
 #include "RuntimeVerificationOutcome.h"
 #include "RuntimeFramePipelineVerification.h"
+#include "RuntimeFrameBaselineReplay.h"
 #include "../tools/Logger/LogManager.h"
 #include <iostream>
 
@@ -28,7 +29,12 @@ namespace GL_RUNTIME
 			return 1;
 		}
 		if (frameVerification.active)
+		{
 			RuntimeFramePipelineVerification::begin(frameVerification);
+			if ((frameVerification.fixture == "editor" || frameVerification.fixture == "pressure")
+				&& !RuntimeFrameBaselineReplay::writeFixture(frameVerification.fixture, config.sceneAssetPath))
+				return 1;
+		}
 		const int exitCode = RuntimeApplicationRunner::run(config);
 		if (RuntimeVerificationOutcome::failed())
 		{

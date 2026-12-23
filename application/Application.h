@@ -35,6 +35,7 @@ namespace GL_APPLICATION
 
 		bool init(const int& width = 800, const int& height = 600);
 		bool update();
+		void swapBuffers();
 		void destroy();
 		void destory() { destroy(); }
 

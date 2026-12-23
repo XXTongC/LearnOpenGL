@@ -44,6 +44,21 @@ try {
     Check-Result 'truncated-image' 0 $ppm 'InvalidCapture'
     [IO.File]::WriteAllText($stderr, 'unexpected')
     Check-Result 'stderr' 0 $ppm 'UnexpectedStderr'
+    $boundaries = Join-Path $fixtureRoot 'boundaries.csv'
+    $header = "frameId,beginNs,drawDoneNs,swapReturnedNs,intervalNs`n"
+    $first = "1,100,110,120,`n"
+    $second = "2,130,140,150,30`n"
+    function Check-Boundaries([string]$Name, [string]$Data, [string]$Expected) {
+        [IO.File]::WriteAllText($boundaries, $Data)
+        $actual = Test-FrameBoundaries -Path $boundaries -StartedUtc $start -ExpectedFrames 2
+        if ($actual.Code -ne $Expected) { throw "$Name expected $Expected, got $($actual.Code)" }
+        Write-Host "FrameBoundary case=$Name passed=yes"
+    }
+    Check-Boundaries 'complete' ($header + $first + $second) 'Ok'
+    Check-Boundaries 'missing-tail' ($header + $first) 'WrongBoundaryCount'
+    Check-Boundaries 'duplicate-frame' ($header + $first + $second.Replace('2,','1,')) 'InvalidBoundary'
+    Check-Boundaries 'bad-interval' ($header + $first + $second.Replace(',30',',29')) 'InvalidBoundary'
+    Check-Boundaries 'bad-order' ($header + $first + $second.Replace(',140,',',170,')) 'InvalidBoundary'
 } finally {
     foreach ($file in Get-ChildItem -LiteralPath $fixtureRoot -File) {
         Remove-Item -LiteralPath $file.FullName

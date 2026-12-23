@@ -726,8 +726,14 @@ namespace GL_SOLAR
 
 	}
 
-	void prepareSolarBelt(SolarSystemBuildResult& build, const Camera* camera)
+	void prepareSolarBelt(SolarSystemBuildResult& build, const Camera* camera,
+		std::vector<std::vector<std::size_t>>* submittedSourceIds)
 	{
+		if (submittedSourceIds)
+		{
+			submittedSourceIds->clear();
+			submittedSourceIds->resize(build.asteroidGroups.size());
+		}
 		if (build.asteroidGroups.empty()) return;
 		const float timeSeconds = build.simulationTimeSeconds;
 		// The belt only spins in place: orbiting thousands of rocks is much
@@ -740,8 +746,10 @@ namespace GL_SOLAR
 			: GLframework::VisibilityView{};
 		// Reset the per-frame statistic: it is summed across the three groups.
 		build.beltVisibleInstances = 0;
-		for (auto& group : build.asteroidGroups)
+		for (std::size_t groupIndex = 0; groupIndex < build.asteroidGroups.size(); ++groupIndex)
 		{
+			auto& group = build.asteroidGroups[groupIndex];
+			auto* groupIds = submittedSourceIds ? &(*submittedSourceIds)[groupIndex] : nullptr;
 			if (!group.mesh)
 			{
 				continue;
@@ -750,6 +758,7 @@ namespace GL_SOLAR
 				group.positions.size(),
 				std::min(group.sizes.size(), std::min(group.spinBase.size(), group.spinRate.size()))
 			);
+			if (groupIds) groupIds->reserve(instanceCount);
 			// P-646: cull with the static world bounding spheres FIRST and
 			// build matrices only for the survivors. The old order rebuilt
 			// all 1200 matrices (GLM translate*scale*rotateX*rotateY*rotateZ)
@@ -773,6 +782,7 @@ namespace GL_SOLAR
 					{
 						continue;
 					}
+					if (groupIds) groupIds->push_back(index);
 					group.visibleMatrices.push_back(beltRockMatrix(
 						group.positions[index],
 						group.sizes[index],
@@ -792,6 +802,7 @@ namespace GL_SOLAR
 				group.matrices.resize(instanceCount);
 				for (std::size_t index = 0; index < instanceCount; ++index)
 				{
+					if (groupIds) groupIds->push_back(index);
 					group.matrices[index] = beltRockMatrix(
 						group.positions[index],
 						group.sizes[index],

@@ -566,18 +566,38 @@ GL_RUNTIME::RuntimeApplicationShellConfig GL_RUNTIME::makeShellConfigFromArgumen
 {
 	RuntimeApplicationShellConfig config{};
 	const auto frameRequest = RuntimeFramePipelineVerification::parse(argc, argv);
-	if (const auto* legacy = RuntimeFramePipelineVerification::legacyMode(frameRequest))
+	if (frameRequest.active && frameRequest.valid)
 	{
 		applyRuntimeVerificationDefaults(config);
-		for (const auto& mode : kRuntimeVerificationModes)
+		if (const auto* legacy = RuntimeFramePipelineVerification::legacyMode(frameRequest))
 		{
-			if (std::string_view(mode.argument) == legacy)
+			for (const auto& mode : kRuntimeVerificationModes)
 			{
-				applyRuntimeVerificationMode(config, mode);
-				break;
+				if (std::string_view(mode.argument) == legacy)
+				{
+					applyRuntimeVerificationMode(config, mode);
+					break;
+				}
 			}
 		}
+		else
+		{
+			config.enableGui = true;
+			config.strictSceneLoad = true;
+			config.useWorldSceneBuilder = true;
+			config.sceneAssetPath = "out/frame-baseline.scene";
+			config.verification.capturePath = "out/frame_baseline_verification.ppm";
+			config.verification.maxFrames = 720;
+			config.verification.captureFrame = 720;
+		}
 		config.verification.framePipelineBaseline = true;
+		if (frameRequest.fixture == "solar-follow")
+		{
+			config.enableGui = true;
+			config.verification.renderer.enableGpuTimingProbe = false;
+			config.verification.maxFrames = 720;
+			config.verification.captureFrame = 720;
+		}
 	}
 	else if (!applyRequestedRuntimeVerificationModes(config, argc, argv))
 	{

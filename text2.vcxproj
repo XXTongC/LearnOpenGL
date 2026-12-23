@@ -277,6 +277,7 @@
     <ClCompile Include="application\RuntimePBRStartupProfileVerification.cpp" />
     <ClCompile Include="application\RuntimeVerificationArgs.cpp" />
     <ClCompile Include="application\RuntimeFramePipelineVerification.cpp" />
+    <ClCompile Include="application\RuntimeFrameBaselineReplay.cpp" />
     <ClCompile Include="application\RuntimeVerificationCleanupLifecycle.cpp" />
     <ClCompile Include="application\RuntimeVerificationCapture.cpp" />
     <ClCompile Include="application\RuntimeVerificationFrameCaptureLifecycle.cpp" />
@@ -529,6 +530,7 @@
     <ClInclude Include="application\RuntimeProjectPathsSetup.h" />
     <ClInclude Include="application\RuntimeVerificationOutcome.h" />
     <ClInclude Include="application\RuntimeFramePipelineVerification.h" />
+    <ClInclude Include="application\RuntimeFrameBaselineReplay.h" />
     <ClInclude Include="engine\serialization\ProjectPaths.h" />
     <ClInclude Include="engine\serialization\ContentHash.h" />
     <ClInclude Include="engine\serialization\MaterialFieldRegistry.h" />
@@ -618,6 +620,7 @@
     <ClInclude Include="renderer\PBRGBufferPass.h" />
     <ClInclude Include="renderer\PBRGBufferRenderTargets.h" />
     <ClInclude Include="renderer\PBRSceneRenderPass.h" />
+    <ClInclude Include="renderer\StableMaterialOrder.h" />
     <ClInclude Include="renderer\PerObjectUniformBuffer.h" />
     <ClInclude Include="renderer\PBRShadowAtlasRenderPass.h" />
     <ClInclude Include="renderer\PBRShadowAtlasRenderTargets.h" />
