@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 namespace GL_RUNTIME
@@ -10,6 +11,9 @@ namespace GL_RUNTIME
         bool valid{ true };
         std::string runId;
         std::string fixture;
+        // C01: --frame-trace=off|cpu|gpu. "off" is the default; trace
+        // verification (--verify-frame-pipeline=trace) requires cpu or gpu.
+        std::string traceMode{ "off" };
         std::string error;
     };
 
@@ -21,6 +25,17 @@ namespace GL_RUNTIME
         static void begin(const FrameVerificationRequest& request);
         static bool active();
         static const std::string& fixture();
+        // C01: trace state. traceEnabled() is true only while a trace
+        // verification run is active; traceGpu() additionally requires gpu mode.
+        static bool traceEnabled();
+        static bool traceGpu();
+        static const std::string& traceMode();
+        // Poll/Swap are measured by the lifecycle loop (Application::pollEvents
+        // and Application::swapBuffers are separate steps). onPoll stores the
+        // poll interval until onFrameBegin opens the frame; onSwapSpan records
+        // the swap interval of the frame whose swap just returned.
+        static void onPoll(unsigned int frameId, std::int64_t beginNs, std::int64_t endNs);
+        static void onSwapSpan(unsigned int frameId, std::int64_t beginNs, std::int64_t endNs, const char* waitReason);
         static void onFrameBegin(unsigned int frameId);
         static void onFrameRendered(unsigned int frameId, bool workloadValid);
         static void onSwap(unsigned int frameId);

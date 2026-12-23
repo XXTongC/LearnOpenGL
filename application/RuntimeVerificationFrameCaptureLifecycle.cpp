@@ -7,6 +7,9 @@
 #include "RuntimeVerificationOutcome.h"
 #include "RuntimeFramePipelineVerification.h"
 #include "RuntimeSolarSystemVerification.h"
+#include "../engine/frame/FrameTrace.h"
+
+#include <cstdint>
 
 namespace GL_RUNTIME
 {
@@ -26,11 +29,28 @@ namespace GL_RUNTIME
 			return;
 		}
 
+		const bool traceCapture = RuntimeFramePipelineVerification::traceEnabled();
+		const std::int64_t captureBeginNs = traceCapture ? GL_FRAME::FrameTrace::nowNs() : 0;
 		const bool captured = RuntimeVerificationCapture::captureDefaultFramebuffer(
 			config.capturePath,
 			framebufferWidth,
 			framebufferHeight
 		);
+		if (traceCapture)
+		{
+			// T02/last-back: the capture reads GL_BACK before the swap that
+			// presents this frame; the span closes when the read has completed.
+			GL_FRAME::FrameTrace& trace = GL_FRAME::FrameTrace::instance();
+			GL_FRAME::TraceSpan span;
+			span.runId = trace.runId();
+			span.frameId = static_cast<GL_FRAME::Id>(renderedFrameCount);
+			span.viewId = GL_FRAME::kMainViewId;
+			span.stage = GL_FRAME::TraceStage::Capture;
+			span.thread = "main";
+			span.beginNs = captureBeginNs;
+			span.endNs = GL_FRAME::FrameTrace::nowNs();
+			trace.recordSpan(span);
+		}
 		RuntimeVerificationReport::reportRenderedFrameRuntimeStats(context, engine, rendererSubsystem);
 		RuntimePBRRendererStatsVerification::reportRenderedFrame(context);
 		if (config.framePipelineBaseline)

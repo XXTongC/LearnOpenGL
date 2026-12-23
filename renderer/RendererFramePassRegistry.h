@@ -40,6 +40,8 @@ namespace GLframework
 		static const std::vector<RendererFramePassDefinition>& globalMaterialOverridePasses();
 		static const char* defaultPassOrder();
 		static const char* globalMaterialOverridePassOrder();
+		// Stable pass key used by GPU trace samples; matches the pass definition keyName.
+		static const char* keyName(RendererFramePassKey key);
 		static const RendererFramePassDefinition* findPassByKey(const std::string& key);
 		// OPT-11: returns a reference to a per-thread parsed-plan cache. The
 		// reference stays valid until the next buildPassPlan call on the same

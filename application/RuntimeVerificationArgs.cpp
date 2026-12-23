@@ -591,6 +591,9 @@ GL_RUNTIME::RuntimeApplicationShellConfig GL_RUNTIME::makeShellConfigFromArgumen
 			config.verification.captureFrame = 720;
 		}
 		config.verification.framePipelineBaseline = true;
+		config.verification.framePipelineTrace =
+			frameRequest.traceMode == "cpu" || frameRequest.traceMode == "gpu";
+		config.verification.frameTraceMode = frameRequest.traceMode;
 		if (frameRequest.fixture == "solar-follow")
 		{
 			config.enableGui = true;

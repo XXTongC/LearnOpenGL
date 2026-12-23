@@ -614,6 +614,45 @@ const char* RendererFramePassRegistry::globalMaterialOverridePassOrder()
 	return "BeginFrame,ShadowMaps,GlobalMaterialScene";
 }
 
+const char* RendererFramePassRegistry::keyName(RendererFramePassKey key)
+{
+	switch (key)
+	{
+	case RendererFramePassKey::BeginFrame:
+		return "BeginFrame";
+	case RendererFramePassKey::ShadowMaps:
+		return "ShadowMaps";
+	case RendererFramePassKey::PBRShadowAtlas:
+		return "PBRShadowAtlas";
+	case RendererFramePassKey::GlobalMaterialScene:
+		return "GlobalMaterialScene";
+	case RendererFramePassKey::PBRDepthPrepass:
+		return "PBRDepthPrepass";
+	case RendererFramePassKey::PBRGBuffer:
+		return "PBRGBuffer";
+	case RendererFramePassKey::PBRDeferredLighting:
+		return "PBRDeferredLighting";
+	case RendererFramePassKey::PBRDeferredTiledLightDebug:
+		return "PBRDeferredTiledLightDebug";
+	case RendererFramePassKey::PBRDeferredClusteredLightDebug:
+		return "PBRDeferredClusteredLightDebug";
+	case RendererFramePassKey::PBRGBufferDebug:
+		return "PBRGBufferDebug";
+	case RendererFramePassKey::LegacyOpaqueScene:
+		return "LegacyOpaqueScene";
+	case RendererFramePassKey::PBROpaqueScene:
+		return "PBROpaqueScene";
+	case RendererFramePassKey::LegacyTransparentScene:
+		return "LegacyTransparentScene";
+	case RendererFramePassKey::PBRTransparentScene:
+		return "PBRTransparentScene";
+	case RendererFramePassKey::IBLDebug:
+		return "IBLDebug";
+	default:
+		return "Unknown";
+	}
+}
+
 const RendererFramePassDefinition* RendererFramePassRegistry::findPassByKey(const std::string& key)
 {
 	const std::string_view normalizedKey = trimView(key);

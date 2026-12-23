@@ -24,6 +24,11 @@ namespace GLframework
 		std::uint64_t rendererGpuPbrGBufferDebugTimeNs{ 0 };
 		std::uint64_t rendererGpuPbrOpaqueSceneTimeNs{ 0 };
 		std::uint64_t rendererGpuPbrTransparentSceneTimeNs{ 0 };
+		// Trace identity: runtime frame id being produced this frame, and the
+		// source frame/view of GPU results read back into this frame's stats.
+		std::uint64_t cpuFrameId{ 0 };
+		std::uint64_t rendererGpuSourceFrameId{ 0 };
+		std::uint32_t rendererGpuSourceViewId{ 0 };
 		int cameraBoundsTested{ 0 };
 		int cameraBoundsRejected{ 0 };
 		int cameraBoundsBypassed{ 0 };

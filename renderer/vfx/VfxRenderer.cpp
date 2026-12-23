@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "core.h"
+#include "engine/frame/FrameTrace.h"
 #include "renderer/RenderState.h"
 
 namespace GL_VFX
@@ -22,6 +23,32 @@ namespace GL_VFX
 		const char* const kRibbonFragmentPath = "shaders/vfx/ribbon.frag";
 		const char* const kSpriteVertexPath = "shaders/vfx/sprite.vert";
 		const char* const kSpriteFragmentPath = "shaders/vfx/sprite.frag";
+
+		bool traceGpuActive()
+		{
+			return GL_FRAME::FrameTrace::instance().mode() == GL_FRAME::TraceMode::Gpu;
+		}
+
+		GL_FRAME::GpuSample makeVfxGpuSample(
+			const std::string& runId,
+			std::uint64_t frameId,
+			std::uint64_t durationNs,
+			GL_FRAME::GpuStatus status,
+			const char* reason,
+			std::uint64_t readAtFrame
+		)
+		{
+			GL_FRAME::GpuSample sample;
+			sample.runId = runId;
+			sample.frameId = frameId;
+			sample.viewId = GL_FRAME::kMainViewId;
+			sample.pass = "VFX";
+			sample.durationNs = durationNs;
+			sample.status = status;
+			sample.reason = reason != nullptr ? reason : "";
+			sample.readAtFrame = readAtFrame;
+			return sample;
+		}
 
 		bool readTextFile(const char* path, std::string& out)
 		{
@@ -432,6 +459,18 @@ namespace GL_VFX
 			GLuint64 elapsed = 0;
 			glGetQueryObjectui64v(slot.query, GL_QUERY_RESULT, &elapsed);
 			slot.pending = false;
+			if (traceGpuActive() && slot.frameId != 0)
+			{
+				const std::uint64_t readAtFrame = std::max<std::uint64_t>(
+					GL_FRAME::FrameTrace::instance().currentFrameId(), slot.frameId);
+				GL_FRAME::FrameTrace::instance().attachGpu(makeVfxGpuSample(
+					GL_FRAME::FrameTrace::instance().runId(),
+					slot.frameId,
+					static_cast<std::uint64_t>(elapsed),
+					GL_FRAME::GpuStatus::Ready,
+					"",
+					readAtFrame));
+			}
 			if (!found || slot.frameId >= bestFrameId)
 			{
 				found = true;
@@ -475,6 +514,18 @@ namespace GL_VFX
 	{
 		for (TimerSlot& slot : timers)
 		{
+			if (slot.pending && traceGpuActive() && slot.frameId != 0)
+			{
+				const std::uint64_t readAtFrame = std::max<std::uint64_t>(
+					GL_FRAME::FrameTrace::instance().currentFrameId(), slot.frameId);
+				GL_FRAME::FrameTrace::instance().attachGpu(makeVfxGpuSample(
+					GL_FRAME::FrameTrace::instance().runId(),
+					slot.frameId,
+					0,
+					GL_FRAME::GpuStatus::Missing,
+					"shutdown",
+					readAtFrame));
+			}
 			if (slot.query != 0)
 			{
 				glDeleteQueries(1, &slot.query);
@@ -638,10 +689,40 @@ namespace GL_VFX
 		bool timerStarted = false;
 		if (timerSlot >= 0 && impl.timers[timerSlot].query != 0)
 		{
+			if (traceGpuActive() && packet.frameId != 0)
+			{
+				GL_FRAME::FrameTrace::instance().expectGpu(makeVfxGpuSample(
+					GL_FRAME::FrameTrace::instance().runId(),
+					packet.frameId,
+					0,
+					GL_FRAME::GpuStatus::Pending,
+					"",
+					0));
+			}
 			glBeginQuery(GL_TIME_ELAPSED, impl.timers[timerSlot].query);
 			impl.timers[timerSlot].pending = true;
 			impl.timers[timerSlot].frameId = packet.frameId;
 			timerStarted = true;
+		}
+		else if (impl.gpuTimingEnabled && traceGpuActive() && packet.frameId != 0)
+		{
+			const std::uint64_t readAtFrame = std::max<std::uint64_t>(
+				GL_FRAME::FrameTrace::instance().currentFrameId(), packet.frameId);
+			const char* reason = timerSlot < 0 ? "timer-pool-full" : "query-unavailable";
+			GL_FRAME::FrameTrace::instance().expectGpu(makeVfxGpuSample(
+				GL_FRAME::FrameTrace::instance().runId(),
+				packet.frameId,
+				0,
+				GL_FRAME::GpuStatus::Pending,
+				"",
+				0));
+			GL_FRAME::FrameTrace::instance().attachGpu(makeVfxGpuSample(
+				GL_FRAME::FrameTrace::instance().runId(),
+				packet.frameId,
+				0,
+				GL_FRAME::GpuStatus::Missing,
+				reason,
+				readAtFrame));
 		}
 
 		std::uint64_t uploadedBytes = 0;

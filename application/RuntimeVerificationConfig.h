@@ -167,6 +167,10 @@ namespace GL_RUNTIME
 	{
 		bool enabled{ false };
 		bool framePipelineBaseline{ false };
+		// C01: --frame-trace=off|cpu|gpu. framePipelineTrace is true only for
+		// --verify-frame-pipeline=trace; frameTraceMode keeps the raw selection.
+		bool framePipelineTrace{ false };
+		std::string frameTraceMode{ "off" };
 		int maxFrames{ 3 };
 		int captureFrame{ 2 };
 		std::string capturePath{ "out/pbr_verification.ppm" };

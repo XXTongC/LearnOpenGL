@@ -4,12 +4,18 @@
 #include <utility>
 
 #include "core.h"
+#include "engine/frame/FrameTrace.h"
 #include "RendererFrameStats.h"
 
 using namespace GLframework;
 
 namespace
 {
+	bool traceGpuActive()
+	{
+		return GL_FRAME::FrameTrace::instance().mode() == GL_FRAME::TraceMode::Gpu;
+	}
+
 	void accumulateGpuPassTime(
 		RendererFrameStats& stats,
 		RendererFramePassKey key,
@@ -59,15 +65,64 @@ namespace
 			break;
 		}
 	}
+
+	GL_FRAME::GpuSample makeGpuSample(
+		const std::string& runId,
+		std::uint64_t frameId,
+		std::uint64_t viewId,
+		const std::string& passName,
+		std::uint64_t durationNs,
+		GL_FRAME::GpuStatus status,
+		const char* reason,
+		std::uint64_t readAtFrame
+	)
+	{
+		GL_FRAME::GpuSample sample;
+		sample.runId = runId;
+		sample.frameId = frameId;
+		sample.viewId = viewId;
+		sample.pass = passName;
+		sample.durationNs = durationNs;
+		sample.status = status;
+		sample.reason = reason != nullptr ? reason : "";
+		sample.readAtFrame = readAtFrame;
+		return sample;
+	}
 }
 
 RendererGpuTimerQueryPool::~RendererGpuTimerQueryPool()
 {
-	reset();
+	// The trace singleton may already be destroyed at static teardown, so the
+	// destructor releases GL queries without recording missing samples. Shutdown
+	// paths record them explicitly through reset() or closePendingGpu().
+	if (mOpenQueryId != 0)
+	{
+		glEndQuery(GL_TIME_ELAPSED);
+		releaseQuery(mOpenQueryId);
+		mOpenQueryId = 0;
+	}
+
+	releaseFrameQueries(mCurrentFrameQueries, nullptr);
+	while (!mPendingFrames.empty())
+	{
+		releaseFrameQueries(mPendingFrames.front(), nullptr);
+		mPendingFrames.pop_front();
+	}
+
+	if (!mReusableQueries.empty())
+	{
+		glDeleteQueries(static_cast<GLsizei>(mReusableQueries.size()), mReusableQueries.data());
+		mReusableQueries.clear();
+	}
+
+	mEnabled = false;
+	mCurrentFrameId = 0;
+	mCurrentViewId = 0;
 }
 
 void RendererGpuTimerQueryPool::beginFrame(bool enabled, RendererFrameStats& stats)
 {
+	stats.cpuFrameId = GL_FRAME::FrameTrace::instance().currentFrameId();
 	if (!enabled)
 	{
 		reset();
@@ -76,28 +131,64 @@ void RendererGpuTimerQueryPool::beginFrame(bool enabled, RendererFrameStats& sta
 
 	mEnabled = true;
 	mCurrentFrameQueries.clear();
+	mCurrentFrameId = GL_FRAME::FrameTrace::instance().currentFrameId();
+	mCurrentViewId = GL_FRAME::kMainViewId;
 	stats.rendererGpuTimingEnabled = true;
 	stats.rendererGpuTimingDeferredReadback = true;
 
-	collectOldestAvailableFrame(stats);
+	collectAvailableFrames(stats);
 	updatePendingStats(stats);
 }
 
 unsigned int RendererGpuTimerQueryPool::beginPass(RendererFramePassKey key)
 {
-	if (!mEnabled || mOpenQueryId != 0)
+	if (!mEnabled)
 	{
+		return 0;
+	}
+
+	if (mOpenQueryId != 0)
+	{
+		// GL_TIME_ELAPSED queries cannot nest on the same target. The outer
+		// query keeps running and the inner pass is recorded as missing.
+		if (traceGpuActive() && mCurrentFrameId != 0)
+		{
+			const std::string runId = GL_FRAME::FrameTrace::instance().runId();
+			const std::string passName = RendererFramePassRegistry::keyName(key);
+			GL_FRAME::FrameTrace& trace = GL_FRAME::FrameTrace::instance();
+			trace.expectGpu(makeGpuSample(runId, mCurrentFrameId, mCurrentViewId, passName, 0,
+				GL_FRAME::GpuStatus::Pending, "", 0));
+			trace.attachGpu(makeGpuSample(runId, mCurrentFrameId, mCurrentViewId, passName, 0,
+				GL_FRAME::GpuStatus::Missing, "nested-outer", mCurrentFrameId));
+		}
 		return 0;
 	}
 
 	const unsigned int queryId = acquireQuery();
 	if (queryId == 0)
 	{
+		if (traceGpuActive() && mCurrentFrameId != 0)
+		{
+			const std::string runId = GL_FRAME::FrameTrace::instance().runId();
+			const std::string passName = RendererFramePassRegistry::keyName(key);
+			GL_FRAME::FrameTrace& trace = GL_FRAME::FrameTrace::instance();
+			trace.expectGpu(makeGpuSample(runId, mCurrentFrameId, mCurrentViewId, passName, 0,
+				GL_FRAME::GpuStatus::Pending, "", 0));
+			trace.attachGpu(makeGpuSample(runId, mCurrentFrameId, mCurrentViewId, passName, 0,
+				GL_FRAME::GpuStatus::Missing, "query-unavailable", mCurrentFrameId));
+		}
 		return 0;
 	}
 
 	mOpenQueryId = queryId;
 	mOpenQueryKey = key;
+	if (traceGpuActive() && mCurrentFrameId != 0)
+	{
+		const std::string runId = GL_FRAME::FrameTrace::instance().runId();
+		const std::string passName = RendererFramePassRegistry::keyName(key);
+		GL_FRAME::FrameTrace::instance().expectGpu(makeGpuSample(runId, mCurrentFrameId, mCurrentViewId,
+			passName, 0, GL_FRAME::GpuStatus::Pending, "", 0));
+	}
 	glBeginQuery(GL_TIME_ELAPSED, queryId);
 	return queryId;
 }
@@ -110,7 +201,13 @@ void RendererGpuTimerQueryPool::endPass(unsigned int queryId)
 	}
 
 	glEndQuery(GL_TIME_ELAPSED);
-	mCurrentFrameQueries.push_back({ queryId, mOpenQueryKey });
+	PendingQuery pending;
+	pending.id = queryId;
+	pending.key = mOpenQueryKey;
+	pending.frameId = mCurrentFrameId;
+	pending.viewId = mCurrentViewId;
+	pending.passName = RendererFramePassRegistry::keyName(mOpenQueryKey);
+	mCurrentFrameQueries.push_back(std::move(pending));
 	mOpenQueryId = 0;
 	mOpenQueryKey = RendererFramePassKey::BeginFrame;
 }
@@ -136,14 +233,27 @@ void RendererGpuTimerQueryPool::reset()
 	if (mOpenQueryId != 0)
 	{
 		glEndQuery(GL_TIME_ELAPSED);
+		if (traceGpuActive() && mCurrentFrameId != 0)
+		{
+			GL_FRAME::FrameTrace::instance().attachGpu(makeGpuSample(
+				GL_FRAME::FrameTrace::instance().runId(),
+				mCurrentFrameId,
+				mCurrentViewId,
+				RendererFramePassRegistry::keyName(mOpenQueryKey),
+				0,
+				GL_FRAME::GpuStatus::Missing,
+				"reset",
+				mCurrentFrameId));
+		}
 		releaseQuery(mOpenQueryId);
 		mOpenQueryId = 0;
+		mOpenQueryKey = RendererFramePassKey::BeginFrame;
 	}
 
-	releaseFrameQueries(mCurrentFrameQueries);
+	releaseFrameQueries(mCurrentFrameQueries, "reset");
 	while (!mPendingFrames.empty())
 	{
-		releaseFrameQueries(mPendingFrames.front());
+		releaseFrameQueries(mPendingFrames.front(), "reset");
 		mPendingFrames.pop_front();
 	}
 
@@ -154,6 +264,8 @@ void RendererGpuTimerQueryPool::reset()
 	}
 
 	mEnabled = false;
+	mCurrentFrameId = 0;
+	mCurrentViewId = 0;
 }
 
 unsigned int RendererGpuTimerQueryPool::acquireQuery()
@@ -170,33 +282,59 @@ unsigned int RendererGpuTimerQueryPool::acquireQuery()
 	return queryId;
 }
 
-void RendererGpuTimerQueryPool::collectOldestAvailableFrame(RendererFrameStats& stats)
+void RendererGpuTimerQueryPool::collectAvailableFrames(RendererFrameStats& stats)
 {
-	if (mPendingFrames.empty())
+	for (auto frameIt = mPendingFrames.begin(); frameIt != mPendingFrames.end();)
 	{
-		return;
-	}
+		auto& queries = *frameIt;
+		for (auto queryIt = queries.begin(); queryIt != queries.end();)
+		{
+			GLint available = GL_FALSE;
+			glGetQueryObjectiv(queryIt->id, GL_QUERY_RESULT_AVAILABLE, &available);
+			if (available != GL_TRUE)
+			{
+				++queryIt;
+				continue;
+			}
 
-	auto& queries = mPendingFrames.front();
-	const bool complete = std::all_of(queries.begin(), queries.end(), [](const PendingQuery& query)
-	{
-		GLint available = GL_FALSE;
-		glGetQueryObjectiv(query.id, GL_QUERY_RESULT_AVAILABLE, &available);
-		return available == GL_TRUE;
-	});
-	if (!complete)
-	{
-		return;
-	}
+			GLuint64 elapsedNs = 0;
+			glGetQueryObjectui64v(queryIt->id, GL_QUERY_RESULT, &elapsedNs);
+			const std::uint64_t elapsed = static_cast<std::uint64_t>(elapsedNs);
+			accumulateGpuPassTime(stats, queryIt->key, elapsed);
 
-	for (const auto& query : queries)
-	{
-		GLuint64 elapsedNs = 0;
-		glGetQueryObjectui64v(query.id, GL_QUERY_RESULT, &elapsedNs);
-		accumulateGpuPassTime(stats, query.key, static_cast<std::uint64_t>(elapsedNs));
-		releaseQuery(query.id);
+			if (traceGpuActive() && queryIt->frameId != 0)
+			{
+				const std::uint64_t readAtFrame = std::max(mCurrentFrameId, queryIt->frameId);
+				GL_FRAME::FrameTrace::instance().attachGpu(makeGpuSample(
+					GL_FRAME::FrameTrace::instance().runId(),
+					queryIt->frameId,
+					queryIt->viewId,
+					queryIt->passName,
+					elapsed,
+					GL_FRAME::GpuStatus::Ready,
+					"",
+					readAtFrame));
+			}
+
+			if (queryIt->frameId != 0 && queryIt->frameId >= stats.rendererGpuSourceFrameId)
+			{
+				stats.rendererGpuSourceFrameId = queryIt->frameId;
+				stats.rendererGpuSourceViewId = static_cast<std::uint32_t>(queryIt->viewId);
+			}
+
+			releaseQuery(queryIt->id);
+			queryIt = queries.erase(queryIt);
+		}
+
+		if (queries.empty())
+		{
+			frameIt = mPendingFrames.erase(frameIt);
+		}
+		else
+		{
+			++frameIt;
+		}
 	}
-	mPendingFrames.pop_front();
 }
 
 void RendererGpuTimerQueryPool::releaseQuery(unsigned int queryId)
@@ -207,10 +345,22 @@ void RendererGpuTimerQueryPool::releaseQuery(unsigned int queryId)
 	}
 }
 
-void RendererGpuTimerQueryPool::releaseFrameQueries(std::vector<PendingQuery>& queries)
+void RendererGpuTimerQueryPool::releaseFrameQueries(std::vector<PendingQuery>& queries, const char* reason)
 {
 	for (const auto& query : queries)
 	{
+		if (reason != nullptr && traceGpuActive() && query.frameId != 0)
+		{
+			GL_FRAME::FrameTrace::instance().attachGpu(makeGpuSample(
+				GL_FRAME::FrameTrace::instance().runId(),
+				query.frameId,
+				query.viewId,
+				query.passName,
+				0,
+				GL_FRAME::GpuStatus::Missing,
+				reason,
+				std::max(mCurrentFrameId, query.frameId)));
+		}
 		releaseQuery(query.id);
 	}
 	queries.clear();

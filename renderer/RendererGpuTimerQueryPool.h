@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <string>
 #include <vector>
 
 #include "RendererFramePassRegistry.h"
@@ -26,12 +27,15 @@ namespace GLframework
 		{
 			unsigned int id{ 0 };
 			RendererFramePassKey key{ RendererFramePassKey::BeginFrame };
+			std::uint64_t frameId{ 0 };
+			std::uint64_t viewId{ 0 };
+			std::string passName{};
 		};
 
 		unsigned int acquireQuery();
-		void collectOldestAvailableFrame(RendererFrameStats& stats);
+		void collectAvailableFrames(RendererFrameStats& stats);
 		void releaseQuery(unsigned int queryId);
-		void releaseFrameQueries(std::vector<PendingQuery>& queries);
+		void releaseFrameQueries(std::vector<PendingQuery>& queries, const char* reason);
 		void updatePendingStats(RendererFrameStats& stats) const;
 
 		std::deque<std::vector<PendingQuery>> mPendingFrames{};
@@ -39,6 +43,8 @@ namespace GLframework
 		std::vector<unsigned int> mReusableQueries{};
 		unsigned int mOpenQueryId{ 0 };
 		RendererFramePassKey mOpenQueryKey{ RendererFramePassKey::BeginFrame };
+		std::uint64_t mCurrentFrameId{ 0 };
+		std::uint64_t mCurrentViewId{ 0 };
 		bool mEnabled{ false };
 	};
 }

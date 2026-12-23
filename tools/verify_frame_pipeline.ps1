@@ -1,4 +1,32 @@
 #Requires -Version 5.1
+# Frame pipeline verification driver (M0 baseline + M1 trace).
+#
+# Modes:   baseline (T01 manifest), trace (T02 CPU order trace, T03 late GPU trace).
+# Trace timing model (M1 keeps the legacy presentation order): iteration k runs
+#          Poll(k) -> Swap(k-1) -> World(k)..Receipt(k), and the stop branch runs Swap(N).
+#          Frame k's CSV block records Poll..Receipt, [Capture on the last frame], Swap; Swap(k)
+#          belongs to the displayed frame k (waitReason "presents-previous-frame", or
+#          "presents-final-frame" for the stop-branch swap) and starts after Poll(k+1) began.
+#          Cross-frame rules: Poll(k+1).begin >= Receipt(k).end; the first non-Poll span of frame
+#          k+1 begins after Swap(k).end; Poll(k+1).begin <= Swap(k).begin; Swap(k).begin >=
+#          Receipt(k).end (last frame: >= Capture(N).end). Frame 1's first span is Poll and the
+#          earliest span of the run.
+# Cases:   T01, T02, T03. Without -Cases every automatic case of the selected modes runs
+#          (baseline -> T01, trace -> T02, T03). Without -Modes the modes are inferred from
+#          -Cases / -Subcases. Cases that do not belong to the selected modes are rejected.
+# Subcases: T02/last-back, T03/mixed-clock. A filtered case only requires and reports its
+#          subcheck (manifest.result becomes "Subcheck <case>/<sub>"); it never counts as the
+#          main case passing. Without -Subcases every applicable subcheck must pass.
+# T02 also runs a trace=off baseline control (control-off/) with the same fixture and frame
+# limit. Events (frame-baseline-replay.csv) must be byte-identical between trace-on and
+# trace-off; the captured picture must be identical too, except for the T02/last-back frameId
+# badge that only the trace-on run draws in the top-left corner (badge-only pixel diff).
+# -Frames: applies to baseline (T01) only. T02 always runs 120 frames and T03 always runs
+#          50 frames; -Frames is ignored for trace cases (recorded as framesArgument).
+# -Fixture: applies to baseline only. T02 always uses the editor fixture and T03 the
+#          pressure fixture. -BeltShadows is baseline-only and rejected with trace.
+# -Execution: only single is supported until M8; threaded/both exit 2.
+# Exit:    0 passed, 1 assertion/missing evidence, 2 usage/unsupported, 3 timeout.
 [CmdletBinding()]
 param(
     [ValidateSet('Debug','Release')][string]$Configuration = 'Debug',
@@ -20,16 +48,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-if ($Execution -ne 'single' -or ($Modes -and $Modes -cne 'baseline') -or
-    ($Cases -and $Cases -cne 'T01') -or $Subcases) {
-    Write-Error 'Requested mode or check is not implemented at M0.' -ErrorAction Continue
-    exit 2
-}
-# No unfiltered run is allowed to claim full phase coverage while only M0 exists.
-if (!$Modes -and !$Cases -and !$EvidenceOnly) {
-    Write-Error 'All-mode verification is not yet implemented. Select -Modes baseline.' -ErrorAction Continue
-    exit 2
-}
+
 if (!$RunId) { $RunId = 'm0-' + [guid]::NewGuid().ToString('N') }
 if ($RunId -cnotmatch '^[A-Za-z0-9_-]{1,64}$') { exit 2 }
 if (!$RunRoot) { $RunRoot = Join-Path $repo 'audit\run\frame' }
@@ -38,13 +57,141 @@ if ($ExePath -and !$SkipBuild -and !$EvidenceOnly) {
     exit 2
 }
 if (!$ExePath) { $ExePath = Join-Path $repo "x64\$Configuration\text2.exe" }
-if (!$SkipBuild -and !$EvidenceOnly) {
+
+if ($EvidenceOnly) {
+    $run = Join-Path $RunRoot $RunId
+    New-Item -ItemType Directory -Path $RunRoot -Force | Out-Null
+    try {
+        New-Item -ItemType Directory -Path $run -ErrorAction Stop | Out-Null
+    } catch {
+        if (!(Test-Path -LiteralPath $run)) { throw }
+        Write-Error "RunId already exists: $RunId" -ErrorAction Continue
+        exit 2
+    }
+    $run = (Resolve-Path -LiteralPath $run).Path
+    $dir = Join-Path $run "$Configuration\single\baseline"
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test_frame_evidence.ps1') *> (Join-Path $dir 'evidence-tests.log')
+    $selfTestExit = $LASTEXITCODE
+    Get-Content (Join-Path $dir 'evidence-tests.log')
+    if ($selfTestExit -ne 0) {
+        Write-Error "Evidence validator self-tests failed (exit $selfTestExit)." -ErrorAction Continue
+        exit 1
+    }
+    Write-Host 'Evidence validator self-tests passed. No engine case executed.'
+    exit 0
+}
+
+# ---- Argument validation (usage errors exit 2) ----
+$knownCases = @('T01', 'T02', 'T03')
+$caseMode = @{ T01 = 'baseline'; T02 = 'trace'; T03 = 'trace' }
+$autoCases = @{ baseline = @('T01'); trace = @('T02', 'T03') }
+$knownSubcases = @{ T02 = @('last-back'); T03 = @('mixed-clock') }
+
+if ($Execution -ne 'single') {
+    Write-Error "Execution '$Execution' is not implemented until M8; only single is supported." -ErrorAction Continue
+    exit 2
+}
+$modeList = @()
+if ($Modes) {
+    foreach ($token in ($Modes -split ',')) {
+        $mode = $token.Trim()
+        if ($mode -cne 'baseline' -and $mode -cne 'trace') {
+            Write-Error "Unknown or unsupported mode '$mode'. Supported: baseline, trace." -ErrorAction Continue
+            exit 2
+        }
+        if ($modeList -contains $mode) {
+            Write-Error "Duplicate mode '$mode'." -ErrorAction Continue
+            exit 2
+        }
+        $modeList += $mode
+    }
+}
+$caseList = @()
+if ($Cases) {
+    foreach ($token in ($Cases -split ',')) {
+        $case = $token.Trim()
+        if ($knownCases -cnotcontains $case) {
+            Write-Error "Unknown case '$case'. Supported: T01, T02, T03." -ErrorAction Continue
+            exit 2
+        }
+        if ($caseList -contains $case) {
+            Write-Error "Duplicate case '$case'." -ErrorAction Continue
+            exit 2
+        }
+        $caseList += $case
+    }
+}
+$subMap = @{}
+if ($Subcases) {
+    foreach ($token in ($Subcases -split ',')) {
+        $sub = $token.Trim()
+        if ($sub -cnotmatch '^(T[0-9]{2})/([a-z0-9-]+)$') {
+            Write-Error "Unknown subcase '$sub'. Supported: T02/last-back, T03/mixed-clock." -ErrorAction Continue
+            exit 2
+        }
+        $subCase = $Matches[1]
+        $subName = $Matches[2]
+        if (!$knownSubcases.ContainsKey($subCase) -or ($knownSubcases[$subCase] -notcontains $subName)) {
+            Write-Error "Unknown subcase '$sub'. Supported: T02/last-back, T03/mixed-clock." -ErrorAction Continue
+            exit 2
+        }
+        if (!$subMap.ContainsKey($subCase)) { $subMap[$subCase] = @() }
+        if ($subMap[$subCase] -contains $subName) {
+            Write-Error "Duplicate subcase '$sub'." -ErrorAction Continue
+            exit 2
+        }
+        $subMap[$subCase] += $subName
+    }
+}
+if (!$Modes -and !$Cases -and !$Subcases) {
+    Write-Error 'All-mode verification is not yet implemented at M1. Select -Modes baseline or -Modes trace (or -Cases T01/T02/T03).' -ErrorAction Continue
+    exit 2
+}
+if ($modeList.Count -eq 0) {
+    $inferred = @()
+    foreach ($case in $caseList) { if ($inferred -notcontains $caseMode[$case]) { $inferred += $caseMode[$case] } }
+    foreach ($subCase in @($subMap.Keys)) { if ($inferred -notcontains $caseMode[$subCase]) { $inferred += $caseMode[$subCase] } }
+    $modeList = $inferred
+}
+if ($caseList.Count -eq 0) {
+    if ($Subcases -and !$Modes) {
+        foreach ($subCase in @($subMap.Keys)) { if ($caseList -notcontains $subCase) { $caseList += $subCase } }
+    } else {
+        foreach ($mode in $modeList) {
+            foreach ($case in $autoCases[$mode]) { if ($caseList -notcontains $case) { $caseList += $case } }
+        }
+    }
+}
+foreach ($case in $caseList) {
+    if ($modeList -notcontains $caseMode[$case]) {
+        Write-Error "Case $case belongs to mode '$($caseMode[$case])', which is not selected (-Modes $($modeList -join ','))." -ErrorAction Continue
+        exit 2
+    }
+}
+foreach ($subCase in @($subMap.Keys)) {
+    if ($caseList -notcontains $subCase) {
+        Write-Error "Subcase $subCase/* does not belong to the selected cases ($($caseList -join ','))." -ErrorAction Continue
+        exit 2
+    }
+}
+if ($BeltShadows -and ($modeList -contains 'trace')) {
+    Write-Error '-BeltShadows is only supported in baseline mode.' -ErrorAction Continue
+    exit 2
+}
+if (($modeList -contains 'trace') -and (($RunId + '-off').Length -gt 64)) {
+    Write-Error 'RunId is too long for the trace control run (<RunId>-off must be at most 64 characters).' -ErrorAction Continue
+    exit 2
+}
+
+if (!$SkipBuild) {
     $msbuild = & (Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe') -latest -products * -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
     if (!$msbuild) { throw 'MSBuild not found' }
     & $msbuild (Join-Path $repo 'text2.vcxproj') "/p:Configuration=$Configuration" /p:Platform=x64 /m /v:minimal /nologo
     if ($LASTEXITCODE) { exit 1 }
 }
-if (!$EvidenceOnly) { $ExePath = (Resolve-Path -LiteralPath $ExePath).Path }
+$ExePath = (Resolve-Path -LiteralPath $ExePath).Path
+
 $run = Join-Path $RunRoot $RunId
 New-Item -ItemType Directory -Path $RunRoot -Force | Out-Null
 try {
@@ -55,110 +202,420 @@ try {
     exit 2
 }
 $run = (Resolve-Path -LiteralPath $run).Path
-$dir = Join-Path $run "$Configuration\single\baseline"
-New-Item -ItemType Directory -Path $dir -Force | Out-Null
-& (Join-Path $PSScriptRoot 'test_frame_evidence.ps1') *> (Join-Path $dir 'evidence-tests.log')
-Get-Content (Join-Path $dir 'evidence-tests.log')
-if ($EvidenceOnly) {
-    Write-Host 'Evidence validator self-tests passed. No engine case executed.'
-    exit 0
-}
+
 Import-Module (Join-Path $PSScriptRoot 'frame_evidence.psm1') -Force
-foreach ($name in 'Log','out','Config','Saved','Content','scene') {
-    New-Item -ItemType Directory -Path (Join-Path $dir $name) | Out-Null
+Import-Module (Join-Path $PSScriptRoot 'frame_trace_evidence.psm1') -Force
+
+$script:Repo = $repo
+$script:ExePath = $ExePath
+$script:Configuration = $Configuration
+$script:Width = $Width
+$script:Height = $Height
+$script:TimeoutSeconds = $TimeoutSeconds
+$script:BeltShadows = [bool]$BeltShadows
+$script:Frames = $Frames
+
+function Save-Manifest($Manifest, [string]$Path) {
+    $Manifest | ConvertTo-Json -Depth 8 | Set-Content -Encoding UTF8 $Path
 }
-foreach ($name in 'shaders','Texture','fbx') {
-    New-Item -ItemType Junction -Path (Join-Path $dir $name) -Target (Join-Path $repo $name) | Out-Null
+
+function New-CaseDirectory([string]$Dir) {
+    foreach ($name in 'Log','out','Config','Saved','Content','scene') {
+        New-Item -ItemType Directory -Path (Join-Path $Dir $name) | Out-Null
+    }
+    foreach ($name in 'shaders','Texture','fbx') {
+        New-Item -ItemType Junction -Path (Join-Path $Dir $name) -Target (Join-Path $script:Repo $name) | Out-Null
+    }
+    Copy-Item -Recurse -LiteralPath (Join-Path $script:Repo 'Content\VFX') -Destination (Join-Path $Dir 'Content')
+    Copy-Item -Recurse -LiteralPath (Join-Path $script:Repo 'scene\samples') -Destination (Join-Path $Dir 'scene')
+    Copy-Item -Path (Join-Path $script:Repo 'config\*.example.ini') -Destination (Join-Path $Dir 'Config')
+    [IO.File]::WriteAllText((Join-Path $Dir 'project.ini'), '# Project root marker')
 }
-Copy-Item -Recurse -LiteralPath (Join-Path $repo 'Content\VFX') -Destination (Join-Path $dir 'Content')
-Copy-Item -Recurse -LiteralPath (Join-Path $repo 'scene\samples') -Destination (Join-Path $dir 'scene')
-Copy-Item -Path (Join-Path $repo 'config\*.example.ini') -Destination (Join-Path $dir 'Config')
-[IO.File]::WriteAllText((Join-Path $dir 'project.ini'), '# Project root marker')
-$argsList = @('--verify-frame-pipeline=baseline', "--frame-run-id=$RunId",
-    '--render-execution=single','--render-sampling=exact','--frame-trace=off',
-    "--frame-baseline-fixture=$Fixture","--verify-frame-limit=$Frames",'--project=.')
-if ($BeltShadows) { $argsList += '--belt-shadows' }
-$manifest = [ordered]@{
-    runId = $RunId; configuration = $Configuration; requested = 'single'; sampling = 'exact'
-    commit = (& git -C $repo rev-parse HEAD); worktree = @(& git -C $repo status --porcelain)
-    executable = $ExePath; executableHash = (Get-FileHash -LiteralPath $ExePath).Hash
-    arguments = $argsList; workingDirectory = $dir; machine = $env:COMPUTERNAME
-    fixture = $Fixture; expectedFrames = $Frames; requestedWidth = $Width; requestedHeight = $Height
-    shaderHashes = @(Get-ChildItem -LiteralPath (Join-Path $repo 'shaders') -File -Recurse | ForEach-Object {
-        [ordered]@{ path = $_.FullName.Substring($repo.Length + 1); sha256 = (Get-FileHash $_.FullName).Hash }
-    })
-    inputs = @(Get-ChildItem -LiteralPath (Join-Path $dir 'Content'),(Join-Path $dir 'scene'),(Join-Path $dir 'Config') -File -Recurse | ForEach-Object {
-        [ordered]@{ path = $_.FullName.Substring($dir.Length + 1); sha256 = (Get-FileHash $_.FullName).Hash }
-    })
+
+function New-CaseManifest {
+    param([string]$Dir, [string]$CaseRunId, [string[]]$Arguments, [string]$FixtureName, [int]$CaseFrames, [string]$Mode, [string]$CaseId, [string]$TraceMode)
+    return [ordered]@{
+        runId = $CaseRunId; configuration = $script:Configuration; requested = 'single'; sampling = 'exact'
+        mode = $Mode; case = $CaseId; trace = $TraceMode
+        commit = (& git -C $script:Repo rev-parse HEAD); worktree = @(& git -C $script:Repo status --porcelain)
+        executable = $script:ExePath; executableHash = (Get-FileHash -LiteralPath $script:ExePath).Hash
+        arguments = $Arguments; workingDirectory = $Dir; machine = $env:COMPUTERNAME
+        fixture = $FixtureName; expectedFrames = $CaseFrames; requestedWidth = $script:Width; requestedHeight = $script:Height
+        shaderHashes = @(Get-ChildItem -LiteralPath (Join-Path $script:Repo 'shaders') -File -Recurse | ForEach-Object {
+            [ordered]@{ path = $_.FullName.Substring($script:Repo.Length + 1); sha256 = (Get-FileHash $_.FullName).Hash }
+        })
+        inputs = @(Get-ChildItem -LiteralPath (Join-Path $Dir 'Content'),(Join-Path $Dir 'scene'),(Join-Path $Dir 'Config') -File -Recurse | ForEach-Object {
+            [ordered]@{ path = $_.FullName.Substring($Dir.Length + 1); sha256 = (Get-FileHash $_.FullName).Hash }
+        })
+    }
 }
-$manifestPath = Join-Path $dir 'manifest.json'
-$started = [DateTime]::UtcNow
-$manifest.startedUtc = $started.ToString('o')
-$manifest | ConvertTo-Json -Depth 8 | Set-Content -Encoding UTF8 $manifestPath
-$stdout = Join-Path $dir 'stdout.log'
-$stderr = Join-Path $dir 'stderr.log'
-$captureName = if ($Fixture -like 'solar*') { 'solar_system_belt_timing_verification.ppm' } else { 'frame_baseline_verification.ppm' }
-$capture = Join-Path (Join-Path $dir 'out') $captureName
-$oldWidth = $env:DSH_VFX_VERIFY_WIDTH
-$oldHeight = $env:DSH_VFX_VERIFY_HEIGHT
-try {
-    $env:DSH_VFX_VERIFY_WIDTH = "$Width"
-    $env:DSH_VFX_VERIFY_HEIGHT = "$Height"
-    $child = Start-Process -FilePath $ExePath -ArgumentList $argsList -WorkingDirectory $dir -WindowStyle Hidden -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
-} finally {
-    $env:DSH_VFX_VERIFY_WIDTH = $oldWidth
-    $env:DSH_VFX_VERIFY_HEIGHT = $oldHeight
+
+function Invoke-EngineRun {
+    param([string]$Dir, [string[]]$Arguments, [string]$Stdout, [string]$Stderr)
+    $oldWidth = $env:DSH_VFX_VERIFY_WIDTH
+    $oldHeight = $env:DSH_VFX_VERIFY_HEIGHT
+    try {
+        $env:DSH_VFX_VERIFY_WIDTH = "$($script:Width)"
+        $env:DSH_VFX_VERIFY_HEIGHT = "$($script:Height)"
+        $child = Start-Process -FilePath $script:ExePath -ArgumentList $Arguments -WorkingDirectory $Dir -WindowStyle Hidden -PassThru -RedirectStandardOutput $Stdout -RedirectStandardError $Stderr
+    } finally {
+        $env:DSH_VFX_VERIFY_WIDTH = $oldWidth
+        $env:DSH_VFX_VERIFY_HEIGHT = $oldHeight
+    }
+    # Keep the process handle alive to preserve the actual exit code on Windows
+    # PowerShell after the child has exited.
+    $null = $child.Handle
+    Write-Host "Started process $($child.Id)"
+    try {
+        Wait-Process -Id $child.Id -Timeout $script:TimeoutSeconds -ErrorAction Stop
+    } catch {
+        # Wait-Process can race a fast exit. Only stop the child if it remains live.
+    }
+    if (!$child.HasExited) {
+        Stop-Process -Id $child.Id -ErrorAction SilentlyContinue
+        return 'Timeout'
+    }
+    $exitCode = $child.ExitCode
+    if ($null -eq $exitCode) { throw 'Child exit code unavailable' }
+    Write-Host "Process exited $exitCode"
+    return [int]$exitCode
 }
-# Keep the process handle alive to preserve the actual exit code on Windows
-# PowerShell after the child has exited.
-$null = $child.Handle
-Write-Host "Started process $($child.Id)"
-try {
-    Wait-Process -Id $child.Id -Timeout $TimeoutSeconds -ErrorAction Stop
-} catch {
-    # Wait-Process can race a fast exit. Only stop the child if it remains live.
-}
-if (!$child.HasExited) {
-    Stop-Process -Id $child.Id -ErrorAction SilentlyContinue
-    $manifest.result = 'Timeout'
-    $manifest | ConvertTo-Json -Depth 8 | Set-Content -Encoding UTF8 $manifestPath
-    exit 3
-}
-$exitCode = $child.ExitCode
-if ($null -eq $exitCode) { throw 'Child exit code unavailable' }
-Write-Host "Process exited $exitCode"
-$result = Test-FrameEvidence -RunId $RunId -Execution single -StartedUtc $started -ExitCode $exitCode -Stdout $stdout -Stderr $stderr -Capture $capture -RequiredChecks @('T01/manifest')
-Write-Host "Evidence checked $($result.Code)"
-$manifest.exitCode = [int]$exitCode
-$manifest.result = @{ code = [string]$result.Code; detail = [string]$result.Detail }
-$manifest.completedUtc = [DateTime]::UtcNow.ToString('o')
-if (Test-Path -LiteralPath $capture) { $manifest.captureHash = (Get-FileHash -LiteralPath $capture).Hash }
-$boundaryPath = Join-Path $dir 'out\frame-boundaries.csv'
-if ($result.Code -eq 'Ok') {
-    $result = Test-FrameBoundaries -Path $boundaryPath -StartedUtc $started -ExpectedFrames $Frames
+
+function Invoke-BaselineCase {
+    param([string]$Dir, [string]$CaseRunId, [string]$FixtureName, [int]$CaseFrames)
+    New-CaseDirectory $Dir
+    $argsList = @('--verify-frame-pipeline=baseline', "--frame-run-id=$CaseRunId",
+        '--render-execution=single','--render-sampling=exact','--frame-trace=off',
+        "--frame-baseline-fixture=$FixtureName","--verify-frame-limit=$CaseFrames",'--project=.')
+    if ($script:BeltShadows) { $argsList += '--belt-shadows' }
+    $manifest = New-CaseManifest -Dir $Dir -CaseRunId $CaseRunId -Arguments $argsList -FixtureName $FixtureName -CaseFrames $CaseFrames -Mode 'baseline' -CaseId 'T01' -TraceMode 'off'
+    $manifestPath = Join-Path $Dir 'manifest.json'
+    $started = [DateTime]::UtcNow
+    $manifest.startedUtc = $started.ToString('o')
+    Save-Manifest $manifest $manifestPath
+    $stdout = Join-Path $Dir 'stdout.log'
+    $stderr = Join-Path $Dir 'stderr.log'
+    $captureName = if ($FixtureName -like 'solar*') { 'solar_system_belt_timing_verification.ppm' } else { 'frame_baseline_verification.ppm' }
+    $capture = Join-Path (Join-Path $Dir 'out') $captureName
+    $replayPath = Join-Path $Dir 'out\frame-baseline-replay.csv'
+    $scenePath = Join-Path $Dir 'out\frame-baseline.scene'
+    $exitCode = Invoke-EngineRun -Dir $Dir -Arguments $argsList -Stdout $stdout -Stderr $stderr
+    if ($exitCode -eq 'Timeout') {
+        $manifest.result = @{ code = 'Timeout'; detail = '' }
+        $manifest.completedUtc = [DateTime]::UtcNow.ToString('o')
+        Save-Manifest $manifest $manifestPath
+        return [pscustomobject]@{ Code = 'Timeout'; Detail = ''; Passed = $false; ManifestPath = $manifestPath; Manifest = $manifest; ExitCode = 'Timeout'; Dir = $Dir; Capture = $capture; Replay = $replayPath; Stdout = $stdout }
+    }
+    $result = Test-FrameEvidence -RunId $CaseRunId -Execution single -StartedUtc $started -ExitCode $exitCode -Stdout $stdout -Stderr $stderr -Capture $capture -RequiredChecks @('T01/manifest')
+    Write-Host "Evidence checked $($result.Code)"
+    $manifest.exitCode = [int]$exitCode
+    $manifest.result = @{ code = [string]$result.Code; detail = [string]$result.Detail }
+    $manifest.completedUtc = [DateTime]::UtcNow.ToString('o')
+    if (Test-Path -LiteralPath $capture) { $manifest.captureHash = (Get-FileHash -LiteralPath $capture).Hash }
+    $boundaryPath = Join-Path $Dir 'out\frame-boundaries.csv'
     if ($result.Code -eq 'Ok') {
-        $manifest.boundariesHash = (Get-FileHash -LiteralPath $boundaryPath).Hash
-    }
-}
-if ($Fixture -eq 'editor' -or $Fixture -eq 'pressure') {
-    $replayPath = Join-Path $dir 'out\frame-baseline-replay.csv'
-    $scenePath = Join-Path $dir 'out\frame-baseline.scene'
-    if ($result.Code -eq 'Ok' -and (!(Test-Path -LiteralPath $replayPath) -or !(Test-Path -LiteralPath $scenePath))) {
-        $result = [pscustomobject]@{Code='MissingReplay'; Detail=$Fixture}
-    } elseif ($result.Code -eq 'Ok') {
-        $replayRows = @(Import-Csv -LiteralPath $replayPath)
-        if ($replayRows.Count -ne $Frames) {
-            $result = [pscustomobject]@{Code='WrongReplayCount'; Detail="$($replayRows.Count)"}
+        $result = Test-FrameBoundaries -Path $boundaryPath -StartedUtc $started -ExpectedFrames $CaseFrames
+        if ($result.Code -eq 'Ok') {
+            $manifest.boundariesHash = (Get-FileHash -LiteralPath $boundaryPath).Hash
         }
-        $manifest.replayHash = (Get-FileHash -LiteralPath $replayPath).Hash
-        $manifest.generatedSceneHash = (Get-FileHash -LiteralPath $scenePath).Hash
     }
+    if ($FixtureName -eq 'editor' -or $FixtureName -eq 'pressure') {
+        if ($result.Code -eq 'Ok' -and (!(Test-Path -LiteralPath $replayPath) -or !(Test-Path -LiteralPath $scenePath))) {
+            $result = [pscustomobject]@{ Code = 'MissingReplay'; Detail = $FixtureName }
+        } elseif ($result.Code -eq 'Ok') {
+            $replayRows = @(Import-Csv -LiteralPath $replayPath)
+            if ($replayRows.Count -ne $CaseFrames) {
+                $result = [pscustomobject]@{ Code = 'WrongReplayCount'; Detail = "$($replayRows.Count)" }
+            }
+            $manifest.replayHash = (Get-FileHash -LiteralPath $replayPath).Hash
+            $manifest.generatedSceneHash = (Get-FileHash -LiteralPath $scenePath).Hash
+        }
+    }
+    $manifest.result = @{ code = [string]$result.Code; detail = [string]$result.Detail }
+    if (Test-Path -LiteralPath $stdout) {
+        $manifest.observations = @([IO.File]::ReadAllLines($stdout) | Where-Object { $_ -match '^(FrameConfig |FrameCheck |FrameBaselineSolar|FrameBaselineReplay|Capture GL renderer:|Belt culling:|Runtime engine lifecycle snapshot stats:)' })
+    }
+    Save-Manifest $manifest $manifestPath
+    return [pscustomobject]@{ Code = [string]$result.Code; Detail = [string]$result.Detail; Passed = ([string]$result.Code -eq 'Ok'); ManifestPath = $manifestPath; Manifest = $manifest; ExitCode = $exitCode; Dir = $Dir; Capture = $capture; Replay = $replayPath; Stdout = $stdout }
 }
-$manifest.result = @{ code = [string]$result.Code; detail = [string]$result.Detail }
-if (Test-Path -LiteralPath $stdout) {
-    $manifest.observations = @([IO.File]::ReadAllLines($stdout) | Where-Object { $_ -match '^(FrameConfig |FrameCheck |FrameBaselineSolar|FrameBaselineReplay|Capture GL renderer:|Belt culling:|Runtime engine lifecycle snapshot stats:)' })
+
+function Read-PpmImage {
+    param([string]$Path)
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    $pos = 0
+    $tokens = New-Object System.Collections.Generic.List[string]
+    while ($tokens.Count -lt 4) {
+        while ($pos -lt $bytes.Length -and ($bytes[$pos] -eq 32 -or $bytes[$pos] -eq 10 -or $bytes[$pos] -eq 13 -or $bytes[$pos] -eq 9)) { $pos++ }
+        if ($pos -ge $bytes.Length) { break }
+        if ($bytes[$pos] -eq 35) { while ($pos -lt $bytes.Length -and $bytes[$pos] -ne 10) { $pos++ }; continue }
+        $start = $pos
+        while ($pos -lt $bytes.Length -and !($bytes[$pos] -eq 32 -or $bytes[$pos] -eq 10 -or $bytes[$pos] -eq 13 -or $bytes[$pos] -eq 9)) { $pos++ }
+        $tokens.Add([Text.Encoding]::ASCII.GetString($bytes, $start, $pos - $start))
+    }
+    $pos++
+    return [pscustomobject]@{ Magic = $tokens[0]; Width = [int]$tokens[1]; Height = [int]$tokens[2]; Max = [int]$tokens[3]; Offset = $pos; Bytes = $bytes }
 }
-$manifest | ConvertTo-Json -Depth 8 | Set-Content -Encoding UTF8 $manifestPath
-Write-Host "Frame verification $($result.Code) - $($result.Detail) - $manifestPath"
-if ($result.Code -ne 'Ok') { exit 1 }
+
+function Test-BadgeOnlyCaptureDiff {
+    # T02/last-back draws the frameId badge in the top-left corner of the captured frame.
+    # The trace-on capture must therefore equal the trace-off control capture everywhere
+    # except inside that badge region (scaled with the capture size), and the badge must
+    # actually be present (at least one differing pixel).
+    param([string]$TracePath, [string]$ControlPath)
+    $out = [ordered]@{ Ok = $false; Detail = ''; DiffPixels = 0; BBox = $null; BadgeOnly = $false }
+    if (!(Test-Path -LiteralPath $TracePath) -or !(Test-Path -LiteralPath $ControlPath)) { $out.Detail = 'missing-capture'; return [pscustomobject]$out }
+    $a = Read-PpmImage $TracePath
+    $b = Read-PpmImage $ControlPath
+    if ($a.Magic -ne 'P6' -or $b.Magic -ne 'P6' -or $a.Width -ne $b.Width -or $a.Height -ne $b.Height -or $a.Max -ne 255 -or $b.Max -ne 255) { $out.Detail = 'header-mismatch'; return [pscustomobject]$out }
+    $w = $a.Width
+    $h = $a.Height
+    $len = $w * $h * 3
+    if (($a.Bytes.Length - $a.Offset) -lt $len -or ($b.Bytes.Length - $b.Offset) -lt $len) { $out.Detail = 'truncated'; return [pscustomobject]$out }
+    $badgeRight = [int][Math]::Ceiling(200.0 * $w / 1280.0)
+    $badgeBottom = [int][Math]::Ceiling(64.0 * $h / 720.0)
+    $ab = $a.Bytes
+    $bb = $b.Bytes
+    $ao = $a.Offset
+    $bo = $b.Offset
+    $diff = 0
+    $outside = 0
+    $minX = $w
+    $minY = $h
+    $maxX = -1
+    $maxY = -1
+    for ($i = 0; $i -lt $len; $i += 3) {
+        if ($ab[$ao + $i] -ne $bb[$bo + $i] -or $ab[$ao + $i + 1] -ne $bb[$bo + $i + 1] -or $ab[$ao + $i + 2] -ne $bb[$bo + $i + 2]) {
+            $diff++
+            $px = [int](($i / 3) % $w)
+            $py = [int][Math]::Floor(($i / 3) / $w)
+            if ($px -lt $minX) { $minX = $px }
+            if ($px -gt $maxX) { $maxX = $px }
+            if ($py -lt $minY) { $minY = $py }
+            if ($py -gt $maxY) { $maxY = $py }
+            if ($px -gt $badgeRight -or $py -gt $badgeBottom) { $outside++ }
+        }
+    }
+    $out.DiffPixels = $diff
+    if ($diff -gt 0) { $out.BBox = @($minX, $minY, $maxX, $maxY) }
+    $out.BadgeOnly = ($diff -gt 0 -and $outside -eq 0)
+    $out.Ok = $out.BadgeOnly
+    if ($diff -eq 0) { $out.Detail = 'badge-missing' }
+    elseif ($outside -gt 0) { $out.Detail = "outside-badge=$outside" }
+    else { $out.Detail = "badge-only diff=$diff bbox=$minX,$minY-$maxX,$maxY" }
+    return [pscustomobject]$out
+}
+
+function Invoke-TraceCase {
+    param([string]$Dir, [string]$CaseRunId, [string]$CaseId, [string[]]$RequiredSubs = @(), [switch]$Filtered)
+    $mode = if ($CaseId -eq 'T02') { 'cpu' } else { 'gpu' }
+    $fixtureName = if ($CaseId -eq 'T02') { 'editor' } else { 'pressure' }
+    $caseFrames = if ($CaseId -eq 'T02') { 120 } else { 50 }
+    New-CaseDirectory $Dir
+    $argsList = @('--verify-frame-pipeline=trace', "--frame-run-id=$CaseRunId",
+        '--render-execution=single','--render-sampling=exact',"--frame-trace=$mode",
+        "--frame-baseline-fixture=$fixtureName","--verify-frame-limit=$caseFrames",'--project=.')
+    $manifest = New-CaseManifest -Dir $Dir -CaseRunId $CaseRunId -Arguments $argsList -FixtureName $fixtureName -CaseFrames $caseFrames -Mode 'trace' -CaseId $CaseId -TraceMode $mode
+    $manifest.framesArgument = $script:Frames
+    $manifest.subcases = @($RequiredSubs)
+    $manifest.filtered = [bool]$Filtered
+    $manifestPath = Join-Path $Dir 'manifest.json'
+    $started = [DateTime]::UtcNow
+    $manifest.startedUtc = $started.ToString('o')
+    Save-Manifest $manifest $manifestPath
+    $stdout = Join-Path $Dir 'stdout.log'
+    $stderr = Join-Path $Dir 'stderr.log'
+    $capture = Join-Path $Dir 'out\frame_baseline_verification.ppm'
+    $tracePath = Join-Path $Dir 'out\frame-trace.csv'
+    $replayPath = Join-Path $Dir 'out\frame-baseline-replay.csv'
+    $scenePath = Join-Path $Dir 'out\frame-baseline.scene'
+    $exitCode = Invoke-EngineRun -Dir $Dir -Arguments $argsList -Stdout $stdout -Stderr $stderr
+    if ($exitCode -eq 'Timeout') {
+        $manifest.result = @{ code = 'Timeout'; detail = '' }
+        $manifest.completedUtc = [DateTime]::UtcNow.ToString('o')
+        Save-Manifest $manifest $manifestPath
+        return [pscustomobject]@{ Code = 'Timeout'; Detail = ''; Passed = $false; ManifestPath = $manifestPath; Manifest = $manifest; ExitCode = 'Timeout'; Dir = $Dir }
+    }
+    $result = Test-FrameEvidence -RunId $CaseRunId -Execution single -StartedUtc $started -ExitCode $exitCode -Stdout $stdout -Stderr $stderr -Capture $capture -RequiredChecks @("$CaseId/trace")
+    Write-Host "Evidence checked $($result.Code)"
+    $manifest.exitCode = [int]$exitCode
+
+    # Trace CSV (T02/T03 layout and cross-frame timing relations; see the timing model in the help).
+    $stats = $null
+    if ($result.Code -eq 'Ok') {
+        $csvResult = Test-FrameTraceCsv -Path $tracePath -RunId $CaseRunId -CaseId $CaseId -ExpectedFrames $caseFrames -StartedUtc $started
+        if ($csvResult.Code -ne 'Ok') {
+            $result = [pscustomobject]@{ Code = [string]$csvResult.Code; Detail = [string]$csvResult.Detail }
+        } else {
+            $stats = $csvResult.Stats
+            $manifest.traceHash = (Get-FileHash -LiteralPath $tracePath).Hash
+            $manifest.traceRows = $stats.TotalRows
+            $manifest.traceSpans = $stats.SpanRows
+            $manifest.traceGpu = $stats.GpuRows
+            $manifest.traceReady = $stats.Ready
+            $manifest.traceMissing = $stats.Missing
+        }
+    }
+    # FrameTrace summary line and FrameTraceExport line.
+    if ($result.Code -eq 'Ok') {
+        $summaryResult = Test-FrameTraceSummary -Stdout $stdout -RunId $CaseRunId -Mode $mode -Fixture $fixtureName -ExpectedFrames $caseFrames -ExpectedSpans $stats.SpanRows -ExpectedGpu $stats.GpuRows -ExpectedReady $stats.Ready -ExpectedMissing $stats.Missing -ExpectedRows $stats.TotalRows
+        if ($summaryResult.Code -ne 'Ok') {
+            $result = [pscustomobject]@{ Code = [string]$summaryResult.Code; Detail = [string]$summaryResult.Detail }
+        }
+    }
+    # FrameSubcheck lines.
+    if ($result.Code -eq 'Ok') {
+        $subResult = Test-FrameSubchecks -Stdout $stdout -CaseId $CaseId -Required $RequiredSubs -Filtered:$Filtered
+        if ($subResult.Code -ne 'Ok') {
+            $result = [pscustomobject]@{ Code = [string]$subResult.Code; Detail = [string]$subResult.Detail }
+        } else {
+            $manifest.subcheckResult = [string]$subResult.Detail
+            $manifest.subchecksPassed = @($subResult.Passed)
+        }
+    }
+    # Replay CSV and generated scene.
+    if ($result.Code -eq 'Ok') {
+        if (!(Test-Path -LiteralPath $replayPath) -or !(Test-Path -LiteralPath $scenePath)) {
+            $result = [pscustomobject]@{ Code = 'MissingReplay'; Detail = $fixtureName }
+        } else {
+            $replayRows = @(Import-Csv -LiteralPath $replayPath)
+            if ($replayRows.Count -ne $caseFrames) {
+                $result = [pscustomobject]@{ Code = 'WrongReplayCount'; Detail = "$($replayRows.Count)" }
+            }
+            $manifest.replayHash = (Get-FileHash -LiteralPath $replayPath).Hash
+            $manifest.generatedSceneHash = (Get-FileHash -LiteralPath $scenePath).Hash
+        }
+    }
+
+    if ($CaseId -eq 'T03') {
+        # FrameTrace unit test (compiled and run through tools/test_frame_trace.ps1).
+        $unitDir = Join-Path $Dir 'unit'
+        New-Item -ItemType Directory -Path $unitDir -Force | Out-Null
+        $unitConsole = Join-Path $unitDir 'console.log'
+        $unitLog = Join-Path $unitDir 'test_frame_trace.log'
+        $unitScript = Join-Path $PSScriptRoot 'test_frame_trace.ps1'
+        $unitExit = 1
+        $unitOutput = ''
+        try {
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $unitScript -Repo $script:Repo -OutDir $unitDir -Configuration $script:Configuration *> $unitConsole
+            $unitExit = $LASTEXITCODE
+            if (Test-Path -LiteralPath $unitConsole) { $unitOutput = [IO.File]::ReadAllText($unitConsole) }
+        } catch {
+            $unitExit = 1
+            $unitOutput = $_.Exception.Message
+        }
+        $unitPassed = ($unitExit -eq 0) -and ($unitOutput -match 'FrameTrace T02/T03 tests passed')
+        $manifest.unitTest = [ordered]@{
+            exitCode = $unitExit; passed = $unitPassed; log = 'unit/test_frame_trace.log'; console = 'unit/console.log'
+        }
+        if (!$unitPassed -and $result.Code -eq 'Ok') {
+            $result = [pscustomobject]@{ Code = 'UnitTestFailed'; Detail = "exit=$unitExit" }
+        }
+    }
+
+    if ($CaseId -eq 'T02') {
+        # Trace-off determinism control: same fixture/limit, baseline mode, trace=off.
+        # Events (replay CSV) must be byte-identical between trace-on and trace-off.
+        # The picture must be identical too, except for the T02/last-back frameId badge
+        # that only the trace-on run draws in the top-left corner of the captured frame.
+        $controlDir = Join-Path $Dir 'control-off'
+        $controlRunId = "$CaseRunId-off"
+        $control = Invoke-BaselineCase -Dir $controlDir -CaseRunId $controlRunId -FixtureName 'editor' -CaseFrames 120
+        $controlReplayHash = $null
+        $controlCaptureHash = $null
+        $replayMatch = $false
+        $captureMatch = $false
+        $badgeDiff = $null
+        if (Test-Path -LiteralPath $control.Replay) { $controlReplayHash = (Get-FileHash -LiteralPath $control.Replay).Hash }
+        if (Test-Path -LiteralPath $control.Capture) { $controlCaptureHash = (Get-FileHash -LiteralPath $control.Capture).Hash }
+        if ($control.Code -eq 'Ok' -and $controlReplayHash -and (Test-Path -LiteralPath $replayPath)) {
+            $replayMatch = ($controlReplayHash -eq (Get-FileHash -LiteralPath $replayPath).Hash)
+        }
+        if ($control.Code -eq 'Ok' -and (Test-Path -LiteralPath $capture) -and (Test-Path -LiteralPath $control.Capture)) {
+            $badgeDiff = Test-BadgeOnlyCaptureDiff -TracePath $capture -ControlPath $control.Capture
+            $captureMatch = [bool]$badgeDiff.Ok
+        }
+        $manifest.controlRunId = $controlRunId
+        $manifest.control = [ordered]@{
+            manifest = 'control-off/manifest.json'
+            runId = $controlRunId
+            exitCode = $control.ExitCode
+            result = @{ code = [string]$control.Code; detail = [string]$control.Detail }
+            replayHash = $controlReplayHash
+            captureHash = $controlCaptureHash
+            replayMatches = $replayMatch
+            captureMatches = $captureMatch
+            captureDiffPixels = if ($badgeDiff) { [int]$badgeDiff.DiffPixels } else { $null }
+            captureDiffBBox = if ($badgeDiff -and $badgeDiff.BBox) { @($badgeDiff.BBox) } else { @() }
+            captureBadgeOnly = if ($badgeDiff) { [bool]$badgeDiff.BadgeOnly } else { $false }
+            captureDiffDetail = if ($badgeDiff) { [string]$badgeDiff.Detail } else { 'not-compared' }
+        }
+        $manifest.controlReplayHash = $controlReplayHash
+        $manifest.controlCaptureHash = $controlCaptureHash
+        $manifest.replayMatchesControl = $replayMatch
+        $manifest.captureMatchesControl = $captureMatch
+        $manifest.captureDiffPixels = if ($badgeDiff) { [int]$badgeDiff.DiffPixels } else { $null }
+        $manifest.captureDiffBBox = if ($badgeDiff -and $badgeDiff.BBox) { @($badgeDiff.BBox) } else { @() }
+        $manifest.captureBadgeOnly = if ($badgeDiff) { [bool]$badgeDiff.BadgeOnly } else { $false }
+        $manifest.determinism = if ($replayMatch -and $captureMatch) { 'identical-except-badge' } else { 'mismatch' }
+        if ($result.Code -eq 'Ok') {
+            if ($control.Code -ne 'Ok') {
+                $result = [pscustomobject]@{ Code = "Control$($control.Code)"; Detail = [string]$control.Detail }
+            } elseif (!$replayMatch -or !$captureMatch) {
+                $badgeDetail = if ($badgeDiff) { [string]$badgeDiff.Detail } else { 'not-compared' }
+                $result = [pscustomobject]@{ Code = 'TraceOffMismatch'; Detail = "replay=$replayMatch capture=$captureMatch ($badgeDetail)" }
+            }
+        }
+    }
+
+    $finalCode = [string]$result.Code
+    $finalDetail = [string]$result.Detail
+    $passed = ($finalCode -eq 'Ok')
+    if ($Filtered -and $passed) {
+        $finalCode = "Subcheck $CaseId/$($RequiredSubs[0])"
+        $finalDetail = 'passed'
+        $manifest.subcheck = "$CaseId/$($RequiredSubs[0])"
+        $manifest.subcheckPassed = $true
+    }
+    $manifest.result = @{ code = $finalCode; detail = $finalDetail }
+    $manifest.completedUtc = [DateTime]::UtcNow.ToString('o')
+    if (Test-Path -LiteralPath $capture) { $manifest.captureHash = (Get-FileHash -LiteralPath $capture).Hash }
+    if (Test-Path -LiteralPath $stdout) {
+        $manifest.observations = @([IO.File]::ReadAllLines($stdout) | Where-Object { $_ -match '^(FrameConfig |FrameRun |FrameTrace |FrameTraceExport |FrameCheck |FrameSubcheck |Capture GL renderer:)' })
+    }
+    Save-Manifest $manifest $manifestPath
+    return [pscustomobject]@{ Code = $finalCode; Detail = $finalDetail; Passed = $passed; ManifestPath = $manifestPath; Manifest = $manifest; ExitCode = $exitCode; Dir = $Dir }
+}
+
+$results = @()
+foreach ($case in $caseList) {
+    if ($case -eq 'T01') {
+        $dir = Join-Path $run "$Configuration\single\baseline"
+        $caseResult = Invoke-BaselineCase -Dir $dir -CaseRunId $RunId -FixtureName $Fixture -CaseFrames $Frames
+    } else {
+        $dir = Join-Path $run "$Configuration\single\trace\$case"
+        $subs = @()
+        $filtered = $false
+        if ($subMap.ContainsKey($case)) {
+            $subs = @($subMap[$case])
+            $filtered = $true
+        }
+        $caseResult = Invoke-TraceCase -Dir $dir -CaseRunId $RunId -CaseId $case -RequiredSubs $subs -Filtered:$filtered
+    }
+    $results += [pscustomobject]@{ Case = $case; Code = [string]$caseResult.Code; Detail = [string]$caseResult.Detail; Passed = [bool]$caseResult.Passed; ManifestPath = $caseResult.ManifestPath }
+    Write-Host "Frame verification $($caseResult.Code) - $($caseResult.Detail) - $($caseResult.ManifestPath)"
+}
+
+$firstFailure = $null
+foreach ($entry in $results) {
+    if (!$entry.Passed) { $firstFailure = $entry; break }
+}
+if ($results.Count -gt 1) {
+    $overallCode = if ($firstFailure) { $firstFailure.Code } else { 'Ok' }
+    $overallDetail = ($results | ForEach-Object { "$($_.Case)=$($_.Code)" }) -join ';'
+    Write-Host "Frame verification $overallCode - $overallDetail - $run"
+}
+if ($firstFailure) {
+    if ($firstFailure.Code -eq 'Timeout') { exit 3 }
+    exit 1
+}
 exit 0

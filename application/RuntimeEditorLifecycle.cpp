@@ -17,6 +17,8 @@
 
 #include "../framework/object.h"
 #include "../mesh/mesh.h"
+#include "../renderer/RendererFrameStats.h"
+#include "../renderer/renderer.h"
 #include "../tools/Logger/LogManager.h"
 
 #include "../third_party/GLFW/glfw3.h"
@@ -555,6 +557,14 @@ namespace GL_RUNTIME
 
 		callbacks.renderUi = [&context, &state, config]()
 		{
+			// C02: the GPU results shown by this frame's stats may come from an
+			// earlier source frame; the debug badge shows both ids side by side.
+			unsigned int gpuSourceFrameId = 0;
+			if (const auto& renderer = context.renderResources.renderer())
+			{
+				gpuSourceFrameId = static_cast<unsigned int>(
+					renderer->getLastFrameStats().rendererGpuSourceFrameId);
+			}
 			RuntimeGuiHost::renderFrame({
 				config.window,
 				[&context, &state, config]()
@@ -654,7 +664,8 @@ namespace GL_RUNTIME
 					// Snapshot the frame that is being displayed so a click in
 					// the next frames picks against exactly these matrices.
 					captureDisplayedPickFrame(context, state, inputRouter, config.window);
-				}
+				},
+				gpuSourceFrameId
 			});
 		};
 		return callbacks;

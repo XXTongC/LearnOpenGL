@@ -152,6 +152,7 @@
     <ClCompile Include="engine\AssetSubsystem.cpp" />
     <ClCompile Include="engine\Engine.cpp" />
     <ClCompile Include="engine\EngineObject.cpp" />
+    <ClCompile Include="engine\frame\FrameTrace.cpp" />
     <ClCompile Include="engine\LegacySceneWorldBuilder.cpp" />
     <ClCompile Include="engine\Level.cpp" />
     <ClCompile Include="engine\PersistentIdPolicy.cpp" />
@@ -501,6 +502,8 @@
     <ClInclude Include="engine\EngineObject.h" />
     <ClInclude Include="engine\EngineRunMode.h" />
     <ClInclude Include="engine\EngineSubsystem.h" />
+    <ClInclude Include="engine\frame\FrameTypes.h" />
+    <ClInclude Include="engine\frame\FrameTrace.h" />
     <ClInclude Include="engine\LegacySceneWorldBuilder.h" />
     <ClInclude Include="engine\LegacySceneWorldStats.h" />
     <ClInclude Include="engine\Level.h" />

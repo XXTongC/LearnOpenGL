@@ -47,10 +47,15 @@ namespace GL_RUNTIME
 	class RuntimeFrameDisplayRecorder
 	{
 	public:
+		// C02: frameId is the runtime frame id allocated before the tick; the
+		// recorder stamps the same number on its display snapshot (and on the
+		// VFX frame derived from it). 0 keeps the recorder's own counter for
+		// non-verification runs.
 		static void record(
 			GLframework::AppRuntimeContext& context,
 			int framebufferWidth,
-			int framebufferHeight
+			int framebufferHeight,
+			std::uint64_t frameId = 0
 		);
 
 		static RuntimeFrameDisplaySnapshot snapshot();

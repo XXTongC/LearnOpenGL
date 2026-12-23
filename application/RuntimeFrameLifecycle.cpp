@@ -13,6 +13,7 @@
 #include "RuntimeVerificationStopPolicy.h"
 #include "RuntimeVerificationOutcome.h"
 #include "../engine/Engine.h"
+#include "../engine/frame/FrameTrace.h"
 
 namespace GL_RUNTIME
 {
@@ -48,7 +49,11 @@ namespace GL_RUNTIME
 			{
 				// Keep the old loop: every normal swap displays the previous frame.
 				// Explicitly present the final captured frame before stopping.
+				const std::int64_t swapBeginNs = GL_FRAME::FrameTrace::nowNs();
 				GL_APP->swapBuffers();
+				const std::int64_t swapEndNs = GL_FRAME::FrameTrace::nowNs();
+				RuntimeFramePipelineVerification::onSwapSpan(
+					state.renderedFrameCount(), swapBeginNs, swapEndNs, "presents-final-frame");
 				RuntimeFramePipelineVerification::onSwap(state.renderedFrameCount());
 				if (!RuntimeFramePipelineVerification::finish(config.verification.maxFrames))
 					RuntimeVerificationOutcome::markFailed();
@@ -56,9 +61,22 @@ namespace GL_RUNTIME
 			return false;
 		}
 
+		// Old order (M1 keeps it): poll and swap are separate steps; the swap
+		// presents the frame that was drawn in the previous iteration.
+		const unsigned int nextFrameId = state.renderedFrameCount() + 1;
+		const std::int64_t pollBeginNs = GL_FRAME::FrameTrace::nowNs();
 		const bool continued = GL_APP->update();
+		const std::int64_t pollEndNs = GL_FRAME::FrameTrace::nowNs();
 		if (continued && config.verification.framePipelineBaseline)
+		{
+			RuntimeFramePipelineVerification::onPoll(nextFrameId, pollBeginNs, pollEndNs);
+			const std::int64_t swapBeginNs = GL_FRAME::FrameTrace::nowNs();
+			GL_APP->swapBuffers();
+			const std::int64_t swapEndNs = GL_FRAME::FrameTrace::nowNs();
+			RuntimeFramePipelineVerification::onSwapSpan(
+				state.renderedFrameCount(), swapBeginNs, swapEndNs, "presents-previous-frame");
 			RuntimeFramePipelineVerification::onSwap(state.renderedFrameCount());
+		}
 		return continued;
 	}
 
@@ -124,6 +142,7 @@ namespace GL_RUNTIME
 				framebufferWidth,
 				framebufferHeight,
 				deltaSeconds,
+				config.verification.framePipelineBaseline ? static_cast<unsigned int>(state.renderedFrameCount() + 1) : 0,
 				config.verification.framePipelineBaseline ? static_cast<unsigned int>(state.renderedFrameCount() + 1) : 0
 			},
 			frameCallbacks

@@ -125,11 +125,19 @@ bool GL_APPLICATION::Application::init(const int& width, const int& height)
 	glfwSetScrollCallback(mWindow, scrollCallback);
 	return true;
 }
+bool GL_APPLICATION::Application::shouldClose() const
+{
+	return glfwWindowShouldClose(mWindow) != 0;
+}
+void GL_APPLICATION::Application::pollEvents()
+{
+	glfwPollEvents();
+}
 bool GL_APPLICATION::Application::update()
 {
-	if (glfwWindowShouldClose(mWindow))
+	if (shouldClose())
 		return false;
-	glfwPollEvents();
+	pollEvents();
 	swapBuffers();
 
 	return true;

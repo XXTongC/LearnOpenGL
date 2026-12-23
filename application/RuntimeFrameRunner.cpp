@@ -8,6 +8,9 @@
 #include "../engine/Engine.h"
 #include "../engine/RendererBackendFrameTypes.h"
 #include "../engine/RendererSubsystem.h"
+#include "../engine/frame/FrameTrace.h"
+#include "../renderer/renderer.h"
+#include "../renderer/RendererFramePassProfile.h"
 #include "../framework/object.h"
 #include "../framework/scene.h"
 #include "../tools/sceneSetup/WorldSceneBuilder.h"
@@ -38,6 +41,32 @@ namespace GL_RUNTIME
 		std::uint64_t gLastFrameChildListCopies{ 0 };
 		double gRecordTotalUs{ 0.0 };
 		double gLastRecordUs{ 0.0 };
+
+		// C02: records a CPU trace span for the frame being produced. No-op when
+		// tracing is off or the frame has no runtime identity.
+		void traceSpan(
+			unsigned int frameId,
+			GL_FRAME::TraceStage stage,
+			std::int64_t beginNs,
+			std::int64_t endNs,
+			const char* waitReason = nullptr)
+		{
+			if (!RuntimeFramePipelineVerification::traceEnabled() || frameId == 0)
+			{
+				return;
+			}
+			GL_FRAME::FrameTrace& trace = GL_FRAME::FrameTrace::instance();
+			GL_FRAME::TraceSpan span;
+			span.runId = trace.runId();
+			span.frameId = frameId;
+			span.viewId = GL_FRAME::kMainViewId;
+			span.stage = stage;
+			span.thread = "main";
+			span.beginNs = beginNs;
+			span.endNs = endNs;
+			span.waitReason = waitReason != nullptr ? waitReason : "";
+			trace.recordSpan(span);
+		}
 
 		void mixDisplayBytes(std::uint64_t& checksum, const void* data, std::size_t size)
 		{
@@ -143,12 +172,17 @@ namespace GL_RUNTIME
 	void RuntimeFrameDisplayRecorder::record(
 		GLframework::AppRuntimeContext& context,
 		int framebufferWidth,
-		int framebufferHeight)
+		int framebufferHeight,
+		std::uint64_t frameId)
 	{
 		const auto recordStarted = std::chrono::steady_clock::now();
 		RuntimeFrameDisplaySnapshot snapshot{};
 		snapshot.valid = true;
-		snapshot.frameId = gNextDisplayFrameId++;
+		// C02: the recorder receives the runtime frame id allocated before the
+		// tick, so the display snapshot, the VFX frame and the trace share one
+		// number. Non-verification runs pass 0 and keep the old counter.
+		const std::uint64_t nextDisplayFrameId = gNextDisplayFrameId++;
+		snapshot.frameId = frameId != 0 ? frameId : nextDisplayFrameId;
 		snapshot.projectionVersion = GL_SCENE::worldProjectionVersion();
 		snapshot.framebufferWidth = framebufferWidth;
 		snapshot.framebufferHeight = framebufferHeight;
@@ -209,7 +243,13 @@ namespace GL_RUNTIME
 		const RuntimeFrameCallbacks& callbacks
 	)
 	{
+		const unsigned int frameId = config.frameId != 0 ? config.frameId : config.baselineFrameId;
+		const std::int64_t inputBeginNs = GL_FRAME::FrameTrace::nowNs();
 		context.cameraLights.cameracontrol->update();
+		const std::int64_t inputEndNs = GL_FRAME::FrameTrace::nowNs();
+		traceSpan(frameId, GL_FRAME::TraceStage::InputBatch, inputBeginNs, inputEndNs);
+
+		const std::int64_t worldBeginNs = GL_FRAME::FrameTrace::nowNs();
 		RuntimeRendererStateResourceAdapter::syncClearColorToRenderer(context.renderResources);
 		RuntimeLegacyExperimentLifecycle::update(context, legacyExperiments);
 		if (config.engine)
@@ -218,21 +258,28 @@ namespace GL_RUNTIME
 		}
 		const bool baseline = config.baselineFrameId != 0;
 		const bool replayOk = !baseline || RuntimeFrameBaselineReplay::advance(context, config.baselineFrameId);
+		const std::int64_t worldEndNs = GL_FRAME::FrameTrace::nowNs();
+		traceSpan(frameId, GL_FRAME::TraceStage::World, worldBeginNs, worldEndNs);
 
 		// View-dependent data must follow both camera controls and the world tick.
+		const std::int64_t extractBeginNs = GL_FRAME::FrameTrace::nowNs();
 		RuntimeSolarSystemVerification::prepareView(context);
 
 		// W3: remember what this frame is about to show (post-tick, pre-submit).
 		RuntimeFrameDisplayRecorder::record(
 			context,
 			config.framebufferWidth,
-			config.framebufferHeight);
+			config.framebufferHeight,
+			frameId);
+		const std::int64_t extractEndNs = GL_FRAME::FrameTrace::nowNs();
+		traceSpan(frameId, GL_FRAME::TraceStage::Extract, extractBeginNs, extractEndNs);
 
 		// VFX: freeze this frame's snapshot once, before any render path reads
 		// the context, and publish it through AppRuntimeContext::frameExtras.
 		// The host returns nullptr while no VFX effect is active. While an
 		// editor preview is displayed its frozen frame replaces the official
 		// host's frame; closing the preview restores the official context.
+		const std::int64_t publishBeginNs = GL_FRAME::FrameTrace::nowNs();
 		const std::uint64_t vfxFrameId = RuntimeFrameDisplayRecorder::snapshot().frameId;
 		if (baseline && RuntimeFramePipelineVerification::fixture() == "pressure")
 		{
@@ -246,7 +293,20 @@ namespace GL_RUNTIME
 		{
 			context.frameExtras = VfxSolarHost::instance().beginFrame(vfxFrameId);
 		}
+		const std::int64_t publishEndNs = GL_FRAME::FrameTrace::nowNs();
+		traceSpan(frameId, GL_FRAME::TraceStage::Publish, publishBeginNs, publishEndNs);
 
+		// C01: gpu trace requires the renderer's GPU timing profile so the pass
+		// registry and the timer pool issue per-pass queries for this frame.
+		if (RuntimeFramePipelineVerification::traceGpu())
+		{
+			if (auto* renderer = context.renderResources.renderer().get())
+			{
+				renderer->getFramePassProfile().rendererGpuTimingEnabled = true;
+			}
+		}
+
+		const std::int64_t prepareBeginNs = GL_FRAME::FrameTrace::nowNs();
 		if (config.engine && config.rendererSubsystem && config.rendererSubsystem->hasRendererBackend())
 		{
 			const GLengine::RendererFrameIntent rendererFrameIntent{
@@ -265,10 +325,15 @@ namespace GL_RUNTIME
 				config.framebufferHeight
 			});
 		}
+		const std::int64_t prepareEndNs = GL_FRAME::FrameTrace::nowNs();
+		traceSpan(frameId, GL_FRAME::TraceStage::Prepare, prepareBeginNs, prepareEndNs);
 
 		if (callbacks.renderUi)
 		{
+			const std::int64_t uiBeginNs = GL_FRAME::FrameTrace::nowNs();
 			callbacks.renderUi();
+			const std::int64_t uiEndNs = GL_FRAME::FrameTrace::nowNs();
+			traceSpan(frameId, GL_FRAME::TraceStage::UI, uiBeginNs, uiEndNs);
 		}
 		if (baseline)
 		{

@@ -10,6 +10,7 @@
 #include "RuntimeGuiHostTypes.h"
 #include "RuntimeViewport.h"
 #include "RuntimeFramePipelineVerification.h"
+#include "../engine/frame/FrameTrace.h"
 
 namespace GL_RUNTIME
 {
@@ -53,6 +54,27 @@ namespace GL_RUNTIME
 		auto* draw = ImGui::GetForegroundDrawList();
 		draw->AddRectFilled(start, ImVec2(corner.x, corner.y + size.y + 3.0f), IM_COL32(14, 22, 30, 230), 3.0f);
 		draw->AddText(ImVec2(start.x + 7.0f, start.y + 1.0f), IM_COL32(151, 234, 200, 255), fps);
+
+		if (RuntimeFramePipelineVerification::traceEnabled())
+		{
+			// M1 debug badge: the CPU frame being produced and, in gpu trace
+			// mode, the source frame of the GPU results shown in this frame's
+			// stats. The two ids are shown side by side and never merged.
+			const unsigned int frameId = static_cast<unsigned int>(GL_FRAME::FrameTrace::instance().currentFrameId());
+			char badge[64];
+			if (RuntimeFramePipelineVerification::traceGpu() && context.gpuSourceFrameId != 0)
+				std::snprintf(badge, sizeof(badge), "frame %u | GPU src %u", frameId, context.gpuSourceFrameId);
+			else
+				std::snprintf(badge, sizeof(badge), "frame %u", frameId);
+			const auto badgeSize = ImGui::CalcTextSize(badge);
+			const ImVec2 badgeStart(viewport->Pos.x + 8.0f, viewport->Pos.y + 6.0f);
+			draw->AddRectFilled(
+				badgeStart,
+				ImVec2(badgeStart.x + badgeSize.x + 14.0f, badgeStart.y + badgeSize.y + 4.0f),
+				IM_COL32(14, 22, 30, 230),
+				3.0f);
+			draw->AddText(ImVec2(badgeStart.x + 7.0f, badgeStart.y + 2.0f), IM_COL32(255, 214, 120, 255), badge);
+		}
 
 		ImGui::Render();
 

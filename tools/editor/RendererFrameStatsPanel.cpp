@@ -18,6 +18,12 @@ void GL_EDITOR::drawRendererFrameStatsPanel(const GLframework::Renderer* rendere
 		const GLframework::RendererFrameStats& stats = renderer->getLastFrameStats();
 		const bool pbrPathActive = stats.pbrDepthPrepassDrawCalls > 0 || stats.pbrSceneDrawCalls > 0;
 
+		ImGui::Text("CPU Frame: %llu", static_cast<unsigned long long>(stats.cpuFrameId));
+		ImGui::Text("GPU Source Frame: %llu (view %u)",
+			static_cast<unsigned long long>(stats.rendererGpuSourceFrameId),
+			static_cast<unsigned int>(stats.rendererGpuSourceViewId));
+		ImGui::Text("VFX GPU Source Frame: %llu",
+			static_cast<unsigned long long>(stats.vfxGpuSourceFrameId));
 		ImGui::Text("PBR Path Active: %s", pbrPathActive ? "Yes" : "No");
 		ImGui::Text("Renderer Passes Executed: %d", stats.rendererPassCount);
 		if (stats.rendererGpuTimingEnabled)
@@ -26,10 +32,11 @@ void GL_EDITOR::drawRendererFrameStatsPanel(const GLframework::Renderer* rendere
 			{
 				return static_cast<double>(value) / 1000000.0;
 			};
-			ImGui::Text("Renderer GPU Timing: %s, timed passes %d, frame %.3f ms",
+			ImGui::Text("Renderer GPU Timing: %s, timed passes %d, frame %.3f ms, source frame %llu",
 				stats.rendererGpuTimingAvailable ? "Available" : "Unavailable",
 				stats.rendererGpuTimedPassCount,
-				nsToMs(stats.rendererGpuFrameTimeNs));
+				nsToMs(stats.rendererGpuFrameTimeNs),
+				static_cast<unsigned long long>(stats.rendererGpuSourceFrameId));
 			ImGui::Text("Renderer GPU Timing Readback: %s, pending queries %d",
 				stats.rendererGpuTimingDeferredReadback ? "Deferred" : "Immediate",
 				stats.rendererGpuTimingPendingQueries);

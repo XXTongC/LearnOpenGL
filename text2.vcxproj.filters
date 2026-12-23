@@ -324,6 +324,9 @@
     <ClCompile Include="engine\EngineObject.cpp">
       <Filter>cppfile\GLengine</Filter>
     </ClCompile>
+    <ClCompile Include="engine\frame\FrameTrace.cpp">
+      <Filter>cppfile\GLengine</Filter>
+    </ClCompile>
     <ClCompile Include="engine\LegacySceneWorldBuilder.cpp">
       <Filter>cppfile\GLengine</Filter>
     </ClCompile>
@@ -1290,6 +1293,12 @@
       <Filter>include\GLengine</Filter>
     </ClInclude>
     <ClInclude Include="engine\EngineSubsystem.h">
+      <Filter>include\GLengine</Filter>
+    </ClInclude>
+    <ClInclude Include="engine\frame\FrameTypes.h">
+      <Filter>include\GLengine</Filter>
+    </ClInclude>
+    <ClInclude Include="engine\frame\FrameTrace.h">
       <Filter>include\GLengine</Filter>
     </ClInclude>
     <ClInclude Include="engine\LegacySceneWorldBuilder.h">

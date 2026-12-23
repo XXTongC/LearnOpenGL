@@ -34,6 +34,8 @@ namespace GL_APPLICATION
 		static Application* getInstance();
 
 		bool init(const int& width = 800, const int& height = 600);
+		bool shouldClose() const;
+		void pollEvents();
 		bool update();
 		void swapBuffers();
 		void destroy();
