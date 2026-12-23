@@ -693,6 +693,12 @@
     <ClCompile Include="application\RuntimeFrameTimeScenario.cpp">
       <Filter>cppfile\Application</Filter>
     </ClCompile>
+    <ClCompile Include="application\RuntimeFrameExtraction.cpp">
+      <Filter>cppfile\Application</Filter>
+    </ClCompile>
+    <ClCompile Include="application\RuntimeFrameSceneVerification.cpp">
+      <Filter>cppfile\Application</Filter>
+    </ClCompile>
     <ClCompile Include="application\RuntimeFrameBaselineReplay.cpp">
       <Filter>cppfile\Application</Filter>
     </ClCompile>
@@ -928,6 +934,9 @@
       <Filter>cppfile\GLframework\renderer</Filter>
     </ClCompile>
     <ClCompile Include="renderer\RenderQueue.cpp">
+      <Filter>cppfile\GLframework\renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="renderer\scene\RenderScene.cpp">
       <Filter>cppfile\GLframework\renderer</Filter>
     </ClCompile>
     <ClCompile Include="renderer\RendererFramePassProfile.cpp">
@@ -1313,6 +1322,9 @@
     <ClInclude Include="engine\frame\FrameTime.h">
       <Filter>include\GLengine</Filter>
     </ClInclude>
+    <ClInclude Include="engine\frame\FramePacket.h">
+      <Filter>include\GLengine</Filter>
+    </ClInclude>
     <ClInclude Include="engine\LegacySceneWorldBuilder.h">
       <Filter>include\GLengine</Filter>
     </ClInclude>
@@ -1419,6 +1431,12 @@
       <Filter>include\application</Filter>
     </ClInclude>
     <ClInclude Include="application\RuntimeFrameTimeScenario.h">
+      <Filter>include\application</Filter>
+    </ClInclude>
+    <ClInclude Include="application\RuntimeFrameExtraction.h">
+      <Filter>include\application</Filter>
+    </ClInclude>
+    <ClInclude Include="application\RuntimeFrameSceneVerification.h">
       <Filter>include\application</Filter>
     </ClInclude>
     <ClInclude Include="application\RuntimeFrameBaselineReplay.h">
@@ -1896,6 +1914,9 @@
       <Filter>include\GLframework\renderer</Filter>
     </ClInclude>
     <ClInclude Include="renderer\VisibilityView.h">
+      <Filter>include\GLframework\renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="renderer\scene\RenderScene.h">
       <Filter>include\GLframework\renderer</Filter>
     </ClInclude>
     <ClInclude Include="renderer\ShadowRenderStats.h">

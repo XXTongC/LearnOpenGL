@@ -17,6 +17,8 @@ namespace GL_RUNTIME
         std::string sampling{ "exact" };
         // C02 time verification: T04 | T05 | T06.
         std::string timeCase;
+        // M3 scene verification: T07 | T08 | T09 (--frame-scene-case=).
+        std::string sceneCase;
         // T06 outcome: impact | escape.
         std::string frameTimeOutcome{ "impact" };
         // C01: --frame-trace=off|cpu|gpu. "off" is the default; trace

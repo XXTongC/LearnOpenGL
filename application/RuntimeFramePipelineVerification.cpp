@@ -57,17 +57,19 @@ namespace GL_RUNTIME
     {
         FrameVerificationRequest result;
         unsigned int modes = 0, ids = 0, fixtures = 0, executions = 0, samplings = 0, traces = 0;
-        unsigned int timeCases = 0, outcomes = 0;
+        unsigned int timeCases = 0, outcomes = 0, sceneCases = 0;
         bool otherVerification = false;
         bool traceVerification = false;
         bool timeVerification = false;
+        bool sceneVerification = false;
         for (int index = 1; index < argc; ++index)
         {
             const std::string_view arg(argv[index]);
             if (arg == "--verify-frame-pipeline" || arg == "--frame-run-id"
                 || arg == "--frame-baseline-fixture" || arg == "--render-execution"
                 || arg == "--render-sampling" || arg == "--frame-trace"
-                || arg == "--frame-time-case" || arg == "--frame-time-outcome")
+                || arg == "--frame-time-case" || arg == "--frame-time-outcome"
+                || arg == "--frame-scene-case")
             {
                 result.error = "Frame option requires a value";
                 continue;
@@ -80,19 +82,29 @@ namespace GL_RUNTIME
                 {
                     traceVerification = false;
                     timeVerification = false;
+                    sceneVerification = false;
                     result.mode = "baseline";
                 }
                 else if (arg == "--verify-frame-pipeline=trace")
                 {
                     traceVerification = true;
                     timeVerification = false;
+                    sceneVerification = false;
                     result.mode = "trace";
                 }
                 else if (arg == "--verify-frame-pipeline=time")
                 {
                     traceVerification = false;
                     timeVerification = true;
+                    sceneVerification = false;
                     result.mode = "time";
+                }
+                else if (arg == "--verify-frame-pipeline=scene")
+                {
+                    traceVerification = false;
+                    timeVerification = false;
+                    sceneVerification = true;
+                    result.mode = "scene";
                 }
                 else
                     result.error = "Unsupported frame verification mode";
@@ -141,15 +153,20 @@ namespace GL_RUNTIME
                 ++outcomes;
                 result.frameTimeOutcome = std::string(arg.substr(21));
             }
+            else if (arg.starts_with("--frame-scene-case="))
+            {
+                ++sceneCases;
+                result.sceneCase = std::string(arg.substr(19));
+            }
             else if (arg.starts_with("--verify-") && !arg.starts_with("--verify-frame-limit="))
             {
                 otherVerification = true;
             }
         }
         if (modes > 1 || ids > 1 || fixtures > 1 || executions > 1 || samplings > 1 || traces > 1
-            || timeCases > 1 || outcomes > 1)
+            || timeCases > 1 || outcomes > 1 || sceneCases > 1)
             result.error = "Duplicate frame option";
-        if (!result.active && (ids || fixtures || (traces && result.traceMode != "off") || timeCases || outcomes))
+        if (!result.active && (ids || fixtures || (traces && result.traceMode != "off") || timeCases || outcomes || sceneCases))
             result.error = "Frame identity, fixture and trace require a frame verification mode";
         if (result.active)
         {
@@ -185,10 +202,21 @@ namespace GL_RUNTIME
                     result.error = "Frame time outcome requires --frame-time-case=T06";
                 }
             }
+            else if (sceneVerification)
+            {
+                if (result.traceMode != "off")
+                    result.error = "Frame trace requires --verify-frame-pipeline=trace";
+                if (timeCases != 0 || outcomes != 0)
+                    result.error = "Frame time case requires --verify-frame-pipeline=time";
+                if (sceneCases != 1 || (result.sceneCase != "T07" && result.sceneCase != "T08" && result.sceneCase != "T09"))
+                    result.error = "Scene verification requires --frame-scene-case=T07, T08 or T09";
+            }
             else
             {
                 if (timeCases != 0 || outcomes != 0)
                     result.error = "Frame time case requires --verify-frame-pipeline=time";
+                if (sceneCases != 0)
+                    result.error = "Frame scene case requires --verify-frame-pipeline=scene";
                 if (traceVerification)
                 {
                     if (!traceModeActive(result.traceMode))
@@ -208,7 +236,7 @@ namespace GL_RUNTIME
 
     const char* RuntimeFramePipelineVerification::legacyMode(const FrameVerificationRequest& request)
     {
-        if (!request.active || !request.valid || request.mode == "time")
+        if (!request.active || !request.valid || request.mode == "time" || request.mode == "scene")
             return nullptr;
         return !traceModeActive(request.traceMode)
             && (request.fixture == "solar" || request.fixture == "solar-follow")

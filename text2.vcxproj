@@ -282,6 +282,8 @@
     <ClCompile Include="application\RuntimeFramePipelineVerification.cpp" />
     <ClCompile Include="application\RuntimeFrameTimeVerification.cpp" />
     <ClCompile Include="application\RuntimeFrameTimeScenario.cpp" />
+    <ClCompile Include="application\RuntimeFrameExtraction.cpp" />
+    <ClCompile Include="application\RuntimeFrameSceneVerification.cpp" />
     <ClCompile Include="application\RuntimeFrameBaselineReplay.cpp" />
     <ClCompile Include="application\RuntimeVerificationCleanupLifecycle.cpp" />
     <ClCompile Include="application\RuntimeVerificationCapture.cpp" />
@@ -391,6 +393,7 @@
     <ClCompile Include="renderer\PostProcessSettings.cpp" />
     <ClCompile Include="renderer\PostProcessSettingsConfig.cpp" />
     <ClCompile Include="renderer\RenderQueue.cpp" />
+    <ClCompile Include="renderer\scene\RenderScene.cpp" />
     <ClCompile Include="renderer\RendererFramePassProfile.cpp" />
     <ClCompile Include="renderer\RendererFramePassProfileConfig.cpp" />
     <ClCompile Include="renderer\RendererFramePassRegistry.cpp" />
@@ -540,6 +543,8 @@
     <ClInclude Include="application\RuntimeFramePipelineVerification.h" />
     <ClInclude Include="application\RuntimeFrameTimeVerification.h" />
     <ClInclude Include="application\RuntimeFrameTimeScenario.h" />
+    <ClInclude Include="application\RuntimeFrameExtraction.h" />
+    <ClInclude Include="application\RuntimeFrameSceneVerification.h" />
     <ClInclude Include="application\RuntimeFrameBaselineReplay.h" />
     <ClInclude Include="engine\serialization\ProjectPaths.h" />
     <ClInclude Include="engine\serialization\ContentHash.h" />
@@ -650,6 +655,7 @@
     <ClInclude Include="renderer\SceneRenderPass.h" />
     <ClInclude Include="renderer\Frustum.h" />
     <ClInclude Include="renderer\VisibilityView.h" />
+    <ClInclude Include="renderer\scene\RenderScene.h" />
     <ClInclude Include="renderer\ShadowResourceBinder.h" />
     <ClInclude Include="renderer\ShadowMeshDraw.h" />
     <ClInclude Include="renderer\ShadowRenderStats.h" />
