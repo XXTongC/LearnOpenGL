@@ -2,7 +2,7 @@
 
 - 仓库：`C:\Code\CodeOfC++\OpenGL_test\text2-refactor`；分支 `codex/multithread-render`；文档工作副本 `C:\Users\asus\Desktop\works\Render\multithread-render`（同步到仓库 `docs/multithread-render/`）。
 - 基线：`HEAD = c467601 docs(rhi): 回填 M5d 提交号`（M5 关闭状态）。
-- 性质：M6（同步全链回放、UI 冻结与所有者绘制、T02 首尾捕获、T24/write-fail 子例提前执行、帧尾交换）。**M6 只完成同步形态**：不拆线程、不开放 threaded（仍 exit=2），UI 平台半与所有者半仍同线程；两级渲染计划/设备执行器与平台线程拆分按 D15 并入 M8。最后同步安全点即 M6 提交 `M6_HASH`。
+- 性质：M6（同步全链回放、UI 冻结与所有者绘制、T02 首尾捕获、T24/write-fail 子例提前执行、帧尾交换）。**M6 只完成同步形态**：不拆线程、不开放 threaded（仍 exit=2），UI 平台半与所有者半仍同线程；两级渲染计划/设备执行器与平台线程拆分按 D15 并入 M8。最后同步安全点即 M6 提交 `99a7ce9`。
 - 关联：[M5d 记录](m5d-gl-owner-gate.md)、[M5a 记录](m5a-rhi-validation.md)、[决定 D15](../docs/04-decisions.md)、[问题记录 M6](../docs/05-issues.md)、[验证矩阵 T02/T22/T24](../docs/06-verification.md)。
 
 ## 运行身份
