@@ -26,7 +26,7 @@
 
 ## 进度与依赖
 
-2026-12-22 正式启动 M0，已建立初版证据驱动与太阳系旧路径入口。2026-12-23 M0 关闭：A 提交 `test(frame): 建立同步基线和证据校验` 已冻结（提交号见下方 M0 行），T01 通过，双配置回放与共有场景检查完成；原版太阳系捕获逐字节不稳定列为阻塞项（见 [M0 开工与关闭记录](../acceptance/m0-start.md)）。2026-12-24 M2 关闭：T04–T06 在 Debug/Release 双配置通过，T06 四组合同 Tick 事件与同 u 锚点一致，VFX Release 五模式 104/104（见 [M2 关闭记录](../acceptance/m2-frame-time.md)）。2026-12-24 M3 关闭：T07–T09 在 Debug/Release 通过（必需子断言 6/13/8 加额外项，共 29 项），world-authority 与 perf 回归通过（见 [M3 关闭记录](../acceptance/m3-scene.md)）。2026-12-24 M4 关闭：T10/T11 在 Debug/Release 通过（22/24 子断言），T06/T07–T09、instanced-mesh、editor-picking、belt timing 回归通过，干净全量 Release 轮 T01–T13 全 Ok（见 [M4 关闭记录](../acceptance/m4-view-preparation.md)）；M5 已开工，M5a 纯 CPU 校验/代际层与 T12/T13 通过，M5b 真实设备所有者 `GlExecutor`、T14 与静态纹理缓存退出通过（T14 18 子断言，全量 Release 轮 `lead-m5b-full-release` T01–T14 全 Ok；见 [M5a 记录](../acceptance/m5a-rhi-validation.md)、[M5b 记录](../acceptance/m5b-gl-owner.md)），GL 分批迁移（B1–B4，996 处调用）待做，**M5c** 完成 996 调用逐点归属（`audited 12 / sync-only 984 / false-positive 0`）、threaded 闸门实测与 PBR/Golden/Scene/VFX 回归及全量帧验证复核（见 [M5c 记录](../acceptance/m5c-gl-triage.md)）；M4 提交 `4d72b0e` 后已还原完整共享文件、重建并复跑，提交前最终重建全量轮 `lead-m5-final-release` 复核 T01–T13 全 Ok。**完整里程碑 5/11，M4 已关闭**。下表仅在相应代码和证据存在时更新。预检不抵 M0。里程碑可按通过顺序合入，禁止跨过依赖启用后续开关。
+2026-12-22 正式启动 M0，已建立初版证据驱动与太阳系旧路径入口。2026-12-23 M0 关闭：A 提交 `test(frame): 建立同步基线和证据校验` 已冻结（提交号见下方 M0 行），T01 通过，双配置回放与共有场景检查完成；原版太阳系捕获逐字节不稳定列为阻塞项（见 [M0 开工与关闭记录](../acceptance/m0-start.md)）。2026-12-24 M2 关闭：T04–T06 在 Debug/Release 双配置通过，T06 四组合同 Tick 事件与同 u 锚点一致，VFX Release 五模式 104/104（见 [M2 关闭记录](../acceptance/m2-frame-time.md)）。2026-12-24 M3 关闭：T07–T09 在 Debug/Release 通过（必需子断言 6/13/8 加额外项，共 29 项），world-authority 与 perf 回归通过（见 [M3 关闭记录](../acceptance/m3-scene.md)）。2026-12-24 M4 关闭：T10/T11 在 Debug/Release 通过（22/24 子断言），T06/T07–T09、instanced-mesh、editor-picking、belt timing 回归通过，干净全量 Release 轮 T01–T13 全 Ok（见 [M4 关闭记录](../acceptance/m4-view-preparation.md)）；M5 已开工，M5a 纯 CPU 校验/代际层与 T12/T13 通过，M5b 真实设备所有者 `GlExecutor`、T14 与静态纹理缓存退出通过（T14 18 子断言，全量 Release 轮 `lead-m5b-full-release` T01–T14 全 Ok；见 [M5a 记录](../acceptance/m5a-rhi-validation.md)、[M5b 记录](../acceptance/m5b-gl-owner.md)），GL 分批迁移（B1–B4，996 处调用）待做，**M5c** 完成 996 调用逐点归属（`audited 12 / sync-only 984 / false-positive 0`）、threaded 闸门实测与 PBR/Golden/Scene/VFX 回归及全量帧验证复核（提交 `fc463c8`，见 [M5c 记录](../acceptance/m5c-gl-triage.md)）；M4 提交 `4d72b0e` 后已还原完整共享文件、重建并复跑，提交前最终重建全量轮 `lead-m5-final-release` 复核 T01–T13 全 Ok。**完整里程碑 5/11，M4 已关闭**。下表仅在相应代码和证据存在时更新。预检不抵 M0。里程碑可按通过顺序合入，禁止跨过依赖启用后续开关。
 
 | 任务 | 依赖 | 交付与验收 | 状态 / 提交 |
 |---|---|---|---|
@@ -35,7 +35,7 @@
 | M2 | M1 | 时间与表现采样 T04–T06 | 完成：T04–T06 通过，VFX 五模式 104/104（`feat(frame): 分离世界模拟与流星表现采样`） |
 | M3 | M1 | 代理与版本 T07–T09 | 完成：T07–T09 通过（`b8c6cd6`，`feat(render): 加入只读帧包和增量场景代理`） |
 | M4 | M2、M3 | 多视角及实例准备 T10–T11 | 完成：T10/T11 通过（`refactor(render): 按视角准备实例与绘制数据`） |
-| M5 | M3，接入前须 M4 | 命令、资源和 GL 所有权 T12–T14 | 进行中：M5a（T12/T13，提交 `8fd06b6`）与 M5b（真实所有者 T14、静态缓存退出、GL 清单，提交 `d5471e2`）通过；M5c 归属审计（996 调用：audited 12 / sync-only 984 / 误报 0）、threaded 闸门实测、PBR/Golden/Scene/VFX 回归与全量帧验证复核通过（[M5c 记录](../acceptance/m5c-gl-triage.md)）；GL 分批迁移 B1–B4 与 M5 总提交待做 |
+| M5 | M3，接入前须 M4 | 命令、资源和 GL 所有权 T12–T14 | 进行中：M5a（T12/T13，提交 `8fd06b6`）与 M5b（真实所有者 T14、静态缓存退出、GL 清单，提交 `d5471e2`）通过；M5c 归属审计（996 调用：audited 12 / sync-only 984 / 误报 0；提交 `fc463c8`）、threaded 闸门实测、PBR/Golden/Scene/VFX 回归与全量帧验证复核通过（[M5c 记录](../acceptance/m5c-gl-triage.md)）；GL 分批迁移 B1–B4 与 M5 总提交待做 |
 | M6 | M4、M5 | 同步全链回放及 UI T02、T11、T22 | 未开工 |
 | M7 | M1、M3，接入前须 M6 | 有界队列和故障注入 T15–T16 | 未开工 |
 | M8 | M6、M7 | 独立 RT、窗口和关闭 T14、T17、T21–T22 | 未开工 |
