@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-# Frame pipeline verification driver (M0 baseline + M1 trace + M2 time + M3 scene + M4 view + M5a/M5b rhi + M6 ui/capture).
+# Frame pipeline verification driver (M0 baseline + M1 trace + M2 time + M3 scene + M4 view + M5a/M5b rhi + M6 ui/capture + M7 queue).
 #
 # Modes:   baseline (T01 manifest), trace (T02 CPU order trace, T03 late GPU trace),
 #          time (T04 clocks, T05 samples, T06 meteor presentation), scene (T07 freeze,
@@ -14,6 +14,10 @@
 #          tokens (unwritable target, interrupted write, cancelled target) and capture-only frame-end
 #          delivery policy, 4 sub-assertions; run it with -Subcases T24/write-fail. T24 is not part of
 #          the automatic ui cases: the full T24 integration case lands in M8).
+#          queue (T15 bounded frame exchange: capacity, building-throw, stop-ready, moved-from,
+#          control-full, consumer-throw; T16 fifo ordering (10000 tickets, seeds 1337/2468) and
+#          receipt-gap; pure CPU, no window/GL/frame loop; validates stdout through
+#          queue_evidence.psm1).
 # RHI:     T12/T13/T14 run "--verify-frame-pipeline=rhi --frame-rhi-case=<case>" in a single
 #          process and validate stdout through rhi_evidence.psm1: every required
 #          FrameRhiSubcheck exactly once and passing, one matching FrameCheck
@@ -61,11 +65,11 @@
 #          k+1 begins after Swap(k).end; Poll(k+1).begin >= Swap(k).end (the next frame starts only
 #          after the previous swap returned); Swap(k).begin >= Receipt(k).end and >= Capture(k).end.
 #          Frame 1's first span is Poll and the earliest span of the run.
-# Cases:   T01, T02, T03, T04, T05, T06, T07, T08, T09, T10, T11, T12, T13, T14, T22, T24. Without -Cases every automatic case of the selected modes
-#          runs (baseline -> T01, trace -> T02, T03, time -> T04, T05, T06, scene -> T07, T08, T09, view -> T10, T11, rhi -> T12, T13, T14, ui -> T22). Without -Modes
+# Cases:   T01, T02, T03, T04, T05, T06, T07, T08, T09, T10, T11, T12, T13, T14, T15, T16, T22, T24. Without -Cases every automatic case of the selected modes
+#          runs (baseline -> T01, trace -> T02, T03, time -> T04, T05, T06, scene -> T07, T08, T09, view -> T10, T11, rhi -> T12, T13, T14, queue -> T15, T16, ui -> T22). Without -Modes
 #          the modes are inferred from -Cases / -Subcases. Cases that do not belong to the selected modes are rejected.
 #          T24 has no automatic run at M6 (only its write-fail subcase is executed early); select it as -Subcases T24/write-fail.
-# Subcases: T02/last-back, T02/first-back, T03/mixed-clock, T24/write-fail. A filtered case only requires and reports its
+# Subcases: T02/last-back, T02/first-back, T03/mixed-clock, T24/write-fail, T15/<sub>, T16/<sub>. A filtered case only requires and reports its
 #          subcheck (manifest.result becomes "Subcheck <case>/<sub>"); it never counts as the
 #          main case passing. Without -Subcases every applicable subcheck must pass. With -Subcases and no
 #          -Cases only the cases that own the selected subcases run (e.g. -Modes ui -Subcases T24/write-fail).
@@ -80,7 +84,7 @@
 #          run 2/12/302 frames, T10/T11 run one CPU process with no frame loop and T14 runs one process with a hidden GL window;
 #          -Frames is ignored for trace/time/scene/view/rhi cases (recorded as framesArgument).
 # -Fixture: applies to baseline only. T02 always uses the editor fixture, T03 the
-#          pressure fixture and T04/T05/T06/T07/T08/T09/T10/T11/T12/T13/T14/T22/T24 the solar fixture. -BeltShadows is
+#          pressure fixture and T04/T05/T06/T07/T08/T09/T10/T11/T12/T13/T14/T15/T16/T22/T24 the solar fixture. -BeltShadows is
 #          baseline-only and rejected with trace/time/scene/view/rhi.
 # -Execution: only single is supported until M8; threaded/both exit 2.
 # Exit:    0 passed, 1 assertion/missing evidence, 2 usage/unsupported, 3 timeout.
@@ -171,15 +175,24 @@ if ($EvidenceOnly) {
         Write-Error "UI evidence validator self-tests failed (exit $uiTestExit)." -ErrorAction Continue
         exit 1
     }
+    $queueDir = Join-Path $run "$Configuration\single\queue"
+    New-Item -ItemType Directory -Path $queueDir -Force | Out-Null
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test_queue_evidence.ps1') *> (Join-Path $queueDir 'queue-evidence-tests.log')
+    $queueTestExit = $LASTEXITCODE
+    Get-Content (Join-Path $queueDir 'queue-evidence-tests.log')
+    if ($queueTestExit -ne 0) {
+        Write-Error "Queue evidence validator self-tests failed (exit $queueTestExit)." -ErrorAction Continue
+        exit 1
+    }
     Write-Host 'Evidence validator self-tests passed. No engine case executed.'
     exit 0
 }
 
 # ---- Argument validation (usage errors exit 2) ----
-$knownCases = @('T01', 'T02', 'T03', 'T04', 'T05', 'T06', 'T07', 'T08', 'T09', 'T10', 'T11', 'T12', 'T13', 'T14', 'T22', 'T24')
-$caseMode = @{ T01 = 'baseline'; T02 = 'trace'; T03 = 'trace'; T04 = 'time'; T05 = 'time'; T06 = 'time'; T07 = 'scene'; T08 = 'scene'; T09 = 'scene'; T10 = 'view'; T11 = 'view'; T12 = 'rhi'; T13 = 'rhi'; T14 = 'rhi'; T22 = 'ui'; T24 = 'ui' }
-$autoCases = @{ baseline = @('T01'); trace = @('T02', 'T03'); time = @('T04', 'T05', 'T06'); scene = @('T07', 'T08', 'T09'); view = @('T10', 'T11'); rhi = @('T12', 'T13', 'T14'); ui = @('T22') }
-$knownSubcases = @{ T02 = @('last-back', 'first-back'); T03 = @('mixed-clock'); T24 = @('write-fail') }
+$knownCases = @('T01', 'T02', 'T03', 'T04', 'T05', 'T06', 'T07', 'T08', 'T09', 'T10', 'T11', 'T12', 'T13', 'T14', 'T15', 'T16', 'T22', 'T24')
+$caseMode = @{ T01 = 'baseline'; T02 = 'trace'; T03 = 'trace'; T04 = 'time'; T05 = 'time'; T06 = 'time'; T07 = 'scene'; T08 = 'scene'; T09 = 'scene'; T10 = 'view'; T11 = 'view'; T12 = 'rhi'; T13 = 'rhi'; T14 = 'rhi'; T15 = 'queue'; T16 = 'queue'; T22 = 'ui'; T24 = 'ui' }
+$autoCases = @{ baseline = @('T01'); trace = @('T02', 'T03'); time = @('T04', 'T05', 'T06'); scene = @('T07', 'T08', 'T09'); view = @('T10', 'T11'); rhi = @('T12', 'T13', 'T14'); queue = @('T15', 'T16'); ui = @('T22') }
+$knownSubcases = @{ T02 = @('last-back', 'first-back'); T03 = @('mixed-clock'); T24 = @('write-fail'); T15 = @('capacity', 'building-throw', 'stop-ready', 'moved-from', 'control-full', 'consumer-throw'); T16 = @('ordering', 'receipt-gap') }
 
 if ($Execution -ne 'single') {
     Write-Error "Execution '$Execution' is not implemented until M8; only single is supported." -ErrorAction Continue
@@ -189,8 +202,8 @@ $modeList = @()
 if ($Modes) {
     foreach ($token in ($Modes -split ',')) {
         $mode = $token.Trim()
-        if ($mode -cne 'baseline' -and $mode -cne 'trace' -and $mode -cne 'time' -and $mode -cne 'scene' -and $mode -cne 'view' -and $mode -cne 'rhi' -and $mode -cne 'ui') {
-            Write-Error "Unknown or unsupported mode '$mode'. Supported: baseline, trace, time, scene, view, rhi, ui." -ErrorAction Continue
+        if ($mode -cne 'baseline' -and $mode -cne 'trace' -and $mode -cne 'time' -and $mode -cne 'scene' -and $mode -cne 'view' -and $mode -cne 'rhi' -and $mode -cne 'queue' -and $mode -cne 'ui') {
+            Write-Error "Unknown or unsupported mode '$mode'. Supported: baseline, trace, time, scene, view, rhi, queue, ui." -ErrorAction Continue
             exit 2
         }
         if ($modeList -contains $mode) {
@@ -205,7 +218,7 @@ if ($Cases) {
     foreach ($token in ($Cases -split ',')) {
         $case = $token.Trim()
         if ($knownCases -cnotcontains $case) {
-            Write-Error "Unknown case '$case'. Supported: T01, T02, T03, T04, T05, T06, T07, T08, T09, T10, T11, T12, T13, T14, T22, T24 (T24 only as -Subcases T24/write-fail)." -ErrorAction Continue
+            Write-Error "Unknown case '$case'. Supported: T01, T02, T03, T04, T05, T06, T07, T08, T09, T10, T11, T12, T13, T14, T15, T16, T22, T24 (T24 only as -Subcases T24/write-fail)." -ErrorAction Continue
             exit 2
         }
         if ($caseList -contains $case) {
@@ -220,13 +233,13 @@ if ($Subcases) {
     foreach ($token in ($Subcases -split ',')) {
         $sub = $token.Trim()
         if ($sub -cnotmatch '^(T[0-9]{2})/([a-z0-9-]+)$') {
-            Write-Error "Unknown subcase '$sub'. Supported: T02/last-back, T02/first-back, T03/mixed-clock, T24/write-fail." -ErrorAction Continue
+            Write-Error "Unknown subcase '$sub'. Supported: T02/last-back, T02/first-back, T03/mixed-clock, T24/write-fail, T15/capacity, T15/building-throw, T15/stop-ready, T15/moved-from, T15/control-full, T15/consumer-throw, T16/ordering, T16/receipt-gap." -ErrorAction Continue
             exit 2
         }
         $subCase = $Matches[1]
         $subName = $Matches[2]
         if (!$knownSubcases.ContainsKey($subCase) -or ($knownSubcases[$subCase] -notcontains $subName)) {
-            Write-Error "Unknown subcase '$sub'. Supported: T02/last-back, T02/first-back, T03/mixed-clock, T24/write-fail." -ErrorAction Continue
+            Write-Error "Unknown subcase '$sub'. Supported: T02/last-back, T02/first-back, T03/mixed-clock, T24/write-fail, T15/capacity, T15/building-throw, T15/stop-ready, T15/moved-from, T15/control-full, T15/consumer-throw, T16/ordering, T16/receipt-gap." -ErrorAction Continue
             exit 2
         }
         if (!$subMap.ContainsKey($subCase)) { $subMap[$subCase] = @() }
@@ -238,7 +251,7 @@ if ($Subcases) {
     }
 }
 if (!$Modes -and !$Cases -and !$Subcases) {
-    Write-Error 'All-mode verification is not yet implemented. Select -Modes baseline, trace, time, scene, view, rhi or ui (or -Cases T01..T14, T22, T24/write-fail).' -ErrorAction Continue
+    Write-Error 'All-mode verification is not yet implemented. Select -Modes baseline, trace, time, scene, view, rhi, queue or ui (or -Cases T01..T16, T22, T24/write-fail).' -ErrorAction Continue
     exit 2
 }
 if ($modeList.Count -eq 0) {
@@ -272,7 +285,7 @@ if (($caseList -contains 'T24') -and !$subMap.ContainsKey('T24')) {
     Write-Error 'T24 full automated run is not implemented at M6; only its write-fail subcase runs early: use -Subcases T24/write-fail.' -ErrorAction Continue
     exit 2
 }
-if ($BeltShadows -and (($modeList -contains 'trace') -or ($modeList -contains 'time') -or ($modeList -contains 'scene') -or ($modeList -contains 'view') -or ($modeList -contains 'rhi') -or ($modeList -contains 'ui'))) {
+if ($BeltShadows -and (($modeList -contains 'trace') -or ($modeList -contains 'time') -or ($modeList -contains 'scene') -or ($modeList -contains 'view') -or ($modeList -contains 'rhi') -or ($modeList -contains 'queue') -or ($modeList -contains 'ui'))) {
     Write-Error '-BeltShadows is only supported in baseline mode.' -ErrorAction Continue
     exit 2
 }
@@ -294,6 +307,10 @@ if (($modeList -contains 'rhi') -and $Fixture -ne 'solar') {
 }
 if (($modeList -contains 'ui') -and $Fixture -ne 'solar') {
     Write-Error '-Fixture applies to baseline only; ui cases always use the solar fixture.' -ErrorAction Continue
+    exit 2
+}
+if (($modeList -contains 'queue') -and $Fixture -ne 'solar') {
+    Write-Error '-Fixture applies to baseline only; queue cases always use the solar fixture.' -ErrorAction Continue
     exit 2
 }
 if (($modeList -contains 'trace') -and (($RunId + '-off').Length -gt 64)) {
@@ -331,6 +348,7 @@ Import-Module (Join-Path $PSScriptRoot 'scene_evidence.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'view_evidence.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'rhi_evidence.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'ui_evidence.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'queue_evidence.psm1') -Force
 
 $script:Repo = $repo
 $script:ExePath = $ExePath
@@ -346,6 +364,7 @@ $script:SceneExpectedFrames = @{ T07 = 2; T08 = 12; T09 = 302 }
 $script:ViewChecks = @{ T10 = 'view/prepare'; T11 = 'view/instances' }
 $script:RhiChecks = @{ T12 = 'rhi/invalid'; T13 = 'rhi/retire'; T14 = 'rhi/owner' }
 $script:UiChecks = @{ T22 = 'ui/T22'; T24 = 'capture/T24' }
+$script:QueueChecks = @{ T15 = 'queue/capacity'; T16 = 'queue/ordering' }
 
 function Save-Manifest($Manifest, [string]$Path) {
     $Manifest | ConvertTo-Json -Depth 8 | Set-Content -Encoding UTF8 $Path
@@ -966,6 +985,60 @@ function Invoke-UiCase {
     return [pscustomobject]@{ Code = $finalCode; Detail = $finalDetail; Passed = $passed; ManifestPath = $manifestPath; Manifest = $manifest; ExitCode = $exitCode; Dir = $Dir; Stdout = $stdout }
 }
 
+
+# ---- queue cases (T15 bounded exchange, T16 fifo ordering/receipts; pure CPU, no window/GL) ----
+function Invoke-QueueCase {
+    param([string]$Dir, [string]$CaseRunId, [string]$CaseId, [string[]]$RequiredSubs = @(), [switch]$Filtered)
+    New-CaseDirectory $Dir
+    $argsList = @('--verify-frame-pipeline=queue', "--frame-queue-case=$CaseId", "--frame-run-id=$CaseRunId",
+        '--render-execution=single', '--frame-trace=off', '--project=.')
+    $manifest = New-CaseManifest -Dir $Dir -CaseRunId $CaseRunId -Arguments $argsList -FixtureName 'solar' -CaseFrames 0 -Mode 'queue' -CaseId $CaseId -TraceMode 'off'
+    $manifest.framesArgument = $script:Frames
+    if ($Filtered) {
+        $manifest.subcases = @($RequiredSubs)
+        $manifest.filtered = $true
+    }
+    $manifestPath = Join-Path $Dir 'manifest.json'
+    $started = [DateTime]::UtcNow
+    $manifest.startedUtc = $started.ToString('o')
+    Save-Manifest $manifest $manifestPath
+    $stdout = Join-Path $Dir 'stdout.log'
+    $stderr = Join-Path $Dir 'stderr.log'
+    $exitCode = Invoke-EngineRun -Dir $Dir -Arguments $argsList -Stdout $stdout -Stderr $stderr
+    if ($exitCode -eq 'Timeout') {
+        $manifest.result = @{ code = 'Timeout'; detail = '' }
+        $manifest.completedUtc = [DateTime]::UtcNow.ToString('o')
+        Save-Manifest $manifest $manifestPath
+        return [pscustomobject]@{ Code = 'Timeout'; Detail = ''; Passed = $false; ManifestPath = $manifestPath; Manifest = $manifest; ExitCode = 'Timeout'; Dir = $Dir; Stdout = $stdout }
+    }
+    # A filtered subcase (e.g. T15/moved-from) still requires every sub-assertion of
+    # its case; only the reported subcase token is narrowed (same rule as T24/write-fail).
+    $requiredChecks = @()
+    if ($Filtered) { $requiredChecks = @(Get-FrameQueueRequiredSubchecks -CaseId $CaseId) }
+    $result = Test-FrameQueueCase -CaseId $CaseId -RunId $CaseRunId -StartedUtc $started -ExitCode ([int]$exitCode) -Stdout $stdout -Stderr $stderr -Execution single -RequiredSubchecks $requiredChecks
+    Write-Host "Evidence checked $($result.Code)"
+    $manifest.exitCode = [int]$exitCode
+    if ($result.Subchecks) { $manifest.subcheckCount = @($result.Subchecks).Count }
+    if ($result.Stats -and $result.Stats.ContainsKey($CaseId)) { $manifest.stats = $result.Stats[$CaseId] }
+    $finalCode = [string]$result.Code
+    $finalDetail = [string]$result.Detail
+    $passed = [bool]$result.Passed
+    if ($Filtered -and $passed) {
+        $finalCode = "Subcheck $CaseId/$($RequiredSubs[0])"
+        $finalDetail = 'passed'
+        $manifest.subcheck = "$CaseId/$($RequiredSubs[0])"
+        $manifest.subcheckPassed = $true
+    }
+    $manifest.result = @{ code = $finalCode; detail = $finalDetail }
+    $manifest.check = $script:QueueChecks[$CaseId]
+    $manifest.completedUtc = [DateTime]::UtcNow.ToString('o')
+    if (Test-Path -LiteralPath $stdout) {
+        $manifest.observations = @([IO.File]::ReadAllLines($stdout) | Where-Object { $_ -match '^(FrameConfig |FrameRun |FrameQueueSubcheck |FrameQueueStats |FrameCheck )' })
+    }
+    Save-Manifest $manifest $manifestPath
+    return [pscustomobject]@{ Code = $finalCode; Detail = $finalDetail; Passed = $passed; ManifestPath = $manifestPath; Manifest = $manifest; ExitCode = $exitCode; Dir = $Dir; Stdout = $stdout }
+}
+
 function Invoke-TimeMeteorRun {
     param([string]$ParentDir, [string]$CaseRunId, [string]$Name, [string]$Sampling, [string]$Outcome)
     $dir = Join-Path $ParentDir $Name
@@ -1091,6 +1164,15 @@ foreach ($case in $caseList) {
     } elseif ($case -eq 'T12' -or $case -eq 'T13' -or $case -eq 'T14') {
         $dir = Join-Path $run "$Configuration\single\rhi\$case"
         $caseResult = Invoke-RhiCase -Dir $dir -CaseRunId $RunId -CaseId $case
+    } elseif ($case -eq 'T15' -or $case -eq 'T16') {
+        $dir = Join-Path $run "$Configuration\single\queue\$case"
+        $subs = @()
+        $filtered = $false
+        if ($subMap.ContainsKey($case)) {
+            $subs = @($subMap[$case])
+            $filtered = $true
+        }
+        $caseResult = Invoke-QueueCase -Dir $dir -CaseRunId $RunId -CaseId $case -RequiredSubs $subs -Filtered:$filtered
     } elseif ($case -eq 'T22') {
         $dir = Join-Path $run "$Configuration\single\ui\$case"
         $caseResult = Invoke-UiCase -Dir $dir -CaseRunId $RunId -CaseId $case

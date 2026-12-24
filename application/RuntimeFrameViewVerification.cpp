@@ -670,10 +670,10 @@ namespace GL_RUNTIME
 			// Negative cases use copies of the fixed packet; the fixed packet
 			// and scene must stay untouched.
 			const ViewPreparationResult notFound = prepareView(scene, packet, 99);
-			FramePacket badCamera = packet;
+			FramePacket badCamera = cloneFramePacket(packet);
 			badCamera.views[1].camera.nearPlane = 0.0f;
 			const ViewPreparationResult invalidCamera = prepareView(scene, badCamera, 2);
-			FramePacket missingSource = packet;
+			FramePacket missingSource = cloneFramePacket(packet);
 			{
 				auto blocks = std::make_shared<FrameBlocks>(*packet.blocks);
 				blocks->instances.erase(std::remove_if(blocks->instances.begin(), blocks->instances.end(),
@@ -682,7 +682,7 @@ namespace GL_RUNTIME
 				missingSource.blocks = blocks;
 			}
 			const ViewPreparationResult missingResult = prepareView(scene, missingSource, 1);
-			FramePacket malformedSource = packet;
+			FramePacket malformedSource = cloneFramePacket(packet);
 			{
 				auto blocks = std::make_shared<FrameBlocks>(*packet.blocks);
 				for (GL_FRAME::FrozenInstanceSource& source : blocks->instances)

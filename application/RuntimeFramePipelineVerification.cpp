@@ -60,7 +60,7 @@ namespace GL_RUNTIME
         FrameVerificationRequest result;
         unsigned int modes = 0, ids = 0, fixtures = 0, executions = 0, samplings = 0, traces = 0;
         unsigned int timeCases = 0, outcomes = 0, sceneCases = 0, viewCases = 0, rhiCases = 0;
-        unsigned int uiCases = 0;
+        unsigned int uiCases = 0, queueCases = 0;
         bool otherVerification = false;
         bool traceVerification = false;
         bool timeVerification = false;
@@ -68,6 +68,7 @@ namespace GL_RUNTIME
         bool viewVerification = false;
         bool rhiVerification = false;
         bool uiVerification = false;
+        bool queueVerification = false;
         for (int index = 1; index < argc; ++index)
         {
             const std::string_view arg(argv[index]);
@@ -76,7 +77,8 @@ namespace GL_RUNTIME
                 || arg == "--render-sampling" || arg == "--frame-trace"
                 || arg == "--frame-time-case" || arg == "--frame-time-outcome"
                 || arg == "--frame-scene-case" || arg == "--frame-view-case"
-                || arg == "--frame-rhi-case" || arg == "--frame-ui-case")
+                || arg == "--frame-rhi-case" || arg == "--frame-ui-case"
+                || arg == "--frame-queue-case")
             {
                 result.error = "Frame option requires a value";
                 continue;
@@ -93,6 +95,7 @@ namespace GL_RUNTIME
                     viewVerification = false;
                     rhiVerification = false;
                     uiVerification = false;
+                    queueVerification = false;
                     result.mode = "baseline";
                 }
                 else if (arg == "--verify-frame-pipeline=trace")
@@ -103,6 +106,7 @@ namespace GL_RUNTIME
                     viewVerification = false;
                     rhiVerification = false;
                     uiVerification = false;
+                    queueVerification = false;
                     result.mode = "trace";
                 }
                 else if (arg == "--verify-frame-pipeline=time")
@@ -113,6 +117,7 @@ namespace GL_RUNTIME
                     viewVerification = false;
                     rhiVerification = false;
                     uiVerification = false;
+                    queueVerification = false;
                     result.mode = "time";
                 }
                 else if (arg == "--verify-frame-pipeline=scene")
@@ -123,6 +128,7 @@ namespace GL_RUNTIME
                     viewVerification = false;
                     rhiVerification = false;
                     uiVerification = false;
+                    queueVerification = false;
                     result.mode = "scene";
                 }
                 else if (arg == "--verify-frame-pipeline=view")
@@ -133,6 +139,7 @@ namespace GL_RUNTIME
                     viewVerification = true;
                     rhiVerification = false;
                     uiVerification = false;
+                    queueVerification = false;
                     result.mode = "view";
                 }
                 else if (arg == "--verify-frame-pipeline=rhi")
@@ -143,6 +150,7 @@ namespace GL_RUNTIME
                     viewVerification = false;
                     rhiVerification = true;
                     uiVerification = false;
+                    queueVerification = false;
                     result.mode = "rhi";
                 }
                 else if (arg == "--verify-frame-pipeline=ui")
@@ -153,7 +161,19 @@ namespace GL_RUNTIME
                     viewVerification = false;
                     rhiVerification = false;
                     uiVerification = true;
+                    queueVerification = false;
                     result.mode = "ui";
+                }
+                else if (arg == "--verify-frame-pipeline=queue")
+                {
+                    traceVerification = false;
+                    timeVerification = false;
+                    sceneVerification = false;
+                    viewVerification = false;
+                    rhiVerification = false;
+                    uiVerification = false;
+                    queueVerification = true;
+                    result.mode = "queue";
                 }
                 else
                     result.error = "Unsupported frame verification mode";
@@ -222,15 +242,21 @@ namespace GL_RUNTIME
                 ++uiCases;
                 result.uiCase = std::string(arg.substr(16));
             }
+            else if (arg.starts_with("--frame-queue-case="))
+            {
+                ++queueCases;
+                result.queueCase = std::string(arg.substr(19));
+            }
             else if (arg.starts_with("--verify-") && !arg.starts_with("--verify-frame-limit="))
             {
                 otherVerification = true;
             }
         }
         if (modes > 1 || ids > 1 || fixtures > 1 || executions > 1 || samplings > 1 || traces > 1
-            || timeCases > 1 || outcomes > 1 || sceneCases > 1 || viewCases > 1 || rhiCases > 1 || uiCases > 1)
+            || timeCases > 1 || outcomes > 1 || sceneCases > 1 || viewCases > 1 || rhiCases > 1 || uiCases > 1
+            || queueCases > 1)
             result.error = "Duplicate frame option";
-        if (!result.active && (ids || fixtures || (traces && result.traceMode != "off") || timeCases || outcomes || sceneCases || viewCases || rhiCases || uiCases))
+        if (!result.active && (ids || fixtures || (traces && result.traceMode != "off") || timeCases || outcomes || sceneCases || viewCases || rhiCases || uiCases || queueCases))
             result.error = "Frame identity, fixture and trace require a frame verification mode";
         if (result.active)
         {
@@ -258,6 +284,8 @@ namespace GL_RUNTIME
                     result.error = "Frame RHI case requires --verify-frame-pipeline=rhi";
                 if (uiCases != 0)
                     result.error = "Frame UI case requires --verify-frame-pipeline=ui";
+                if (queueCases != 0)
+                    result.error = "Frame queue case requires --verify-frame-pipeline=queue";
                 if (timeCases != 1 || (result.timeCase != "T04" && result.timeCase != "T05" && result.timeCase != "T06"))
                     result.error = "Time verification requires --frame-time-case=T04, T05 or T06";
                 if (result.timeCase == "T06")
@@ -284,6 +312,8 @@ namespace GL_RUNTIME
                     result.error = "Frame RHI case requires --verify-frame-pipeline=rhi";
                 if (uiCases != 0)
                     result.error = "Frame UI case requires --verify-frame-pipeline=ui";
+                if (queueCases != 0)
+                    result.error = "Frame queue case requires --verify-frame-pipeline=queue";
                 if (sceneCases != 1 || (result.sceneCase != "T07" && result.sceneCase != "T08" && result.sceneCase != "T09"))
                     result.error = "Scene verification requires --frame-scene-case=T07, T08 or T09";
             }
@@ -299,6 +329,8 @@ namespace GL_RUNTIME
                     result.error = "Frame RHI case requires --verify-frame-pipeline=rhi";
                 if (uiCases != 0)
                     result.error = "Frame UI case requires --verify-frame-pipeline=ui";
+                if (queueCases != 0)
+                    result.error = "Frame queue case requires --verify-frame-pipeline=queue";
                 if (viewCases != 1 || (result.viewCase != "T10" && result.viewCase != "T11"))
                     result.error = "View verification requires --frame-view-case=T10 or T11";
             }
@@ -316,6 +348,8 @@ namespace GL_RUNTIME
 			result.error = "RHI verification requires --frame-rhi-case=T12, T13 or T14";
                 if (uiCases != 0)
                     result.error = "Frame UI case requires --verify-frame-pipeline=ui";
+                if (queueCases != 0)
+                    result.error = "Frame queue case requires --verify-frame-pipeline=queue";
             }
             else if (uiVerification)
             {
@@ -333,6 +367,26 @@ namespace GL_RUNTIME
                 if (uiCases != 1 || (result.uiCase != "T22" && result.uiCase != "T24"))
                     result.error = "UI verification requires --frame-ui-case=T22 or T24";
             }
+            else if (queueVerification)
+            {
+                if (result.traceMode != "off")
+                    result.error = "Frame trace requires --verify-frame-pipeline=trace";
+                if (timeCases != 0 || outcomes != 0)
+                    result.error = "Frame time case requires --verify-frame-pipeline=time";
+                if (sceneCases != 0)
+                    result.error = "Frame scene case requires --verify-frame-pipeline=scene";
+                if (viewCases != 0)
+                    result.error = "Frame view case requires --verify-frame-pipeline=view";
+                if (rhiCases != 0)
+                    result.error = "Frame RHI case requires --verify-frame-pipeline=rhi";
+                if (uiCases != 0)
+                    result.error = "Frame UI case requires --verify-frame-pipeline=ui";
+                // M7: T15 (bounded exchange: capacity, lease, control, stop,
+                // consumer failure) and T16 (fifo ordering and receipt gap),
+                // pure CPU scenarios driven before the engine starts.
+                if (queueCases != 1 || (result.queueCase != "T15" && result.queueCase != "T16"))
+                    result.error = "Queue verification requires --frame-queue-case=T15 or T16";
+            }
             else
             {
                 if (timeCases != 0 || outcomes != 0)
@@ -345,6 +399,8 @@ namespace GL_RUNTIME
                     result.error = "Frame RHI case requires --verify-frame-pipeline=rhi";
                 if (uiCases != 0)
                     result.error = "Frame UI case requires --verify-frame-pipeline=ui";
+                if (queueCases != 0)
+                    result.error = "Frame queue case requires --verify-frame-pipeline=queue";
                 if (traceVerification)
                 {
                     if (!traceModeActive(result.traceMode))
@@ -364,7 +420,7 @@ namespace GL_RUNTIME
 
     const char* RuntimeFramePipelineVerification::legacyMode(const FrameVerificationRequest& request)
     {
-        if (!request.active || !request.valid || request.mode == "time" || request.mode == "scene" || request.mode == "view" || request.mode == "rhi" || request.mode == "ui")
+        if (!request.active || !request.valid || request.mode == "time" || request.mode == "scene" || request.mode == "view" || request.mode == "rhi" || request.mode == "ui" || request.mode == "queue")
             return nullptr;
         return !traceModeActive(request.traceMode)
             && (request.fixture == "solar" || request.fixture == "solar-follow")

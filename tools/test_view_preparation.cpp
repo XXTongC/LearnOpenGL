@@ -1285,7 +1285,7 @@ static void camProjectionInf(GL_FRAME::ViewCameraData& c) { c.projection[1][1] =
 
 static void expectInvalidCamera(const GL_RUNTIME::RenderScene& scene, const GL_FRAME::FramePacket& packet, Id viewId, CamMutator mutate)
 {
-	GL_FRAME::FramePacket bad = packet;
+	GL_FRAME::FramePacket bad = GL_FRAME::cloneFramePacket(packet);
 	GL_FRAME::ViewCameraData* camera = nullptr;
 	for (GL_FRAME::ViewData& view : bad.views)
 	{
@@ -1374,7 +1374,7 @@ static void testErrors()
 		// A bad camera on B leaves A preparable; a frame containing B fails
 		// with the same token and carries no partial views.
 		{
-			GL_FRAME::FramePacket bad = packet;
+			GL_FRAME::FramePacket bad = GL_FRAME::cloneFramePacket(packet);
 			bad.views[1].camera.nearPlane = 0.0f;
 			const ViewPreparationResult ra = prepareView(scene, bad, 101);
 			CHECK(ra.ok);
@@ -1774,7 +1774,7 @@ static void testDigestSensitivity()
 	// A real change in prepared view content under the same scene/packet
 	// identity (new FrameBlocks time) changes both digests.
 	{
-		GL_FRAME::FramePacket p3 = packet;
+		GL_FRAME::FramePacket p3 = GL_FRAME::cloneFramePacket(packet);
 		auto blocks = std::make_shared<GL_FRAME::FrameBlocks>(*packet.blocks);
 		blocks->worldTimeSeconds = 13.5;
 		p3.blocks = blocks;
@@ -1787,7 +1787,7 @@ static void testDigestSensitivity()
 	// Frame digest also mixes in the frame identity from the packet (ticket
 	// fallback), which prepareFrame/prepareFrameInOrder fill from the packet.
 	{
-		GL_FRAME::FramePacket p2 = packet;
+		GL_FRAME::FramePacket p2 = GL_FRAME::cloneFramePacket(packet);
 		p2.header.ticket.frameId = 8;
 		const PreparedFrameResult f2 = prepareFrame(scene, p2);
 		const PreparedFrameResult f1 = prepareFrame(scene, packet);

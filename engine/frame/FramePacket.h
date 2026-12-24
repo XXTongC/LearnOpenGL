@@ -271,18 +271,40 @@ namespace GL_FRAME
 		std::string capturePath;   // empty = no capture request
 	};
 
-	// A frozen frame. Move-only at the type level is not enforced (value
-	// members only); the render-thread protocol (PublicationStub + queue)
-	// ensures exactly one consumer. |blocks| is a frozen shared block: the
+	// A frozen frame. M7 (C09): the packet is move-only at the type level so a
+	// handed-off frame can never be duplicated or accidentally still owned by
+	// GT; verification code that needs an independent copy uses
+	// cloneFramePacket() explicitly. |blocks| is a frozen shared block: the
 	// packet is its last owner once it leaves GT.
 	struct FramePacket
 	{
+		FramePacket() = default;
+		~FramePacket() = default;
+		FramePacket(const FramePacket&) = delete;
+		FramePacket& operator=(const FramePacket&) = delete;
+		FramePacket(FramePacket&&) noexcept = default;
+		FramePacket& operator=(FramePacket&&) noexcept = default;
+
 		FrameHeader header{};
 		std::vector<ViewData> views;
 		std::shared_ptr<const FrameBlocks> blocks;
 		SceneDelta scene;
 		std::uint64_t digest{ 0 };
 	};
+
+	// Explicit deep copy of a frozen packet (verification/tests only; the
+	// exchange itself never copies a packet). |blocks| stays shared because
+	// FrameBlocks is immutable; every other member is copied by value.
+	inline FramePacket cloneFramePacket(const FramePacket& source)
+	{
+		FramePacket copy;
+		copy.header = source.header;
+		copy.views = source.views;
+		copy.blocks = source.blocks;
+		copy.scene = source.scene;
+		copy.digest = source.digest;
+		return copy;
+	}
 
 	// ---- Header-only digest helpers (FNV-1a 64 over the frozen values) ----
 

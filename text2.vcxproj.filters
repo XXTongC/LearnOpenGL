@@ -327,6 +327,9 @@
     <ClCompile Include="engine\frame\FrameTrace.cpp">
       <Filter>cppfile\GLengine</Filter>
     </ClCompile>
+    <ClCompile Include="engine\frame\FrameExchange.cpp">
+      <Filter>cppfile\GLengine</Filter>
+    </ClCompile>
     <ClCompile Include="engine\frame\FrameTime.cpp">
       <Filter>cppfile\GLengine</Filter>
     </ClCompile>
@@ -631,6 +634,9 @@
       <Filter>cppfile\Application</Filter>
     </ClCompile>
     <ClCompile Include="application\RuntimeUiPacket.cpp">
+      <Filter>cppfile\Application</Filter>
+    </ClCompile>
+    <ClCompile Include="application\FrameTestExecutor.cpp">
       <Filter>cppfile\Application</Filter>
     </ClCompile>
     <ClCompile Include="application\RuntimeUiVerification.cpp">
@@ -1355,6 +1361,9 @@
     <ClInclude Include="engine\frame\FrameTrace.h">
       <Filter>include\GLengine</Filter>
     </ClInclude>
+    <ClInclude Include="engine\frame\FrameExchange.h">
+      <Filter>include\GLengine</Filter>
+    </ClInclude>
     <ClInclude Include="engine\frame\FrameTime.h">
       <Filter>include\GLengine</Filter>
     </ClInclude>
@@ -1755,6 +1764,9 @@
       <Filter>include\Application</Filter>
     </ClInclude>
     <ClInclude Include="application\RuntimeUiPacket.h">
+      <Filter>include\Application</Filter>
+    </ClInclude>
+    <ClInclude Include="application\FrameTestExecutor.h">
       <Filter>include\Application</Filter>
     </ClInclude>
     <ClInclude Include="application\RuntimeUiVerification.h">

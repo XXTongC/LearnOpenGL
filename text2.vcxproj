@@ -159,6 +159,7 @@
     <ClCompile Include="engine\Engine.cpp" />
     <ClCompile Include="engine\EngineObject.cpp" />
     <ClCompile Include="engine\frame\FrameTrace.cpp" />
+    <ClCompile Include="engine\frame\FrameExchange.cpp" />
     <ClCompile Include="engine\frame\FrameTime.cpp" />
     <ClCompile Include="engine\LegacySceneWorldBuilder.cpp" />
     <ClCompile Include="engine\Level.cpp" />
@@ -267,6 +268,7 @@
     <ClCompile Include="application\RuntimeRendererStateResourceAdapter.cpp" />
     <ClCompile Include="application\RuntimeGuiHost.cpp" />
     <ClCompile Include="application\RuntimeUiPacket.cpp" />
+    <ClCompile Include="application\FrameTestExecutor.cpp" />
     <ClCompile Include="application\RuntimeUiVerification.cpp" />
     <ClCompile Include="application\RuntimeCaptureVerification.cpp" />
     <ClCompile Include="application\RuntimeInputController.cpp" />
@@ -529,6 +531,7 @@
     <ClInclude Include="engine\EngineSubsystem.h" />
     <ClInclude Include="engine\frame\FrameTypes.h" />
     <ClInclude Include="engine\frame\FrameTrace.h" />
+    <ClInclude Include="engine\frame\FrameExchange.h" />
     <ClInclude Include="engine\frame\FrameTime.h" />
     <ClInclude Include="engine\LegacySceneWorldBuilder.h" />
     <ClInclude Include="engine\LegacySceneWorldStats.h" />
@@ -780,6 +783,7 @@
     <ClInclude Include="application\RuntimeGuiHost.h" />
     <ClInclude Include="application\RuntimeGuiHostTypes.h" />
     <ClInclude Include="application\RuntimeUiPacket.h" />
+    <ClInclude Include="application\FrameTestExecutor.h" />
     <ClInclude Include="application\RuntimeUiVerification.h" />
     <ClInclude Include="application\RuntimeCaptureVerification.h" />
     <ClInclude Include="application\RuntimeInputController.h" />

@@ -120,3 +120,11 @@
 | M6-4 | T24 首次 `-Subcases T24/write-fail`：`Frame verification MissingSubcheck - MissingSubcheck: write-fail` | 驱动把 subcase 名 `write-fail` 当作必填 subcheck 名（应为 4 个 `write-fail-*`） | `Invoke-UiCase` 对 T24 用 `Get-FrameUiRequiredSubchecks -CaseId T24`；manifest.subcheck 仍记 `T24/write-fail`；完善 `-Subcases` 语义：不带 `-Cases` 只跑拥有该子例的 case，`-Modes ui` 下 T24 仅经 `-Subcases T24/write-fail` 运行，`-Cases T24` 明确拒绝，`T24/full` 为 Unknown subcase；负例日志 `driver_neg_full_t24.log`、`driver_neg_badsub.log`、`driver_neg_modes_sub.log` |
 | M6-5 | `RuntimeCaptureVerification.cpp` 构建警告 `C4005: 'APIENTRY': macro redefinition` | `GlOwnerGate.h` 强制包含先引入 glad（定义 `APIENTRY`），`<windows.h>`→`winnt.h` 重新定义 | 该文件在 `#include <windows.h>` 前 `#ifdef APIENTRY #undef APIENTRY #endif`；重建干净 |
 
+## 本轮问题记录（M7）
+
+| 编号 | 现象 | 原因 | 处置 |
+|---|---|---|---|
+| M7-1 | 首次 `-Modes queue` 多例失败：Single 模式 `tryAcquire→publish→pollReceipt` 取不到回执；`building-throw`/`moved-from` 与 T16 `ordering` 的 Single 运行失败 | `runInline_` 未置 `Executing` 即调用消费者，`completeSlotLocked_` 早退；`publicationSeq` 在 publish 才递增（应领取时预约、放弃回滚、换代重开）；`beginSceneEpoch` 后旧代 Building 槽未回收 | `runInline_` 持锁 Ready→Executing 后解锁消费再 `complete`；领取时 `++nextPublicationSeq_`、失败/放弃/换代回滚；旧代 Building 释放并作废旧票；`publish` 先判旧代；`pollReceipt` 收取后 `notify_all` |
+| M7-2 | `m7-queue-release-1`（20:20）：`T15=Ok;T16=ProcessFailure`，`FailedSubcheck: receipt-gap`，`observed=failed:acquire-43,ticket-44-new-epoch,receipt-44-swapped,accounting` | Release exe（20:16:42）早于 e41 对 `FrameTestExecutor.cpp` 的改动（20:17:52） | 重建 Release（20:22:34）后 `m7-queue-release-2` 通过；中间轮不作通过证据 |
+| M7-3 | `FramePacket` 仅移动后 `RuntimeFrameSceneVerification.cpp:1033` 编译失败 | 旧同步路径按值拷贝包 | 新增 `cloneFramePacket`；Scene/View 验证与 `test_view_preparation` 改显式克隆 |
+| M7-4 | `test_frame_exchange` 7 处期望失败 | 测试沿用旧“publish 才占号/已 poll 不记录”口径 | save-p2 按新预约语义改断言（未改 engine）后 1032 checks 全绿 |

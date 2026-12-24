@@ -25,6 +25,8 @@ namespace GL_RUNTIME
 std::string rhiCase;
         // M6 UI verification: T22 | T24 (--frame-ui-case=).
         std::string uiCase;
+        // M7 queue verification: T15 | T16 (--frame-queue-case=).
+        std::string queueCase;
         // T06 outcome: impact | escape.
         std::string frameTimeOutcome{ "impact" };
         // C01: --frame-trace=off|cpu|gpu. "off" is the default; trace

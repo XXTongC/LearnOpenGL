@@ -13,6 +13,7 @@
 #include "RuntimeRhiOwnerVerification.h"
 #include "RuntimeUiVerification.h"
 #include "RuntimeCaptureVerification.h"
+#include "FrameTestExecutor.h"
 #include "../tools/Logger/LogManager.h"
 #include <iostream>
 
@@ -75,6 +76,14 @@ namespace GL_RUNTIME
 				const bool passed = frameVerification.uiCase == "T24"
 					? runFrameCaptureVerification("write-fail", frameVerification.runId)
 					: runFrameUiVerification(frameVerification.uiCase, frameVerification.runId);
+				return passed ? 0 : 1;
+			}
+			if (frameVerification.mode == "queue")
+			{
+				// M7 T15-T16: bounded frame exchange / queue verification. Pure
+				// CPU (no window, no GL context, no renderer): dispatched before
+				// the engine starts.
+				const bool passed = runFrameQueueVerification(frameVerification.queueCase, frameVerification.runId);
 				return passed ? 0 : 1;
 			}
 			if ((frameVerification.fixture == "editor" || frameVerification.fixture == "pressure")

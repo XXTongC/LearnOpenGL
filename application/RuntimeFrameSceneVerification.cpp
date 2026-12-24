@@ -1030,7 +1030,7 @@ namespace GL_RUNTIME
 					}
 				}
 				if (outPacket != nullptr)
-					*outPacket = packet;
+					*outPacket = cloneFramePacket(packet);
 				return true;
 			};
 
