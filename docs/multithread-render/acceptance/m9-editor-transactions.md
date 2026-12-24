@@ -1,6 +1,6 @@
 # M9 记录 · 编辑器手势票据、跨线程场景事务与预览代次（2026-12-25）
 
-> 仓库 `C:\Code\CodeOfC++\OpenGL_test\text2-refactor`，分支 `codex/multithread-render`；文档工作副本 `C:\Users\asus\Desktop\works\Render\multithread-render`（同步到仓库 `docs/multithread-render/`）。基线 `HEAD = 77b85ee docs(frame): 回填 M8 提交号`（M8 关闭）。本阶段提交 `M9_HASH`（`feat(editor): 绑定交付帧并跨线程切换场景`）。
+> 仓库 `C:\Code\CodeOfC++\OpenGL_test\text2-refactor`，分支 `codex/multithread-render`；文档工作副本 `C:\Users\asus\Desktop\works\Render\multithread-render`（同步到仓库 `docs/multithread-render/`）。基线 `HEAD = 77b85ee docs(frame): 回填 M8 提交号`（M8 关闭）。本阶段提交 `2530731`（`feat(editor): 绑定交付帧并跨线程切换场景`）。
 >
 > 关联：[M8 记录](m8-runtime-thread.md)、[D16](../docs/04-decisions.md)、[D18](../docs/04-decisions.md)、[M9 问题记录](../docs/05-issues.md)、[T18–T20 矩阵](../docs/06-verification.md)、[C04–C06](../docs/07-interface-contracts.md)、[09 编辑器与代次](../docs/09-editor-and-lifetime.md)、[计划 M9](../docs/03-plan-and-progress.md)。
 
