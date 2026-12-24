@@ -6,13 +6,14 @@
 
 ## 运行身份
 
-- 开发线 `codex/multithread-render`；前一通过提交为 M5a 提交 `feat(rhi): 校验命令与资源代际（T12/T13）`（`8fd06b6`）。本记录随 M5b 提交入库（提交号见 git log / 03 行）。
+- 开发线 `codex/multithread-render`；前一通过提交为 M5a 提交 `feat(rhi): 校验命令与资源代际（T12/T13）`（`8fd06b6`）。本记录随 M5b 提交 `feat(rhi): 集中设备所有者与静态纹理缓存退出（T14）`（`d5471e2`）入库。
 - 构建：MSBuild v143（MSVC 1938），Debug/Release x64，`text2.vcxproj`；构建日志 `audit/run/m5b/build_release.log`、`build_debug.log`（均 exit 0；`build_locked.ps1` 串行锁）。
 - M5b 二进制 SHA-256：Release `A7DD108D53D9C35421A98DE1CAAAE5F09347F474285FA102B4703468ECA1CC0C`，Debug `8A17DBEF593A81A8B3A6CE5DB533C01A0C69207AA2316B7231A0591458C74E6C`。
 - 证据目录（`audit/run/frame/`，每个 case 独立进程，产物 `{stdout.log,stderr.log,manifest.json}`）：
   - `lead-m5b-rhi-release/`（Release，`-Modes rhi`：T12/T13/T14，`A7DD…`）→ `T12=Ok;T13=Ok;T14=Ok`；
   - `lead-m5b-rhi-debug/`（Debug，`-Modes rhi`：T12/T13/T14，`8A17…`）→ `T12=Ok;T13=Ok;T14=Ok`；
   - `lead-m5b-full-release/`（Release，干净全量轮 T01–T14，`A7DD…`）→ `T01=Ok;T02=Ok;T03=Ok;T04=Ok;T05=Ok;T06=Ok;T07=Ok;T08=Ok;T09=Ok;T10=Ok;T11=Ok;T12=Ok;T13=Ok;T14=Ok`。
+  - 提交 `d5471e2` 后复核（`-Modes rhi -SkipBuild`，源码与上列二进制一致）：`lead-m5b-commit-rhi-release/`（Release）与 `lead-m5b-commit-rhi-debug/`（Debug）均 → `T12=Ok;T13=Ok;T14=Ok`（日志 `audit/run/m5b/verify_rhi_commit_release.log`、`verify_rhi_commit_debug.log`）。
 - 单测/自测日志：`audit/run/m5b/test_rhi_commands.log`（`RHI commands test: checks=902 passed=yes`、`test_rhi_commands exit=0 passed=yes`）、`audit/run/m5b/evidence_only.log`（`-EvidenceOnly`，exit 0）。
 - 驱动日志：`audit/run/m5b/verify_rhi_release.log`、`verify_rhi_debug.log`、`verify_full_release.log`。
 - 开发期核对（不作为交付证据）：`audit/run/m5b/GlExecutor.o`（g++ `-std=c++20 -c -Wall -Wextra` 零警告）、`%TEMP%\t14_harness`（e41 的独立 cl harness）、f56 的 `f56-m5b-cache-smoke`/`f56-m5b-cache-time`（11:23 的旧二进制，仅参考）。

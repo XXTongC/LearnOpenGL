@@ -35,7 +35,7 @@
 | M2 | M1 | 时间与表现采样 T04–T06 | 完成：T04–T06 通过，VFX 五模式 104/104（`feat(frame): 分离世界模拟与流星表现采样`） |
 | M3 | M1 | 代理与版本 T07–T09 | 完成：T07–T09 通过（`b8c6cd6`，`feat(render): 加入只读帧包和增量场景代理`） |
 | M4 | M2、M3 | 多视角及实例准备 T10–T11 | 完成：T10/T11 通过（`refactor(render): 按视角准备实例与绘制数据`） |
-| M5 | M3，接入前须 M4 | 命令、资源和 GL 所有权 T12–T14 | 进行中：M5a（T12/T13）与 M5b（真实所有者 T14、静态缓存退出、GL 清单）通过；GL 分批迁移 B1–B4、PBR/Golden 回归与 M5 总提交待做 |
+| M5 | M3，接入前须 M4 | 命令、资源和 GL 所有权 T12–T14 | 进行中：M5a（T12/T13，提交 `8fd06b6`）与 M5b（真实所有者 T14、静态缓存退出、GL 清单，提交 `d5471e2`）通过；GL 分批迁移 B1–B4、PBR/Golden 回归与 M5 总提交待做 |
 | M6 | M4、M5 | 同步全链回放及 UI T02、T11、T22 | 未开工 |
 | M7 | M1、M3，接入前须 M6 | 有界队列和故障注入 T15–T16 | 未开工 |
 | M8 | M6、M7 | 独立 RT、窗口和关闭 T14、T17、T21–T22 | 未开工 |
@@ -101,7 +101,7 @@ M2/M3 可分别实现纯计算和代理。M5 的命令校验与 M7 的模拟调�
 - [ ] 先完成纯校验和版本租约，再按资源创建/删除、上传、各类 Pass、合成及捕获分批迁移。每批将 GL 清单改成已审、仅同步或误报。每批独立编译和回归。（**M5a**：纯校验与版本租约落盘，`renderer/rhi/Commands.*`、`ResourceRegistry.*`，单测 `test_rhi_commands` 840→902 checks。**M5b**：GL 清单 `acceptance/m5b-gl-inventory.md` 落盘（996 调用/51 文件/131 函数，B1 266/5 文件、B2 197/11、B3 354/20、B4 35 产线+144 验证）；`Texture::mTextureCache` 静态缓存退出已修（`releaseCache()` + `~Texture()` 守卫 + `Application::destroy()` 先释放再 `glfwTerminate()`）；**GL 分批迁移 B1–B4 未开始**）
 - [x] 用真实所有者串行回放，验证结果、错误路径以及最后释放的位置，覆盖构造失败和静态缓存退出。（**M5b**：`renderer/rhi/gl/GlExecutor.*` 真实 OpenGL 所有者：T14 `execute-replay` `issuedDelta=4,completion=1,leases=2/2`、`replay-capture` 摘要 `4115856c6a74c325` 两次相同、`font-atlas` 512×64 摘要 `7d2e5097ce140ac8` 匹配；`rollback-path` `exec=ExecutionFailed@2,issuedDelta=2,rollback=1,leases=6/6,replay=1`；`release-order` `retired=7/7,reverse=1,violations=0`；`static-cache-exit` `codes=13/13,afterShutdownDelta=13,glCallsDelta=0,regSame=1`；`create-failure-no-context` → `NoContext`、`create-failure-invalid-config` → `InvalidConfig×3`，均 `glCallsDelta=0`；`destructor-wrong-thread` 只记 `destructorWrongThread=1` 不触 GL。`lead-m5b-rhi-release`/`lead-m5b-rhi-debug`/`lead-m5b-full-release` T14 18 子断言全 yes）
 - [ ] Check T12–T14，重跑场景、PBR 与 Golden。未归属调用不得进入 threaded。（M5a T12/T13 通过：`lead-m5a-rhi-release2`/`lead-m5a-rhi-debug`/`lead-m5-full-release2`/`lead-m5a-commit-rhi-release2`/`lead-m5a-commit-rhi-debug2`/`lead-m5-final-release`；**M5b**：`lead-m5b-rhi-release`（Release `A7DD…`）、`lead-m5b-rhi-debug`（Debug `8A17…`）`T12=Ok;T13=Ok;T14=Ok`，干净全量 Release 轮 `lead-m5b-full-release` T01–T14 全 Ok（含 T02 `badgeOnly=true,captureDiffPixels=1305`、T06 四组合）、`-EvidenceOnly` 通过、`test_rhi_commands` 902 checks；未归属调用未进入任何 threaded 路径——本轮未启用 threaded；**PBR/Golden 回归未跑**）
-- [ ] 提交 `feat(rhi): 校验命令并集中 OpenGL 资源寿命`。（M5a 先行提交 `feat(rhi): 校验命令与资源代际（T12/T13）` `8fd06b6`；M5b 先行提交 `feat(rhi): 集中设备所有者与静态纹理缓存退出（T14）`，M5 未关闭；见 [M5a 记录](../acceptance/m5a-rhi-validation.md)、[M5b 记录](../acceptance/m5b-gl-owner.md)）
+- [ ] 提交 `feat(rhi): 校验命令并集中 OpenGL 资源寿命`。（M5a 先行提交 `feat(rhi): 校验命令与资源代际（T12/T13）` `8fd06b6`；M5b 先行提交 `feat(rhi): 集中设备所有者与静态纹理缓存退出（T14）` `d5471e2`，M5 未关闭；见 [M5a 记录](../acceptance/m5a-rhi-validation.md)、[M5b 记录](../acceptance/m5b-gl-owner.md)）
 
 ## M6　同步接通 UI、捕获与帧尾交换
 
