@@ -5,6 +5,7 @@
 #include "renderer/rhi/gl/GlExecutor.h"
 
 #include "../third_party/glad/glad.h"
+#include "../renderer/rhi/gl/GlOwnerGate.h"
 #include "../third_party/GLFW/glfw3.h"
 #include "../third_party/imgui/imgui.h"
 
@@ -63,6 +64,10 @@
 //  17  create-failure-no-context  create on GT without a context -> NoContext
 //  18  create-failure-invalid-config  width=0 / width=20000 / height=0 ->
 //                                 InvalidConfig, no GL call
+//  19  owner-gate                GlOwnerGate: glGenTextures on GT rejected
+//                                 before GL (sentinel name untouched, rejected
+//                                 counter +1, function name recorded); the
+//                                 owner-thread call succeeds and glGetError is 0
 //
 // The module creates and destroys its own window; it never touches the engine
 // Application or any production render state. T14 is the real-device
@@ -321,6 +326,8 @@ namespace GL_RUNTIME
 		{
 			return failSetup("setup-failed:gladLoadGLLoader");
 		}
+		// M5d: this thread owns the GL device for the rest of the module (and for the engine run).
+		GL_RHI::bindGlOwnerThread();
 
 		std::uint64_t presentCallbacks = 0;
 		GlExecutorConfig cfg;
@@ -860,7 +867,39 @@ namespace GL_RUNTIME
 				",glCallsDelta=", st->glCalls - glBefore));
 		}
 
+		// ---- 19. owner-gate ----
+		// M5d single GL owner: every entry point reached by the legacy binder or by
+		// the executor passes through the GlOwnerGate wrappers (GlOwnerGate.h).
+		// A non-owner thread is rejected before glad is touched; the owner thread passes.
+		{
+			const bool boundOk = GL_RHI::glOwnerThreadBound() && GL_RHI::glOnOwnerThread()
+				&& GL_RHI::glOwnerGateOwnerThreadHash() == mainHash;
+			const std::uint64_t rejectedBefore = GL_RHI::glOwnerGateRejectedCalls();
+			const std::uint64_t allowedBefore = GL_RHI::glOwnerGateAllowedCalls();
+			GLuint wrongTex = 0xDEADBEEFu;
+			bool wrongOnOwner = true;
+			gt.run([&] {
+				wrongOnOwner = GL_RHI::glOnOwnerThread();
+				glGenTextures(1, &wrongTex);
+			});
+			const std::uint64_t rejectedAfter = GL_RHI::glOwnerGateRejectedCalls();
+			const char* const rejectedFn = GL_RHI::glOwnerGateLastRejectedFunction();
+			const bool rejectedOk = rejectedAfter == rejectedBefore + 1 && !wrongOnOwner
+				&& wrongTex == 0xDEADBEEFu && rejectedFn != nullptr && std::strcmp(rejectedFn, "glGenTextures") == 0;
+			GLuint ownerTex = 0;
+			glGenTextures(1, &ownerTex);
+			const GLenum ownerErr = glGetError();
+			const std::uint64_t allowedAfter = GL_RHI::glOwnerGateAllowedCalls();
+			const bool ownerOk = ownerTex != 0 && ownerErr == GL_NO_ERROR && allowedAfter >= allowedBefore + 1;
+			const GLenum cleanupErr = ownerTex != 0 ? (glDeleteTextures(1, &ownerTex), glGetError()) : GL_INVALID_VALUE;
+			const bool ok = boundOk && rejectedOk && ownerOk && cleanupErr == GL_NO_ERROR;
+			log.add("owner-gate", ok, text("bound=", boundOk ? 1 : 0, ",rejected=", rejectedAfter - rejectedBefore,
+				",fn=", rejectedFn != nullptr ? rejectedFn : "(none)", ",sentinel=", wrongTex == 0xDEADBEEFu ? 1 : 0,
+				",wrongOnOwner=", wrongOnOwner ? 1 : 0, ",ownerTex=", ownerTex != 0 ? 1 : 0, ",ownerErr=", ownerErr,
+				",cleanupErr=", cleanupErr, ",allowedDelta=", allowedAfter - allowedBefore));
+		}
+
 		exec.reset();
-		return finish(log.count == 18 && log.allPassed);
+		return finish(log.count == 19 && log.allPassed);
 	}
 }

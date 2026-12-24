@@ -115,6 +115,8 @@ bool GL_APPLICATION::Application::init(const int& width, const int& height)
 		LogError("Failed to initialize GLAD");
 		return false;
 	}
+	// M5d: the thread that loaded glad on the current context is the single GL owner.
+	GL_RHI::bindGlOwnerThread();
 	//窗口大小变化响应
 
 	glfwSetFramebufferSizeCallback(mWindow, framebufferSizecallback);

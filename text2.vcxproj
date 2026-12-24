@@ -76,6 +76,7 @@
       <PreprocessorDefinitions>WIN32;_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <AdditionalIncludeDirectories>$(ProjectDir);$(SolutionDir)third_party;$(ProjectDir)application;$(ProjectDir)camera;$(ProjectDir)framework;$(ProjectDir)framebuffer;$(ProjectDir)light;$(ProjectDir)materials;$(ProjectDir)renderer;$(ProjectDir)wrapper;$(ProjectDir)legacy;$(ProjectDir)third_party\stb_image;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <ForcedIncludeFiles>$(ProjectDir)renderer\rhi\gl\GlOwnerGate.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
@@ -91,6 +92,7 @@
       <PreprocessorDefinitions>WIN32;NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <AdditionalIncludeDirectories>$(ProjectDir);$(SolutionDir)third_party;$(ProjectDir)application;$(ProjectDir)camera;$(ProjectDir)framework;$(ProjectDir)framebuffer;$(ProjectDir)light;$(ProjectDir)materials;$(ProjectDir)renderer;$(ProjectDir)wrapper;$(ProjectDir)legacy;$(ProjectDir)third_party\stb_image;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <ForcedIncludeFiles>$(ProjectDir)renderer\rhi\gl\GlOwnerGate.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
@@ -106,6 +108,7 @@
       <PreprocessorDefinitions>_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <AdditionalIncludeDirectories>$(ProjectDir);$(SolutionDir)third_party;$(ProjectDir)application;$(ProjectDir)camera;$(ProjectDir)framework;$(ProjectDir)framebuffer;$(ProjectDir)light;$(ProjectDir)materials;$(ProjectDir)renderer;$(ProjectDir)wrapper;$(ProjectDir)legacy;$(ProjectDir)third_party\stb_image;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <ForcedIncludeFiles>$(ProjectDir)renderer\rhi\gl\GlOwnerGate.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
       <LanguageStandard>stdcpp20</LanguageStandard>
     </ClCompile>
     <Link>
@@ -124,6 +127,7 @@
       <PreprocessorDefinitions>NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <AdditionalIncludeDirectories>$(ProjectDir);$(SolutionDir)third_party;$(ProjectDir)application;$(ProjectDir)camera;$(ProjectDir)framework;$(ProjectDir)framebuffer;$(ProjectDir)light;$(ProjectDir)materials;$(ProjectDir)renderer;$(ProjectDir)wrapper;$(ProjectDir)legacy;$(ProjectDir)third_party\stb_image;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <ForcedIncludeFiles>$(ProjectDir)renderer\rhi\gl\GlOwnerGate.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <!-- The bundled static Assimp is built with /MDd. Prefer native Release
            libraries when installed, otherwise match the bundled CRT ABI. -->
@@ -140,7 +144,9 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="third_party\src\glad.c" />
+    <ClCompile Include="third_party\src\glad.c">
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
     <None Include="application\EditorBatchBoundaryVerification.inl" />
     <None Include="application\EditorBoxSelectionVerification.inl" />
     <None Include="application\EditorDocumentVerification.inl" />
@@ -673,6 +679,7 @@
     <ClInclude Include="renderer\rhi\Commands.h" />
     <ClInclude Include="renderer\rhi\ResourceRegistry.h" />
     <ClInclude Include="renderer\rhi\gl\GlExecutor.h" />
+    <ClInclude Include="renderer\rhi\gl\GlOwnerGate.h" />
     <ClInclude Include="renderer\ShadowResourceBinder.h" />
     <ClInclude Include="renderer\ShadowMeshDraw.h" />
     <ClInclude Include="renderer\ShadowRenderStats.h" />

@@ -1970,6 +1970,9 @@
     <ClInclude Include="renderer\rhi\gl\GlExecutor.h">
       <Filter>include\GLframework\renderer</Filter>
     </ClInclude>
+    <ClInclude Include="renderer\rhi\gl\GlOwnerGate.h">
+      <Filter>include\GLframework\renderer</Filter>
+    </ClInclude>
     <ClInclude Include="renderer\ShadowRenderStats.h">
       <Filter>include\GLframework\renderer</Filter>
     </ClInclude>

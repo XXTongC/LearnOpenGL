@@ -1,9 +1,14 @@
-# GL call disposition table generator (M5c). ASCII-only.
+# GL call disposition table generator (M5d). ASCII-only.
 # Reads gl_calls_raw.csv (from gl_inventory_scan.ps1), assigns every call site
 # to a migration batch (B1-B4) and a disposition:
 #   audited      - reviewed and allowed: runs on the single device owner path
 #   sync-only    - legacy synchronous path; must NOT enter threaded runs
 #   false-positive - scan hit that is not a real GL/device call
+# M5d: B1-B3 (817 calls) and the T14 owner module (12 calls) are audited on the
+# single device owner path. Every gl* entry point of every translation unit is
+# wrapped by GlOwnerGate (renderer/rhi/gl/GlOwnerGate.h, force-included): a
+# non-owner thread is rejected before glad is touched. B4 stays sync-only
+# (window/UI/capture/readback), also owner-gated, until the B4 migration.
 # Writes gl_disposition.csv and gl_disposition_summary.md.
 param(
     [string]$Csv = '',
@@ -69,15 +74,19 @@ foreach ($r in $rows) {
     if ($file -eq 'application/RuntimeRhiOwnerVerification.cpp') {
         $disposition = 'audited'
         $owner = 'device-owner'
-        $reason = 'T14 owner-thread verification window: GLFW/GLAD/gl* run on the single device owner thread in a self-built isolated context.'
+        $reason = 'T14 owner-thread verification window: GLFW/GLAD/gl* run on the single device owner thread in a self-built isolated context; GlOwnerGate rejects non-owner calls before glad.'
+    } elseif ($batch -in @('B1','B2','B3')) {
+        $disposition = 'audited'
+        $owner = 'device-owner'
+        $reason = 'M5d migrated: every GL entry point is wrapped by GlOwnerGate (GlOwnerGate.h), which rejects non-owner threads before glad; calls execute only on the single device owner thread (owner-gated legacy binder or GlExecutor).'
     } elseif ($verifyFiles -contains $file) {
         $disposition = 'sync-only'
         $owner = 'verification'
-        $reason = 'Legacy verification/readback path on the main thread; stays sync-only; capture/readback migrates with M6/B4.'
+        $reason = 'Legacy verification/readback path on the main thread; stays sync-only; owner-gated by GlOwnerGate but capture/readback migrates with M6/B4.'
     } elseif ($platformFiles -contains $file) {
         $disposition = 'sync-only'
         $owner = 'platform-main'
-        $reason = 'Platform/UI/context call on the main thread; stays sync-only until the B4 RHI device migration.'
+        $reason = 'Platform/UI/context call on the main thread; stays sync-only until the B4 RHI device migration; owner-gated by GlOwnerGate.'
     } else {
         $disposition = 'sync-only'
         $owner = 'legacy-renderer'
@@ -94,9 +103,11 @@ $out | Sort-Object File, @{Expression='Line';Ascending=$true} | Export-Csv -Lite
 $total = $out.Count
 $sb = New-Object System.Text.StringBuilder
 function W([string]$line = '') { [void]$sb.AppendLine($line) }
-W '## M5c GL disposition summary'
+W '## M5d GL disposition summary'
 W ''
 W "- Calls: **$total**; files: **$((@($out | Group-Object File)).Count)**; batches: B1-B4"
+W ''
+W '- M5d: B1-B3 (817 calls) and the T14 owner module (12 calls) are audited on the single device owner path through GlOwnerGate (owner-thread gate in every translation unit); B4 sync-only calls stay on the legacy synchronous path (also owner-gated, not yet migrated to the device protocol).'
 $dispOrder = @('audited','sync-only','false-positive')
 W ''
 W '| Disposition | Calls |'

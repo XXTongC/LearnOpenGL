@@ -14,10 +14,14 @@
 #          (case rhi/invalid|rhi/retire|rhi/owner, execution single), one FrameRun and one FrameConfig.
 #          T12 covers command-table validation (22 sub-assertions), T13 resource retirement
 #          on the injected completion clock (10 sub-assertions), both execute no frame loop,
-#          capture or GL work. T14 covers the real GL device owner (18 sub-assertions):
+#          capture or GL work. T14 covers the real GL device owner (19 sub-assertions):
 #          owner-thread serial execution, wrong-thread rejection before any GL call, failed
 #          submission isolation/rollback, retirement/release order, static texture cache exit
 #          and construction failures without leaks; it runs real GL in a hidden GLFW window.
+#          Sub-assertion 19 (owner-gate) exercises the GlOwnerGate wrappers: a legacy
+#          glGenTextures on a non-owner thread is rejected before glad is touched (name
+#          sentinel unchanged, rejected counter +1, function name recorded) while the
+#          owner-thread call succeeds with glGetError == GL_NO_ERROR.
 # Time:    T04/T05 run one 3-frame exact-sampling solar frame at the fixed 1/60 s
 #          verification step with vectors.json in the case directory; T04 requires the
 #          FrameTimeVectors line (clock=5 interpolation=1 rates=5 tick240=9 advance=4) and

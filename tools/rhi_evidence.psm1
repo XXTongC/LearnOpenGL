@@ -8,7 +8,9 @@
 # T14 (rhi/owner) is the real OpenGL device-owner replay: owner-thread serial
 # execution, wrong-thread rejection before any GL call, failed-submission
 # isolation/rollback, release order, static-cache exit and construction
-# failures without leaks.
+# failures without leaks. T14 also covers the owner-thread gate for every
+# legacy GL entry (GlOwnerGate): calls from a non-owner thread are rejected and
+# counted before touching GL.
 # Export: Read-FrameRhiLog, Test-FrameRhiSubchecks, Test-FrameRhiCheck,
 #         Test-FrameRhiCase, Get-FrameRhiRequiredSubchecks.
 
@@ -39,7 +41,7 @@ $script:RhiRequiredSubchecks = @{
         'font-atlas', 'wrong-thread-gt-rejected', 'wrong-thread-rt-rejected',
         'rollback-nonowner-rejected', 'rollback-path', 'release-order',
         'static-cache-exit', 'destructor-wrong-thread', 'create-failure-no-context',
-        'create-failure-invalid-config'
+        'create-failure-invalid-config', 'owner-gate'
     )
 }
 

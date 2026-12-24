@@ -95,6 +95,14 @@ GT 唯一写 World、文档和编辑命令。RenderScene 是可以由批准过�
 - **迁移形态**：沿用 C05/D12——按 Pass/批次把执行收归唯一所有者（Pass 内部可复用现有 Binder，但必须在 owner 线程执行），不是把每条 `gl*` 机械改写成命令；B4 的验证 readback/capture 随 M6 迁移。
 - **回归基线（本轮，Release+Debug，`-SkipBuild`，源码未改、exe 同 M5b 提交轮）**：PBR 34/34 模式 `Result: passed`；Scene 44 次运行/配置 `Scene verification: passed`（36 模式 + 8 次严格重开）；VFX 5 模式×2 `PASSED`（104/104）；PBR Golden 3 模式×2 passed、两配置 SHA 一致（`import bd56359a0ae1`、`texture-set be7a22e8e875`、`deferred-texture-set 7d6f486c61d2`）；全量帧验证 Release `lead-m5c-frame-release` T01–T14 全 Ok（T02 `captureDiffPixels=1305`、`captureDiffBBox=[8,6,84,22]`、`captureBadgeOnly=true`、`determinism=identical-except-badge`）。证据目录 `audit\run\m5c\`；Golden 报告一律写 `audit\run\m5c\mt-golden-<cfg>.md`，不写 `docs\pbr_golden_verification_report.md`。
 
+## D14　M5d GL 所有者闸门与迁移形态（2026-12-24）
+
+- **背景**：M5c 逐点归属（D13）明确 984 处 `sync-only` 生产 GL 调用仍分布在 legacy-renderer 各 Pass 内部，逐条改写为 `Commands`/`GlExecutor` 命令远超单轮容量；但 M8 放行 threaded 前必须保证非 owner 线程调用不可能触达驱动。M5d 采用**先立闸门、再迁命令**的过渡形态，使“错线程在进入 GL 前拒绝”对既有生产 GL 入口立即成立。
+- **闸门机制**：`renderer/rhi/gl/GlOwnerGate.h` 由 MSBuild `ForcedIncludeFiles` 强制包含进生产 TU（`third_party\src\glad.c` 显式豁免），把 106 个 `gl*` 入口（105 带参 + 零参 `glGetError`）宏化为 `GL_RHI::GateInvoke<glad 原型>::call(...)`：先 `glOnOwnerThread()`（已 `bindGlOwnerThread()` 且当前线程==owner 线程），否则记 `rejected`/`lastRejected` 并返回安全失败值、**不转发 glad**；通过则转调 `glad_gl*`。单 owner 首绑（CAS），不可改绑。glad 仅出现在 `glad.h`、`GlOwnerGate.h`（106 处转发）、`glad.c`（约 561 处）。
+- **迁移口径修订（替代 D13“生产源码直接 GL 调用归零”的表述）**：B1 266 / B2 197 / B3 354 与 T14 12 重审为 `audited`/`device-owner`——它们不是“已改写为命令”，而是“已受单所有者闸门约束的 GL 入口”；B4 其余 167（verification 130 + platform-main 37）保持 `sync-only`。结果 **audited 829 / sync-only 167 / false-positive 0**（`tools/gl_inventory/gl_disposition.ps1` 加 `-M5d` 开关；原 M5c CSV 备份 `audit\run\m5d\gl_disposition_m5c_before.*`）。`GlExecutor` 仍只覆盖 T14 的真实执行子集（Bind/Draw/Resolve/Composite 仍 `NotSupported`），B1–B3 的 `Commands`/生命周期迁移留待后续；M8 放行 threaded 前须把 legacy 渲染路径纳入 owner 线程调度或继续迁移。
+- **边界**：闸门只保证“非 owner 线程触达 GL 前被拒”，不把 `sync-only` 的仅同步调用变成可跨线程请求；未包含 glad 的 T14 内部自建上下文/表不在宏覆盖范围（T14 自身用 `gladLoad` 后走 glad 直调并自有上下文与线程断言）。
+- **验证（M5d，Release `0FB75687…` 13:38:16 / Debug `71DB…` 13:53:26）**：T14 加 `owner-gate`（19 子断言）；`lead-m5d-rhi-release`/`lead-m5d-rhi-debug` `T12=Ok;T13=Ok;T14=Ok`；全量 Release `lead-m5d-frame-release` T01–T14 全 Ok；`-EvidenceOnly` 通过；threaded 闸门 exit=2；回归 PBR 34/34×2、Scene 44 次/配置×2、VFX 104/104×2、Golden 3 模式×2 且 SHA 一致（`bd56359a0ae1`/`be7a22e8e875`/`7d6f486c61d2`）；证据 `audit\run\m5d\`。详见 [M5d 记录](../acceptance/m5d-gl-owner-gate.md)。
+
 ## 资料定位
 
 - 用户提供的《一帧的生命周期》图解版，第 04 章代理、第 05 章背压、第 07 章测量、第 08–10 章时间与插值。[原讲解入口](https://dev.epicgames.com/community/learning/tutorials/DEwL/unreal-engine-a-frame-s-life-frame-timing-synchronization-and-latency-in-ue)

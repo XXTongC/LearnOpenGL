@@ -81,8 +81,13 @@ try {
     Check-Case 'wrong-case-t14' 'T14' 'WrongCase'
     Set-Log $t14
     $parsedT14 = Read-FrameRhiLog -Path $stdout
-    if (@($parsedT14.Subchecks).Count -ne 18 -or @($parsedT14.Checks).Count -ne 1) { throw 'T14 parsed-record-counts mismatch' }
+    if (@($parsedT14.Subchecks).Count -ne 19 -or @($parsedT14.Checks).Count -ne 1) { throw 'T14 parsed-record-counts mismatch' }
     Write-Host 'FrameRhi case=parse-counts-t14 passed=yes'
+    Set-Log @($t14 | Where-Object { $_ -notmatch 'sub=owner-gate ' })
+    $actual = Test-FrameRhiCase -CaseId 'T14' -RunId $identity -StartedUtc $start -ExitCode 0 -Stdout $stdout -Stderr $stderr
+    if ($actual.Code -cne 'MissingSubcheck' -or $actual.Detail -notmatch 'owner-gate') { throw "missing-subcheck-owner-gate expected MissingSubcheck owner-gate, got $($actual.Code) $($actual.Detail)" }
+    Write-Host 'FrameRhi case=missing-subcheck-owner-gate passed=yes'
+    Set-Log $t14
 
     # FrameCheck identity failures.
     Set-Log @($t12 | Where-Object { $_ -notmatch '^FrameCheck ' })
@@ -162,7 +167,9 @@ try {
     $subs = @(Get-FrameRhiRequiredSubchecks -CaseId 'T13')
     if ($subs.Count -ne 10) { throw "T13 required count expected 10, got $($subs.Count)" }
     if (@(Get-FrameRhiRequiredSubchecks -CaseId 'T12').Count -ne 22) { throw 'T12 required count expected 22' }
-    if (@(Get-FrameRhiRequiredSubchecks -CaseId 'T14').Count -ne 18) { throw 'T14 required count expected 18' }
+    $t14Subs = @(Get-FrameRhiRequiredSubchecks -CaseId 'T14')
+    if ($t14Subs.Count -ne 19) { throw 'T14 required count expected 19' }
+    if ($t14Subs[18] -cne 'owner-gate') { throw 'T14 required last subcheck expected owner-gate' }
 
     Write-Host 'rhi evidence self-test passed=yes'
 } finally {

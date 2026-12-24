@@ -141,6 +141,8 @@ PreparedFrame 绑定同一 ticket 的多视角结果、配置和冻结块。Comm
 
 命令粒度按 Pass/批次，复用现有 Binder 作为后端内部实现。校验先于首条有副作用的命令。空执行器只记录合法状态变化、资源引用和顺序，无 GL。驱动在执行中失败无法撤销已经发出的命令，标记 Failed，停发、隔离该目标并走受控退出。不得宣称 CPU 事务能回滚 GPU 指令。
 
+**M5d 所有者闸门（过渡形态）**　`renderer/rhi/gl/GlOwnerGate.h` 由工程 `ForcedIncludeFiles` 强制包含进生产 TU（`glad.c` 豁免），把 106 个 `gl*` 入口宏化为 owner 校验转调：`bindGlOwnerThread()` 首绑后，非 owner 线程调用返回安全值且不触达 glad；查询 API `glOwnerGateAllowedCalls()/RejectedCalls()/LastRejectedFunction()/BindCount()/OwnerThreadHash()`。闸门保证 C05 第 5 条“错线程在进入 GL 前失败”对既有 B1–B3 调用立即生效，但这些调用尚未改写为 `Commands`；`GlExecutor` 仍只覆盖 T14 子集。详见 [M5d 记录](../acceptance/m5d-gl-owner-gate.md)。
+
 ## C06　控制面
 
 ~~~cpp
