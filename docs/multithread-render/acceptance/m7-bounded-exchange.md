@@ -2,7 +2,7 @@
 
 - 仓库：`C:\Code\CodeOfC++\OpenGL_test\text2-refactor`；分支 `codex/multithread-render`；文档工作副本 `C:\Users\asus\Desktop\works\Render\multithread-render`（同步到仓库 `docs/multithread-render/`）。
 - 基线：`HEAD = cd8edc1 docs(frame): 回填 M6 提交号`（M6 关闭状态）。
-- 性质：M7（纯 CPU 有界交接：两槽与许可、move-only `Lease`、票据预约与回滚、换代失效、控制通道、带 `stop_token` 谓词等待、异常收口；T15/T16）。**不接真实 RT 线程、GL 与窗口**：验证由无设备假执行器与假后端驱动；`--render-execution=threaded` 仍 exit=2；真实 RT 线程、窗口与关闭归 M8。M7 提交 `M7_HASH`。
+- 性质：M7（纯 CPU 有界交接：两槽与许可、move-only `Lease`、票据预约与回滚、换代失效、控制通道、带 `stop_token` 谓词等待、异常收口；T15/T16）。**不接真实 RT 线程、GL 与窗口**：验证由无设备假执行器与假后端驱动；`--render-execution=threaded` 仍 exit=2；真实 RT 线程、窗口与关闭归 M8。M7 提交 `ca73e21`。
 - 关联：[M6 记录](m6-sync-ui-capture.md)、[决定 D16](../docs/04-decisions.md)、[问题记录 M7](../docs/05-issues.md)、[验证矩阵 T15/T16](../docs/06-verification.md)、[接口 C04/C09](../docs/07-interface-contracts.md)、[计划 M7](../docs/03-plan-and-progress.md)。
 
 ## 运行身份
