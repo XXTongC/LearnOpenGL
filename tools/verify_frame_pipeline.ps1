@@ -89,8 +89,11 @@
 # -Fixture: applies to baseline only. T02 always uses the editor fixture, T03 the
 #          pressure fixture and T04/T05/T06/T07/T08/T09/T10/T11/T12/T13/T14/T15/T16/T17/T18/T19/T20/T21/T22/T24 the solar fixture. -BeltShadows is
 #          baseline-only and rejected with trace/time/scene/view/rhi/queue/runtime/editor.
-# -Execution: single and threaded are supported; threaded applies to the runtime and editor modes only.
-#          both exits 2 (until M10).
+# -Execution: single (default), threaded or both. threaded applies to the runtime and editor modes
+#          only (other modes are rejected with exit 2). both runs runtime and editor cases twice
+#          (single and threaded) and the remaining modes once (single); in the final summary those
+#          cases are labelled T17/single, T17/threaded, ..., others keep Txx=Code. The default
+#          execution remains single and the production application always runs single.
 # Exit:    0 passed, 1 assertion/missing evidence, 2 usage/unsupported, 3 timeout.
 [CmdletBinding()]
 param(
@@ -216,12 +219,8 @@ $caseMode = @{ T01 = 'baseline'; T02 = 'trace'; T03 = 'trace'; T04 = 'time'; T05
 $autoCases = @{ baseline = @('T01'); trace = @('T02', 'T03'); time = @('T04', 'T05', 'T06'); scene = @('T07', 'T08', 'T09'); view = @('T10', 'T11'); rhi = @('T12', 'T13', 'T14'); queue = @('T15', 'T16'); runtime = @('T17', 'T21'); editor = @('T18', 'T19', 'T20'); ui = @('T22') }
 $knownSubcases = @{ T02 = @('last-back', 'first-back'); T03 = @('mixed-clock'); T24 = @('write-fail'); T15 = @('capacity', 'building-throw', 'stop-ready', 'moved-from', 'control-full', 'consumer-throw'); T16 = @('ordering', 'receipt-gap'); T17 = @('unbound', 'device-start-failure', 'content-prepare-failure', 'empty-queue-close', 'full-queue-close', 'execution-failure', 'shutdown-handshake'); T21 = @('resize-rounds', 'allocation-failure', 'lost-surface', 'capture-chain'); T18 = @('press-pins-ticket', 'moving-hit', 'box-hit', 'stale-projection', 'same-id-reuse', 'no-first-frame', 'miss-clears'); T19 = @('prepare-failure', 'edit-during-prepare', 'duplicate-submit', 'late-old-receipt', 'post-commit-failure', 'post-swap', 'first-swap-gate'); T20 = @('clock-freeze', 'param-change', 'apply', 'save-reopen', 'undo-redo', 'f5-cancel', 'f5-confirm', 'switch-100') }
 
-if ($Execution -eq 'both') {
-    Write-Error "Execution 'both' is not implemented until M10; use single or threaded." -ErrorAction Continue
-    exit 2
-}
-if ($Execution -ne 'single' -and $Execution -ne 'threaded') {
-    Write-Error "Execution '$Execution' is not supported; use single or threaded." -ErrorAction Continue
+if ($Execution -ne 'single' -and $Execution -ne 'threaded' -and $Execution -ne 'both') {
+    Write-Error "Execution '$Execution' is not supported; use single, threaded or both." -ErrorAction Continue
     exit 2
 }
 $modeList = @()
@@ -1084,7 +1083,7 @@ function Invoke-QueueCase {
 # ---- runtime cases (T17 device/thread handshake + shutdown, T21 resize/lost surface/capture chain;
 #      dedicated hidden-window runtime; execution single or threaded) ----
 function Invoke-RuntimeCase {
-    param([string]$Dir, [string]$CaseRunId, [string]$CaseId, [string[]]$RequiredSubs = @(), [switch]$Filtered)
+    param([string]$Dir, [string]$CaseRunId, [string]$CaseId, [string[]]$RequiredSubs = @(), [switch]$Filtered, [ValidateSet('single','threaded')][string]$Execution = 'single')
     New-CaseDirectory $Dir
     $argsList = @('--verify-frame-pipeline=runtime', "--frame-runtime-case=$CaseId", "--frame-run-id=$CaseRunId",
         "--render-execution=$Execution", '--render-sampling=exact', '--frame-trace=off', '--project=.')
@@ -1148,7 +1147,7 @@ function Invoke-RuntimeCase {
 # ---- editor cases (T18 pick, T19 reload, T20 preview; pure CPU harness, no window/GL/frame loop;
 #      execution single or threaded) ----
 function Invoke-EditorCase {
-    param([string]$Dir, [string]$CaseRunId, [string]$CaseId, [string[]]$RequiredSubs = @(), [switch]$Filtered)
+    param([string]$Dir, [string]$CaseRunId, [string]$CaseId, [string[]]$RequiredSubs = @(), [switch]$Filtered, [ValidateSet('single','threaded')][string]$Execution = 'single')
     New-CaseDirectory $Dir
     $argsList = @('--verify-frame-pipeline=editor', "--frame-editor-case=$CaseId", "--frame-run-id=$CaseRunId",
         "--render-execution=$Execution", '--render-sampling=exact', '--frame-trace=off', '--project=.')
@@ -1318,75 +1317,86 @@ function Invoke-TimeMeteorSuite {
 
 $results = @()
 foreach ($case in $caseList) {
-    if ($case -eq 'T01') {
-        $dir = Join-Path $run "$Configuration\single\baseline"
-        $caseResult = Invoke-BaselineCase -Dir $dir -CaseRunId $RunId -FixtureName $Fixture -CaseFrames $Frames
-    } elseif ($case -eq 'T07' -or $case -eq 'T08' -or $case -eq 'T09') {
-        $dir = Join-Path $run "$Configuration\single\scene\$case"
-        $caseResult = Invoke-SceneCase -Dir $dir -CaseRunId $RunId -CaseId $case
-    } elseif ($case -eq 'T10' -or $case -eq 'T11') {
-        $dir = Join-Path $run "$Configuration\single\view\$case"
-        $caseResult = Invoke-ViewCase -Dir $dir -CaseRunId $RunId -CaseId $case
-    } elseif ($case -eq 'T12' -or $case -eq 'T13' -or $case -eq 'T14') {
-        $dir = Join-Path $run "$Configuration\single\rhi\$case"
-        $caseResult = Invoke-RhiCase -Dir $dir -CaseRunId $RunId -CaseId $case
-    } elseif ($case -eq 'T17' -or $case -eq 'T21') {
-        $dir = Join-Path $run "$Configuration\$Execution\runtime\$case"
-        $subs = @()
-        $filtered = $false
-        if ($subMap.ContainsKey($case)) {
-            $subs = @($subMap[$case])
-            $filtered = $true
-        }
-        $caseResult = Invoke-RuntimeCase -Dir $dir -CaseRunId $RunId -CaseId $case -RequiredSubs $subs -Filtered:$filtered
-    } elseif ($case -eq 'T15' -or $case -eq 'T16') {
-        $dir = Join-Path $run "$Configuration\single\queue\$case"
-        $subs = @()
-        $filtered = $false
-        if ($subMap.ContainsKey($case)) {
-            $subs = @($subMap[$case])
-            $filtered = $true
-        }
-        $caseResult = Invoke-QueueCase -Dir $dir -CaseRunId $RunId -CaseId $case -RequiredSubs $subs -Filtered:$filtered
-    } elseif ($case -eq 'T22') {
-        $dir = Join-Path $run "$Configuration\single\ui\$case"
-        $caseResult = Invoke-UiCase -Dir $dir -CaseRunId $RunId -CaseId $case
-    } elseif ($case -eq 'T18' -or $case -eq 'T19' -or $case -eq 'T20') {
-        $dir = Join-Path $run "$Configuration\$Execution\editor\$case"
-        $subs = @()
-        $filtered = $false
-        if ($subMap.ContainsKey($case)) {
-            $subs = @($subMap[$case])
-            $filtered = $true
-        }
-        $caseResult = Invoke-EditorCase -Dir $dir -CaseRunId $RunId -CaseId $case -RequiredSubs $subs -Filtered:$filtered
-    } elseif ($case -eq 'T24') {
-        $dir = Join-Path $run "$Configuration\single\ui\$case"
-        $subs = @()
-        $filtered = $false
-        if ($subMap.ContainsKey($case)) {
-            $subs = @($subMap[$case])
-            $filtered = $true
-        }
-        $caseResult = Invoke-UiCase -Dir $dir -CaseRunId $RunId -CaseId $case -RequiredSubs $subs -Filtered:$filtered
-    } elseif ($case -eq 'T04' -or $case -eq 'T05') {
-        $dir = Join-Path $run "$Configuration\single\time\$case"
-        $caseResult = Invoke-TimeSingleRun -Dir $dir -CaseRunId $RunId -CaseId $case
-    } elseif ($case -eq 'T06') {
-        $dir = Join-Path $run "$Configuration\single\time\$case"
-        $caseResult = Invoke-TimeMeteorSuite -Dir $dir -CaseRunId $RunId
-    } else {
-        $dir = Join-Path $run "$Configuration\single\trace\$case"
-        $subs = @()
-        $filtered = $false
-        if ($subMap.ContainsKey($case)) {
-            $subs = @($subMap[$case])
-            $filtered = $true
-        }
-        $caseResult = Invoke-TraceCase -Dir $dir -CaseRunId $RunId -CaseId $case -RequiredSubs $subs -Filtered:$filtered
+    $caseExecutions = @('single')
+    if ($Execution -eq 'both' -and ($caseMode[$case] -eq 'runtime' -or $caseMode[$case] -eq 'editor')) {
+        $caseExecutions = @('single', 'threaded')
+    } elseif ($Execution -eq 'threaded') {
+        $caseExecutions = @('threaded')
     }
-    $results += [pscustomobject]@{ Case = $case; Code = [string]$caseResult.Code; Detail = [string]$caseResult.Detail; Passed = [bool]$caseResult.Passed; ManifestPath = $caseResult.ManifestPath }
-    Write-Host "Frame verification $($caseResult.Code) - $($caseResult.Detail) - $($caseResult.ManifestPath)"
+    foreach ($exec in $caseExecutions) {
+        if ($case -eq 'T01') {
+            $dir = Join-Path $run "$Configuration\single\baseline"
+            $caseResult = Invoke-BaselineCase -Dir $dir -CaseRunId $RunId -FixtureName $Fixture -CaseFrames $Frames
+        } elseif ($case -eq 'T07' -or $case -eq 'T08' -or $case -eq 'T09') {
+            $dir = Join-Path $run "$Configuration\single\scene\$case"
+            $caseResult = Invoke-SceneCase -Dir $dir -CaseRunId $RunId -CaseId $case
+        } elseif ($case -eq 'T10' -or $case -eq 'T11') {
+            $dir = Join-Path $run "$Configuration\single\view\$case"
+            $caseResult = Invoke-ViewCase -Dir $dir -CaseRunId $RunId -CaseId $case
+        } elseif ($case -eq 'T12' -or $case -eq 'T13' -or $case -eq 'T14') {
+            $dir = Join-Path $run "$Configuration\single\rhi\$case"
+            $caseResult = Invoke-RhiCase -Dir $dir -CaseRunId $RunId -CaseId $case
+        } elseif ($case -eq 'T17' -or $case -eq 'T21') {
+            $dir = Join-Path $run "$Configuration\$exec\runtime\$case"
+            $subs = @()
+            $filtered = $false
+            if ($subMap.ContainsKey($case)) {
+                $subs = @($subMap[$case])
+                $filtered = $true
+            }
+            $caseResult = Invoke-RuntimeCase -Dir $dir -CaseRunId $RunId -CaseId $case -RequiredSubs $subs -Filtered:$filtered -Execution $exec
+        } elseif ($case -eq 'T15' -or $case -eq 'T16') {
+            $dir = Join-Path $run "$Configuration\single\queue\$case"
+            $subs = @()
+            $filtered = $false
+            if ($subMap.ContainsKey($case)) {
+                $subs = @($subMap[$case])
+                $filtered = $true
+            }
+            $caseResult = Invoke-QueueCase -Dir $dir -CaseRunId $RunId -CaseId $case -RequiredSubs $subs -Filtered:$filtered
+        } elseif ($case -eq 'T22') {
+            $dir = Join-Path $run "$Configuration\single\ui\$case"
+            $caseResult = Invoke-UiCase -Dir $dir -CaseRunId $RunId -CaseId $case
+        } elseif ($case -eq 'T18' -or $case -eq 'T19' -or $case -eq 'T20') {
+            $dir = Join-Path $run "$Configuration\$exec\editor\$case"
+            $subs = @()
+            $filtered = $false
+            if ($subMap.ContainsKey($case)) {
+                $subs = @($subMap[$case])
+                $filtered = $true
+            }
+            $caseResult = Invoke-EditorCase -Dir $dir -CaseRunId $RunId -CaseId $case -RequiredSubs $subs -Filtered:$filtered -Execution $exec
+        } elseif ($case -eq 'T24') {
+            $dir = Join-Path $run "$Configuration\single\ui\$case"
+            $subs = @()
+            $filtered = $false
+            if ($subMap.ContainsKey($case)) {
+                $subs = @($subMap[$case])
+                $filtered = $true
+            }
+            $caseResult = Invoke-UiCase -Dir $dir -CaseRunId $RunId -CaseId $case -RequiredSubs $subs -Filtered:$filtered
+        } elseif ($case -eq 'T04' -or $case -eq 'T05') {
+            $dir = Join-Path $run "$Configuration\single\time\$case"
+            $caseResult = Invoke-TimeSingleRun -Dir $dir -CaseRunId $RunId -CaseId $case
+        } elseif ($case -eq 'T06') {
+            $dir = Join-Path $run "$Configuration\single\time\$case"
+            $caseResult = Invoke-TimeMeteorSuite -Dir $dir -CaseRunId $RunId
+        } else {
+            $dir = Join-Path $run "$Configuration\single\trace\$case"
+            $subs = @()
+            $filtered = $false
+            if ($subMap.ContainsKey($case)) {
+                $subs = @($subMap[$case])
+                $filtered = $true
+            }
+            $caseResult = Invoke-TraceCase -Dir $dir -CaseRunId $RunId -CaseId $case -RequiredSubs $subs -Filtered:$filtered
+        }
+
+        $resultLabel = $case
+        if ($caseExecutions.Count -gt 1) { $resultLabel = "$case/$exec" }
+        $results += [pscustomobject]@{ Case = $resultLabel; Code = [string]$caseResult.Code; Detail = [string]$caseResult.Detail; Passed = [bool]$caseResult.Passed; ManifestPath = $caseResult.ManifestPath }
+        Write-Host "Frame verification $($caseResult.Code) - $($caseResult.Detail) - $($caseResult.ManifestPath)"
+    }
 }
 
 $firstFailure = $null

@@ -140,6 +140,15 @@ GT 唯一写 World、文档和编辑命令。RenderScene 是可以由批准过�
 - **线程与验证**：T18 在真实 `FrameExchange` single/threaded 两种形态下通过；T19/T20 20 轮确定性场景在 single/threaded 同值；驱动 `-Modes editor`（T18/T19/T20），`-Execution threaded` 仅对 `runtime`/`editor` 开放（`both` 仍 exit=2）；`tools/editor_evidence.psm1` 校验 `FrameEditorSubcheck`/`FrameEditorStats`/`FrameCheck`。**M9 只交付协议/harness，不切生产 `Application`/`RuntimeEditorLifecycle` 主循环与壳拆分（并入 M10/D19）**；提交 2530731。
 - **死锁修复**：`FrameExchange` 消费者等待从 `cv_.wait(lock, token, pred)`（libstdc++ `stop_callback` 与 `stop_source::request_stop` 互等）改为普通谓词 `fatal_ || closing_ || token.stop_requested() || firstReadyIndexLocked_() != kNoSlot`；所有 stop 路径锁内置 `closing_`/`fatal_` 再 `notify_all`（M9-1）。
 
+## D19　双线程独立验收、未测项与保持 single 默认的晋级结论（2026-12-25）
+
+- **分档口径**：自动正确性、T23 性能/耐久、T24 人工清单分栏；T01–T22 全量自动通过（Release/Debug 各 32 manifest、`-Execution both`）与 T24/write-fail 自动子例通过不代签 T23 或 T24 人工。**T23 未测 → 性能晋级门不通过（NotPromoted）**；按 05 性能晋级门第 6 条「指标未覆盖或未达标则保持 single 默认，threaded 只作实验」，默认执行方式维持 `single`，不合并原分支、不改默认、不启动第三线程，这些属后续独立变更。
+- **`-Execution both` 语义**：仅 `runtime`/`editor` case 在 single 与 threaded 各执行一次（结果标签 `T17/single`、`T17/threaded` 等），其余模式只跑 single；显式 `-Execution threaded` 对非 runtime/editor 仍 exit=2；T22 为 single 语义。
+- **比较器口径**：`tools/compare_frame_runs.ps1` 消费 `frame-paired-acceptance/v1` bundle，输出 `Promoted`/`NotPromoted`/`Invalid`（exit 0/1/2）；负样本自测用确定性合成 bundle（61 用例/121 checks），不得当作 T23 证据；默认容忍证据文件缺失，真实采集须 `-RequireFiles`。
+- **独立重建与二进制差异**：清空 `x64\Release`、`x64\Debug` 后重建 exit 0（Release 988 s、17,190,912 B、SHA-256 `2D3C10CC…`；Debug 967 s、40,153,600 B、`7F277D73…`），与 M9 构建大小相同而散列不同，源于 MSVC PE 时间戳/PDB GUID；报告记录本轮重建散列，不宣称二进制可复现。
+- **回退演练**：`7c53f42` 独立 worktree 干净重建 Release（exe `54A0AA38…`）；single 子集 T01/T15/T16/T17/T21 全 Ok、T17 threaded 7/7 Ok；不切主工作树，worktree 已清理；回退方式为 worktree 或 `git checkout 7c53f42` 后重建，默认 single 即不传 `--render-execution=threaded`。
+- **生产主循环不变**：`Application`/`RuntimeFrameRunner`/`RuntimeEditorLifecycle` 仍走 single；`RuntimeFrameExecution`/`RuntimeSceneHandoff` 等 threaded 路径只经验证 harness（`-Execution threaded|both`）驱动；窗口、显示延迟与 VSync/VRR 未测。
+
 ## 资料定位
 
 - 用户提供的《一帧的生命周期》图解版，第 04 章代理、第 05 章背压、第 07 章测量、第 08–10 章时间与插值。[原讲解入口](https://dev.epicgames.com/community/learning/tutorials/DEwL/unreal-engine-a-frame-s-life-frame-timing-synchronization-and-latency-in-ue)

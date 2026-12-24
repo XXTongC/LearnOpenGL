@@ -152,3 +152,12 @@
 | M9-5 | T20 `switch-100` threaded 偶发失败（旧代帧被取消） | harness 直接 `publish` 旧代帧被 `FrameExchange` 世代切换取消 | harness 用 `ExchangeDriver(ctx.mode,false)` 条件变量栅栏驱动进入/放行；single/threaded 观测同值 |
 | M9-6 | 02:27 复跑 `test_frame_exchange.ps1 -OutDir audit\run\m9` 时 exit=1（`Remove-Item` 无法删除 `test_frame_exchange.log`） | 调用方把 stdout 重定向到脚本自己要删除/重建的同名日志文件（文件被占用） | 不重定向到该文件、由脚本自己写日志；重跑 `FrameExchange test: checks=1032 passed=yes`、exit 0 |
 
+## 本轮问题记录（M10）
+
+| 编号 | 问题 | 根因 | 处理 |
+|---|---|---|---|
+| M10-1 | 首轮 8 步旧路径回归中 4 个 Debug 步骤 1 s 内 exit=1 | 与 Debug 重建并发，`x64\Debug\text2.exe` 正被 MSBuild 重写/锁定 | 等 Debug 重建 exit 0（04:00:20）后重跑 `run_regressions.ps1`，8 步全 exit 0（`audit\run\m10\regression_summary.txt`、`run_regressions2.log`）；首轮失败日志保留 |
+| M10-2 | 独立重建 exe SHA-256 与 M9 提交构建不同（Release `2D3C10CC…` vs `24913D9E…`；Debug `7F277D73…` vs `3A6AD739…`） | MSVC 链接器写入 PE 时间戳与 PDB GUID，每次重建不同；源码与大小一致（17,190,912 B / 40,153,600 B） | 非缺陷；manifest 记录本轮 `executableHash`，报告记录重建散列，不宣称二进制可复现 |
+| M10-3 | save-p2 开发中首轮比较器自测 `fails=18`（121 checks） | 比较器实现与自测断言未对齐（合成 bundle 校验/报告门槛/退出码） | save-p2 修正后 `test_compare_frame_runs.ps1` 61 用例/121 checks 全过（exit 0，118.6 s），CLI exit 0/1/2 符合 |
+| M10-4 | T23 性能对照无法执行 | 生产主循环仍 single；无 A/B、B/C 真实配对、耐久与稳态重叠证据 | 保留未测/不达标；按 05 第 6 条保持 single 默认、threaded 仅实验；未放宽门槛、未用平均值抵消 |
+| M10-5 | `-Execution both` 下 T22 等非 runtime/editor 模式无 threaded 语义 | `both` 对非 runtime/editor 只跑 single（设计） | 与 06/07 记录一致；显式 `-Execution threaded` 对其它模式仍 exit=2 |
