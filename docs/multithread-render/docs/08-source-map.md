@@ -38,7 +38,7 @@
 | M2 | `engine/frame/FrameTime.h/.cpp`、`scene/solar/SolarPresentation.h/.cpp` | 时钟派生和太阳系连续锚点。通用层不包含太阳系类型 |
 | M3 | `application/RuntimeFrameExtraction.h/.cpp`、`renderer/scene/RenderScene.h/.cpp`、`engine/frame/FramePacket.h` | GT 提取、代理、变化量和发布水位 |
 | M4 | `renderer/scene/ViewPreparation.h/.cpp`、`renderer/scene/InstancePreparation.h/.cpp`、`renderer/scene/InstanceUploadProbe.h`、`application/RuntimeFrameViewVerification.h/.cpp`、`tools/view_evidence.psm1` | 多视角几何、实例和透明排序（已落盘；`InstanceUploadProbe.h` 为上传探针；`SolarSystemScene` 拆分 `prepareSolarBelt`、`instancedMesh.h` 接入探针；`renderer/RenderQueue.cpp`、`renderer/VisibilityView.h`、`renderer/renderer.cpp` 未改，真实绘制接管留 M6） |
-| M5 | `renderer/rhi/Commands.h/.cpp`、`renderer/rhi/ResourceRegistry.h/.cpp`、`renderer/rhi/gl/GlExecutor.h/.cpp` | 契约校验、代际资源、OpenGL 命令执行和退役 |
+| M5 | `renderer/rhi/Commands.h/.cpp`、`renderer/rhi/ResourceRegistry.h/.cpp`、`renderer/rhi/gl/GlExecutor.h/.cpp`、`application/RuntimeRhiVerification.h/.cpp`、`tools/rhi_evidence.psm1` | 契约校验、代际资源、OpenGL 命令执行和退役（M5a 已落 `Commands.*`、`ResourceRegistry.*`、`RuntimeRhiVerification.*`、`rhi_evidence.psm1`；`renderer/rhi/gl/GlExecutor.*` 与 GL 分批迁移未建） |
 | M6 | `application/RuntimeUiPacket.h/.cpp`、`renderer/rhi/gl/GlUiDraw.h/.cpp` | UI 值提取和所有者绘制，集成同步回放 |
 | M7 | `engine/frame/FrameExchange.h/.cpp`、`application/FrameTestExecutor.h/.cpp` | 槽位、停止、控制通道和无设备扰动器 |
 | M8 | `application/RuntimeFrameExecution.h/.cpp` | 模式选择、RT 启停、设备握手、逐帧消费 |

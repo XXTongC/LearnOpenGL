@@ -26,7 +26,7 @@
 
 ## 进度与依赖
 
-2026-12-22 正式启动 M0，已建立初版证据驱动与太阳系旧路径入口。2026-12-23 M0 关闭：A 提交 `test(frame): 建立同步基线和证据校验` 已冻结（提交号见下方 M0 行），T01 通过，双配置回放与共有场景检查完成；原版太阳系捕获逐字节不稳定列为阻塞项（见 [M0 开工与关闭记录](../acceptance/m0-start.md)）。2026-12-24 M2 关闭：T04–T06 在 Debug/Release 双配置通过，T06 四组合同 Tick 事件与同 u 锚点一致，VFX Release 五模式 104/104（见 [M2 关闭记录](../acceptance/m2-frame-time.md)）。2026-12-24 M3 关闭：T07–T09 在 Debug/Release 通过（必需子断言 6/13/8 加额外项，共 29 项），world-authority 与 perf 回归通过（见 [M3 关闭记录](../acceptance/m3-scene.md)）。2026-12-24 M4 关闭：T10/T11 在 Debug/Release 通过（22/24 子断言），T06/T07–T09、instanced-mesh、editor-picking、belt timing 回归通过，干净全量 Release 轮 T01–T13 全 Ok（见 [M4 关闭记录](../acceptance/m4-view-preparation.md)）。**完整里程碑 5/11，M4 已关闭**。下表仅在相应代码和证据存在时更新。预检不抵 M0。里程碑可按通过顺序合入，禁止跨过依赖启用后续开关。
+2026-12-22 正式启动 M0，已建立初版证据驱动与太阳系旧路径入口。2026-12-23 M0 关闭：A 提交 `test(frame): 建立同步基线和证据校验` 已冻结（提交号见下方 M0 行），T01 通过，双配置回放与共有场景检查完成；原版太阳系捕获逐字节不稳定列为阻塞项（见 [M0 开工与关闭记录](../acceptance/m0-start.md)）。2026-12-24 M2 关闭：T04–T06 在 Debug/Release 双配置通过，T06 四组合同 Tick 事件与同 u 锚点一致，VFX Release 五模式 104/104（见 [M2 关闭记录](../acceptance/m2-frame-time.md)）。2026-12-24 M3 关闭：T07–T09 在 Debug/Release 通过（必需子断言 6/13/8 加额外项，共 29 项），world-authority 与 perf 回归通过（见 [M3 关闭记录](../acceptance/m3-scene.md)）。2026-12-24 M4 关闭：T10/T11 在 Debug/Release 通过（22/24 子断言），T06/T07–T09、instanced-mesh、editor-picking、belt timing 回归通过，干净全量 Release 轮 T01–T13 全 Ok（见 [M4 关闭记录](../acceptance/m4-view-preparation.md)）；M5 已开工，M5a 纯 CPU 校验/代际层与 T12/T13 通过，T14、真实所有者串行回放与 GL 分批迁移待做（见 [M5a 记录](../acceptance/m5a-rhi-validation.md)）；M4 提交 `4d72b0e` 后已还原完整共享文件、重建并复跑，提交前最终重建全量轮 `lead-m5-final-release` 复核 T01–T13 全 Ok。**完整里程碑 5/11，M4 已关闭**。下表仅在相应代码和证据存在时更新。预检不抵 M0。里程碑可按通过顺序合入，禁止跨过依赖启用后续开关。
 
 | 任务 | 依赖 | 交付与验收 | 状态 / 提交 |
 |---|---|---|---|
@@ -35,7 +35,7 @@
 | M2 | M1 | 时间与表现采样 T04–T06 | 完成：T04–T06 通过，VFX 五模式 104/104（`feat(frame): 分离世界模拟与流星表现采样`） |
 | M3 | M1 | 代理与版本 T07–T09 | 完成：T07–T09 通过（`b8c6cd6`，`feat(render): 加入只读帧包和增量场景代理`） |
 | M4 | M2、M3 | 多视角及实例准备 T10–T11 | 完成：T10/T11 通过（`refactor(render): 按视角准备实例与绘制数据`） |
-| M5 | M3，接入前须 M4 | 命令、资源和 GL 所有权 T12–T14 | 未开工 |
+| M5 | M3，接入前须 M4 | 命令、资源和 GL 所有权 T12–T14 | 进行中：M5a 纯 CPU 校验/代际层与 T12/T13 通过；T14、真实所有者串行回放与 GL 分批迁移待做 |
 | M6 | M4、M5 | 同步全链回放及 UI T02、T11、T22 | 未开工 |
 | M7 | M1、M3，接入前须 M6 | 有界队列和故障注入 T15–T16 | 未开工 |
 | M8 | M6、M7 | 独立 RT、窗口和关闭 T14、T17、T21–T22 | 未开工 |
@@ -90,18 +90,18 @@ M2/M3 可分别实现纯计算和代理。M5 的命令校验与 M7 的模拟调�
 
 - [x] 写 T10、T11。在没有 GL 上下文时用固定包准备双视角。拦截上传尝试并断言调用数零，记录旧实现违规。（`RuntimeFrameViewVerification.cpp`：T10 22 子断言、T11 24 子断言；`view_evidence.psm1` 校验必需子键；`-Modes view` 在窗口/GL 前分发；`uploadAttempts=0`、`legacySyncViolations=0`、`glContextCreated=0`、`syncPathInvocations=0`）
 - [x] 将上传从可见列表生成中分离。保留实例稳定顺序、离屏投影候选、透明物件排序、VFX 的不可变输入。空批次显式传零。（`InstancePreparation`/`ViewPreparation` 纯 CPU；`SolarSystemScene` 拆 `prepareSolarBelt`；T10 `transparent-tie-stable`/`offscreen-caster-shadow`/`inputs-immutable`/`empty-batch-explicit-zero`；T11 `instance-compacted-order`/`upload-plan-tail-clear`/`view-empty-batch-belt`；VFX 输入仍为 `FramePacket` 不可变数据，M4 未扩展 VFX 视图）
-- [x] Check T10、T11 并复测 T06。交换视角执行顺序两次，逐 ID 和实例槽对照。（Debug `f56-m4-view-dbg2`、Release `f56-m4-view-rel2` 与集成人 `lead-m5-full-release2` 均 `T10=Ok;T11=Ok`；`order-invariance` 两次交换逐 ID 与实例槽相等；T06 `m4-t06-rel` 四组合 + compare 全 Ok、`f56-m4-reg-time`；T07–T09 `f56-m4-reg-scene`；`--verify-instanced-mesh`/`--verify-editor-picking`/belt timing 回归 passed；单测 `test_view_preparation` 667 checks、`test_view_evidence` 45 项）
-- [x] 提交 `refactor(render): 按视角准备实例与绘制数据`。（关闭记录 [m4-view-preparation.md](../acceptance/m4-view-preparation.md)）
+- [x] Check T10、T11 并复测 T06。交换视角执行顺序两次，逐 ID 和实例槽对照。（Debug `f56-m4-view-dbg2`、Release `f56-m4-view-rel2`、集成人 `lead-m5-full-release2`、M4 提交轮 `m4-commit-view-release`/`m4-commit-view-debug` 与提交前最终重建全量轮 `lead-m5-final-release` 均 `T10=Ok;T11=Ok`；`order-invariance` 两次交换逐 ID 与实例槽相等；T06 `m4-t06-rel` 四组合 + compare 全 Ok、`f56-m4-reg-time`；T07–T09 `f56-m4-reg-scene`；`--verify-instanced-mesh`/`--verify-editor-picking`/belt timing 回归 passed；单测 `test_view_preparation` 667 checks、`test_view_evidence` 45 项）
+- [x] 提交 `refactor(render): 按视角准备实例与绘制数据`。（`4d72b0e`，27 files +5751/−110；关闭记录 [m4-view-preparation.md](../acceptance/m4-view-preparation.md)）
 
 ## M5　约束硬件边界
 
 **文件**　08 的 M5 加初筛文件中的设备路径，重点 `framework/geometry.cpp`、`framework/texture.cpp`、`framework/shader.cpp`、`mesh/instancedMesh.h`、`framebuffer/framebuffer.cpp`、`renderer/MeshDraw.cpp`、`renderer/RendererFramePassRegistry.cpp`。消费 C03，产出 C05。
 
-- [ ] 写 T12–T14，假完成点阻塞页 0–2，断言不可覆写。错线程调用须在 GL 前失败。无效末条命令不得执行前面命令。
-- [ ] 先完成纯校验和版本租约，再按资源创建/删除、上传、各类 Pass、合成及捕获分批迁移。每批将 GL 清单改成已审、仅同步或误报。每批独立编译和回归。
-- [ ] 用真实所有者串行回放，验证结果、错误路径以及最后释放的位置，覆盖构造失败和静态缓存退出。
-- [ ] Check T12–T14，重跑场景、PBR 与 Golden。未归属调用不得进入 threaded。
-- [ ] 提交 `feat(rhi): 校验命令并集中 OpenGL 资源寿命`。
+- [ ] 写 T12–T14，假完成点阻塞页 0–2，断言不可覆写。错线程调用须在 GL 前失败。无效末条命令不得执行前面命令。（**M5a 已完成 T12/T13**：`RuntimeRhiVerification.cpp` T12 22 子断言、T13 10 子断言，`-Modes rhi` 在窗口/GL 前分发；`upload-pages-busy`/`upload-page-capacity`/`uploading-version-blocked`/`retire-full` 等已覆盖页阻塞与不可覆写；**T14 待写**）
+- [ ] 先完成纯校验和版本租约，再按资源创建/删除、上传、各类 Pass、合成及捕获分批迁移。每批将 GL 清单改成已审、仅同步或误报。每批独立编译和回归。（**M5a 已完成纯校验与版本租约**：`renderer/rhi/Commands.*`、`ResourceRegistry.*`，单测 `test_rhi_commands` 840 checks；**GL 分批迁移未开始**）
+- [ ] 用真实所有者串行回放，验证结果、错误路径以及最后释放的位置，覆盖构造失败和静态缓存退出。（未开始）
+- [ ] Check T12–T14，重跑场景、PBR 与 Golden。未归属调用不得进入 threaded。（T12/T13 已通过：`lead-m5a-rhi-release2`/`lead-m5a-rhi-debug`/`lead-m5-full-release2`/`lead-m5a-commit-rhi-release2`/`lead-m5a-commit-rhi-debug2`/`lead-m5-final-release`；T14 与 PBR/Golden 回归待做）
+- [ ] 提交 `feat(rhi): 校验命令并集中 OpenGL 资源寿命`。（M5a 先行提交 `feat(rhi): 校验命令与资源代际（T12/T13）`，M5 未关闭；见 [M5a 记录](../acceptance/m5a-rhi-validation.md)）
 
 ## M6　同步接通 UI、捕获与帧尾交换
 

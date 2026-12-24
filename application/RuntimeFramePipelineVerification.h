@@ -21,6 +21,8 @@ namespace GL_RUNTIME
         std::string sceneCase;
         // M4 view verification: T10 | T11 (--frame-view-case=).
         std::string viewCase;
+        // M5a RHI verification: T12 | T13 (--frame-rhi-case=).
+        std::string rhiCase;
         // T06 outcome: impact | escape.
         std::string frameTimeOutcome{ "impact" };
         // C01: --frame-trace=off|cpu|gpu. "off" is the default; trace

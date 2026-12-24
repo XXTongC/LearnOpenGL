@@ -9,6 +9,7 @@
 #include "RuntimeFrameBaselineReplay.h"
 #include "RuntimeFrameSceneVerification.h"
 #include "RuntimeFrameViewVerification.h"
+#include "RuntimeRhiVerification.h"
 #include "../tools/Logger/LogManager.h"
 #include <iostream>
 
@@ -45,6 +46,15 @@ namespace GL_RUNTIME
 				// M4 T10-T11: pure CPU view/instance preparation verification. No
 				// window, no GL context, no renderer: dispatched before the engine.
 				const bool passed = runFrameViewVerification(frameVerification.viewCase, frameVerification.runId);
+				return passed ? 0 : 1;
+			}
+			if (frameVerification.mode == "rhi")
+			{
+				// M5a T12-T13: pure CPU RHI command validation and resource
+				// retirement verification. No window, no GL context, no renderer:
+				// dispatched before the engine starts.
+				const std::string rhiCase = frameVerification.rhiCase == "T12" ? "invalid" : "retire";
+				const bool passed = runFrameRhiVerification(rhiCase, frameVerification.runId);
 				return passed ? 0 : 1;
 			}
 			if ((frameVerification.fixture == "editor" || frameVerification.fixture == "pressure")

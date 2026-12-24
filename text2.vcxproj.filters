@@ -702,6 +702,9 @@
     <ClCompile Include="application\RuntimeFrameViewVerification.cpp">
       <Filter>cppfile\Application</Filter>
     </ClCompile>
+    <ClCompile Include="application\RuntimeRhiVerification.cpp">
+      <Filter>cppfile\Application</Filter>
+    </ClCompile>
     <ClCompile Include="application\RuntimeFrameBaselineReplay.cpp">
       <Filter>cppfile\Application</Filter>
     </ClCompile>
@@ -946,6 +949,12 @@
       <Filter>cppfile\GLframework\renderer</Filter>
     </ClCompile>
     <ClCompile Include="renderer\scene\ViewPreparation.cpp">
+      <Filter>cppfile\GLframework\renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="renderer\rhi\Commands.cpp">
+      <Filter>cppfile\GLframework\renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="renderer\rhi\ResourceRegistry.cpp">
       <Filter>cppfile\GLframework\renderer</Filter>
     </ClCompile>
     <ClCompile Include="renderer\RendererFramePassProfile.cpp">
@@ -1451,6 +1460,9 @@
     <ClInclude Include="application\RuntimeFrameViewVerification.h">
       <Filter>include\application</Filter>
     </ClInclude>
+    <ClInclude Include="application\RuntimeRhiVerification.h">
+      <Filter>include\application</Filter>
+    </ClInclude>
     <ClInclude Include="application\RuntimeFrameBaselineReplay.h">
       <Filter>include\application</Filter>
     </ClInclude>
@@ -1938,6 +1950,12 @@
       <Filter>include\GLframework\renderer</Filter>
     </ClInclude>
     <ClInclude Include="renderer\scene\InstanceUploadProbe.h">
+      <Filter>include\GLframework\renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="renderer\rhi\Commands.h">
+      <Filter>include\GLframework\renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="renderer\rhi\ResourceRegistry.h">
       <Filter>include\GLframework\renderer</Filter>
     </ClInclude>
     <ClInclude Include="renderer\ShadowRenderStats.h">
