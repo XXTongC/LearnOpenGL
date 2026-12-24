@@ -284,6 +284,7 @@
     <ClCompile Include="application\RuntimeFrameTimeScenario.cpp" />
     <ClCompile Include="application\RuntimeFrameExtraction.cpp" />
     <ClCompile Include="application\RuntimeFrameSceneVerification.cpp" />
+    <ClCompile Include="application\RuntimeFrameViewVerification.cpp" />
     <ClCompile Include="application\RuntimeFrameBaselineReplay.cpp" />
     <ClCompile Include="application\RuntimeVerificationCleanupLifecycle.cpp" />
     <ClCompile Include="application\RuntimeVerificationCapture.cpp" />
@@ -394,6 +395,8 @@
     <ClCompile Include="renderer\PostProcessSettingsConfig.cpp" />
     <ClCompile Include="renderer\RenderQueue.cpp" />
     <ClCompile Include="renderer\scene\RenderScene.cpp" />
+    <ClCompile Include="renderer\scene\InstancePreparation.cpp" />
+    <ClCompile Include="renderer\scene\ViewPreparation.cpp" />
     <ClCompile Include="renderer\RendererFramePassProfile.cpp" />
     <ClCompile Include="renderer\RendererFramePassProfileConfig.cpp" />
     <ClCompile Include="renderer\RendererFramePassRegistry.cpp" />
@@ -545,6 +548,7 @@
     <ClInclude Include="application\RuntimeFrameTimeScenario.h" />
     <ClInclude Include="application\RuntimeFrameExtraction.h" />
     <ClInclude Include="application\RuntimeFrameSceneVerification.h" />
+    <ClInclude Include="application\RuntimeFrameViewVerification.h" />
     <ClInclude Include="application\RuntimeFrameBaselineReplay.h" />
     <ClInclude Include="engine\serialization\ProjectPaths.h" />
     <ClInclude Include="engine\serialization\ContentHash.h" />
@@ -656,6 +660,9 @@
     <ClInclude Include="renderer\Frustum.h" />
     <ClInclude Include="renderer\VisibilityView.h" />
     <ClInclude Include="renderer\scene\RenderScene.h" />
+    <ClInclude Include="renderer\scene\InstancePreparation.h" />
+    <ClInclude Include="renderer\scene\ViewPreparation.h" />
+    <ClInclude Include="renderer\scene\InstanceUploadProbe.h" />
     <ClInclude Include="renderer\ShadowResourceBinder.h" />
     <ClInclude Include="renderer\ShadowMeshDraw.h" />
     <ClInclude Include="renderer\ShadowRenderStats.h" />

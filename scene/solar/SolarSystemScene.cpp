@@ -24,6 +24,7 @@
 #include "../../materials/pbrMaterial/PBRMaterial.h"
 #include "../../materials/unlitTexturedMaterial.h"
 #include "../../mesh/mesh.h"
+#include "../../renderer/scene/InstancePreparation.h"
 #include "../../renderer/renderer.h"
 
 namespace
@@ -167,36 +168,9 @@ namespace
 		return { std::cos(angleRadians) * radius, 0.0f, std::sin(angleRadians) * radius };
 	}
 
-	// Direct column-major construction of T * S * Rx * Ry * Rz for one belt
-	// rock. Each argument is one column (GLM's mat4(x0,y0,z0,w0, ...) layout),
-	// matching the GLM translate/scale/rotateX/rotateY/rotateZ chain the old
-	// loop built for every instance, but without the five temporary matrices
-	// per rock. The equivalence is covered by
-	// audit/perf_belt/belt_matrix_verify.cpp (max element diff < 1e-5).
-	glm::mat4 beltRockMatrix(
-		const glm::vec3& position,
-		float size,
-		float tiltXDegrees,
-		float tiltZDegrees,
-		float spinRadians
-	)
-	{
-		const float x = glm::radians(tiltXDegrees);
-		const float z = glm::radians(tiltZDegrees);
-		const float cx = std::cos(x);
-		const float sx = std::sin(x);
-		const float cz = std::cos(z);
-		const float sz = std::sin(z);
-		const float cy = std::cos(spinRadians);
-		const float sy = std::sin(spinRadians);
-		const float s = size;
-		return glm::mat4(
-			s * cy * cz, s * (cx * sz + sx * sy * cz), s * (sx * sz - cx * sy * cz), 0.0f,
-			-s * cy * sz, s * (cx * cz - sx * sy * sz), s * (sx * cz + cx * sy * sz), 0.0f,
-			s * sy, -s * sx * cy, s * cx * cy, 0.0f,
-			position.x, position.y, position.z, 1.0f
-		);
-	}
+	// M4: beltRockMatrix moved to GL_RUNTIME::instanceMatrix/instanceMatrixAt
+	// (renderer/scene/InstancePreparation.h). The matrix construction is
+	// bit-identical; the belt path no longer keeps a private copy.
 
 	// Kepler's third law on the layout radii: T = T_earth * (r / r_earth)^1.5.
 	float orbitPeriodSeconds(float orbitRadius, float earthOrbitRadius)
@@ -736,7 +710,7 @@ namespace GL_SOLAR
 		advanceSolarBodies(build, 0.0f);
 	}
 
-	void prepareSolarBelt(SolarSystemBuildResult& build, const Camera* camera,
+	void prepareSolarBeltInstances(SolarSystemBuildResult& build, const Camera* camera,
 		std::vector<std::vector<std::size_t>>* submittedSourceIds)
 	{
 		if (submittedSourceIds)
@@ -746,20 +720,31 @@ namespace GL_SOLAR
 		}
 		if (build.asteroidGroups.empty()) return;
 		const float timeSeconds = build.simulationTimeSeconds;
+		// M4: the pure-CPU half of the old prepareSolarBelt. It only decides
+		// the visited stable instance indices and builds their matrices; the
+		// device upload is the separate uploadSolarBeltInstances() step below.
+		// No GL function is called here, so this function is safe to run while
+		// building a view without a context.
 		// The belt only spins in place: orbiting thousands of rocks is much
 		// more CPU work than the render stress case needs, and a static ring
 		// keeps consecutive captures comparable. Each variant is one
 		// InstancedMesh, so the whole belt is three buffer updates instead of
 		// one Object transform per rock.
-		const auto view = camera
-			? GLframework::VisibilityView(camera->getProjectionMatrix() * camera->getViewMatrix())
-			: GLframework::VisibilityView{};
+		const glm::mat4 viewProjection = camera
+			? camera->getProjectionMatrix() * camera->getViewMatrix()
+			: glm::mat4(1.0f);
 		// Reset the per-frame statistic: it is summed across the three groups.
 		build.beltVisibleInstances = 0;
 		for (std::size_t groupIndex = 0; groupIndex < build.asteroidGroups.size(); ++groupIndex)
 		{
 			auto& group = build.asteroidGroups[groupIndex];
 			auto* groupIds = submittedSourceIds ? &(*submittedSourceIds)[groupIndex] : nullptr;
+			group.prepared = false;
+			group.preparedCompacted = false;
+			group.preparedFullStream = false;
+			group.preparedStableIndices.clear();
+			group.preparedTested = 0;
+			group.preparedCulled = 0;
 			if (!group.mesh)
 			{
 				continue;
@@ -770,61 +755,92 @@ namespace GL_SOLAR
 			);
 			if (groupIds) groupIds->reserve(instanceCount);
 			// P-646: cull with the static world bounding spheres FIRST and
-			// build matrices only for the survivors. The old order rebuilt
-			// all 1200 matrices (GLM translate*scale*rotateX*rotateY*rotateZ)
-			// and then threw away the invisible ones; on the overview camera
-			// that is 555 wasted matrices every frame. The visible list keeps
+			// build matrices only for the survivors. The visible list keeps
 			// the ascending stable index order, so the uploaded slots and the
-			// pixel output are identical to the old path.
-			group.visibleMatrices.clear();
-			// All views share this instance stream. Only compact to the camera
-			// when no shadow view can require an offscreen instance.
-			if (camera && !group.mesh->getCastShadow() && group.bounds.size() >= instanceCount)
+			// pixel output are identical to the old path. All views share this
+			// instance stream: only compact to the camera when no shadow view
+			// can require an offscreen instance. Unknown bounds (or missing
+			// tilts) keep the entire stream by selecting fullStream.
+			const bool boundsAvailable = group.tiltX.size() >= instanceCount
+				&& group.tiltZ.size() >= instanceCount
+				&& group.bounds.size() >= instanceCount;
+			GL_RUNTIME::InstanceBatchSource source;
+			source.timeSeconds = timeSeconds;
+			source.castShadow = group.mesh->getCastShadow();
+			source.hasCamera = camera != nullptr && boundsAvailable;
+			source.viewProjection = viewProjection;
+			source.values.reserve(instanceCount * GL_RUNTIME::kInstanceVec4PerInstance);
+			for (std::size_t index = 0; index < instanceCount; ++index)
 			{
-				if (group.visibleMatrices.capacity() < instanceCount)
+				source.values.emplace_back(
+					group.positions[index].x, group.positions[index].y, group.positions[index].z,
+					group.sizes[index]);
+				source.values.emplace_back(
+					group.tiltX[index], group.tiltZ[index], group.spinBase[index], group.spinRate[index]);
+				if (boundsAvailable)
 				{
-					group.visibleMatrices.reserve(instanceCount);
+					source.values.push_back(group.bounds[index]);
 				}
-				for (std::size_t index = 0; index < instanceCount; ++index)
+				else
 				{
-					const glm::vec4& bound = group.bounds[index];
-					if (!view.intersectsSphere(glm::vec3{ bound }, bound.w))
-					{
-						continue;
-					}
-					if (groupIds) groupIds->push_back(index);
-					group.visibleMatrices.push_back(beltRockMatrix(
-						group.positions[index],
-						group.sizes[index],
-						group.tiltX[index],
-						group.tiltZ[index],
-						glm::radians(group.spinBase[index] + group.spinRate[index] * timeSeconds)
-					));
+					source.values.emplace_back(0.0f, 0.0f, 0.0f, -1.0f);
 				}
-				// Direct upload of the compacted list; an empty list means
-				// "draw nothing" (clears the previously uploaded slots).
-				group.mesh->uploadVisibleMatricesDirect(group.visibleMatrices);
-				build.beltVisibleInstances += static_cast<int>(group.visibleMatrices.size());
+			}
+			GL_RUNTIME::PreparedInstanceBatch prepared = GL_RUNTIME::prepareInstances(source);
+			group.visibleMatrices.clear();
+			if (!prepared.ok())
+			{
+				// The adapter always builds kInstanceVec4PerInstance values per
+				// instance, so a malformed source is defensive only: leave the
+				// group unprepared instead of uploading a partial stream.
+				continue;
+			}
+			if (prepared.compacted)
+			{
+				group.visibleMatrices = std::move(prepared.visibleMatrices);
 			}
 			else
 			{
 				// Keep the entire stream for shadows or unknown visibility.
-				group.matrices.resize(instanceCount);
-				for (std::size_t index = 0; index < instanceCount; ++index)
-				{
-					if (groupIds) groupIds->push_back(index);
-					group.matrices[index] = beltRockMatrix(
-						group.positions[index],
-						group.sizes[index],
-						group.tiltX[index],
-						group.tiltZ[index],
-						glm::radians(group.spinBase[index] + group.spinRate[index] * timeSeconds)
-					);
-				}
-				group.mesh->uploadVisibleMatricesDirect(group.matrices);
-				build.beltVisibleInstances += static_cast<int>(group.matrices.size());
+				group.matrices = std::move(prepared.visibleMatrices);
 			}
+			group.preparedStableIndices = std::move(prepared.visibleStableIndices);
+			if (groupIds)
+			{
+				for (const std::uint32_t stableIndex : group.preparedStableIndices)
+				{
+					groupIds->push_back(static_cast<std::size_t>(stableIndex));
+				}
+			}
+			group.preparedTested = prepared.tested;
+			group.preparedCulled = prepared.culled;
+			group.preparedCompacted = prepared.compacted;
+			group.preparedFullStream = prepared.fullStream;
+			group.prepared = true;
+			build.beltVisibleInstances += static_cast<int>(group.preparedStableIndices.size());
 		}
+	}
+
+	void uploadSolarBeltInstances(SolarSystemBuildResult& build)
+	{
+		for (auto& group : build.asteroidGroups)
+		{
+			if (!group.mesh || !group.prepared)
+			{
+				continue;
+			}
+			// Direct upload of the prepared list; an empty list means
+			// "draw nothing" (clears the previously uploaded slots).
+			group.mesh->uploadVisibleMatricesDirect(
+				group.preparedCompacted ? group.visibleMatrices : group.matrices);
+		}
+	}
+
+	void prepareSolarBelt(SolarSystemBuildResult& build, const Camera* camera,
+		std::vector<std::vector<std::size_t>>* submittedSourceIds)
+	{
+		prepareSolarBeltInstances(build, camera, submittedSourceIds);
+		uploadSolarBeltInstances(build);
 	}
 
 	void placeOverviewCamera(Camera& camera, float distance)

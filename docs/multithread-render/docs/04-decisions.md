@@ -48,6 +48,23 @@ GT 唯一写 World、文档和编辑命令。RenderScene 是可以由批准过�
 - F5（帧 1282）用 `rebuildSolarScene(false, true)` 重建场景并以 `host.tickAt(simSeconds)` 重锚 `committed.epochTick`（`preserveClock` 保留时钟原点），新计划 emitTick=910、retireTick=1704；`reset` 仅在帧 1 与 F5 帧置 1。预览（帧 2401–2405）冻结官方时钟（tick 1600、worldTime 26.6666667），帧 2406 恢复；校验允许 preview→非 preview 的 `dw>0 且 dt∈[1,12]`。
 - time 模式的 captureFrame 不执行 baseline 太阳系帧报告（没有 baseline sourceIds）。T06 证据为逐帧 `FrameTimeSample`、`out/time-meteor.csv` 与运行期 `FrameTimePlan/FrameTimeExport/FrameCheck`，不声称截图对比。
 
+## D09　M3 只读帧包、增量代理与影子对照的验收口径（2026-12-24）
+
+- **接入形态**：M3 交付独立纯 CPU 模块 `engine/frame/FramePacket.h`、`renderer/scene/RenderScene.*`、`application/RuntimeFrameExtraction.*`，由 `--verify-frame-pipeline=scene` 在窗口/GL 前驱动（真实 `RuntimeFrameExtraction::freeze` + `PublicationStub` + `RenderScene::apply` + `EditorDocument` 四计数）。计划 M3 文件列表中的 `RuntimeFrameRunner.cpp`、`RuntimeFrameRenderResourceAdapter.cpp`、`VfxSession.h`、`tools/sceneSetup/WorldSceneBuilder.cpp`、`mesh/mesh.cpp` 在 M3 未修改；旧运行时循环与渲染绘制保持原样。真实运行时的影子并行对照与生产接入留到后续里程碑（M6/M7），M3 为纯 CPU 影子验证。
+- **发布水位替身**：`PublicationStub` 是不依赖并发的 M3 测试替身（计划：M7 替换为真实 Lease）。`RenderScene` 的 generation/epoch/版本与序号规则由 T08 固定：过期版本/键、基数序号缺口、批末 NaN 变换与无效网格句柄整批拒绝且旧状态与摘要不变；`delete-recreate` 新代 `30/2` 无 ABA（旧查找 `none`）；新 epoch 全量恢复、旧 epoch 忽略（`stale-epoch` 不计 fault）；取消留 frameId 洞且复用 `publicationSeq=10` 由新帧 44 应用。
+- **新旧对照口径**：T07 `new-packet` 以同一冻结包应用后的 RT 代理逐项对照期望值（world/mesh/material/version/mask/digest，`applyParts=sumok/p1ok..p5ok`）；T09 `idle-content-stable` 以逐帧重算对照（`computeMatch=yes`、`uniqueDigests=1`）；T08 以旧键/旧 epoch 查找不存在与摘要不变证明无别名。未在 `RuntimeFrameRunner` 内并行跑新旧两套列表。“旧路径计数为零”只表示该验证链路不走旧导出（`worldProjectionStage/Publish/Version`、`EditorDocument::fullExportCount`），不是禁用旧路径，生产默认仍是旧路径。
+- **T09 统计口径**：`FrameSceneStats case=idle` 在 300 帧 idle 循环结束时打印（`frames=300 fullApplies=1 deltaApplies=299 emptyDeltas=299 creates=128 updates=0 removes=0`）；随后帧 301 叶 128 移动、帧 302 回滚由额外子断言 `idle-leaf-move` 覆盖（`appliedSeq=301/302`、`digestRestored=yes`），manifest `expectedFrames=302`。
+- **额外固定子项**：T07 6 必需；T08 13 必需 + `recreate-stable`；T09 8 必需 + `idle-leaf-move`、`idle-no-archives` 并列观察。`scene_evidence.psm1` 对每必需子键恰一次且 `passed=yes`、主 `FrameCheck` 恰一条、stats 恒等 `frames=fullApplies+deltaApplies`、legacy 恰一条全 0；`test_scene_evidence.ps1` 36 个正/负用例。
+- **scene 模式边界**：不设 GL 上下文、不产截图；`-Modes scene` 拒绝 `-Execution threaded`、`-Fixture editor`、`-BeltShadows` 等不适用组合（exit 2 且不建 run 目录），未实现的 T10 同样拒绝。`-Modes` 为手写字符串校验而非 `ValidateSet`。
+
+## D10　M4 视角准备与实例准备的验收口径（2026-12-24）
+
+- **接入形态：纯 CPU 影子验证，不改旧绘制路径**。M4 交付独立模块 `renderer/scene/InstancePreparation.*`、`renderer/scene/ViewPreparation.*` 与上传探针 `renderer/scene/InstanceUploadProbe.h`，由 `--verify-frame-pipeline=view` 在窗口/GL 前驱动；计划 M4 文件列表中的 `renderer/RenderQueue.cpp`、`renderer/VisibilityView.h`、`renderer/renderer.cpp` 未修改，真实绘制接管留到 M6。`SolarSystemScene` 的 belt 实例准备与上传已拆分（`prepareSolarBelt` 拆为 CPU 准备 + 显式上传，`beltRockMatrix` 改用 `instanceMatrixAt`），但旧路径仍走显式上传；T10/T11 的“上传尝试零”只针对 view 验证链路（`GL_RUNTIME::instanceUploadAttempts()` 在 `mesh/instancedMesh.h` 真实 VBO 上传路径计数）。
+- **实例可见性口径**：`prepareInstances` 的 `compacted` 仅用于 `hasCamera && !castShadow` 的实例代理（球体视锥测试，幸存按稳定索引升序）；`castShadow` 或无相机时用 `fullStream` 全量（阴影候选不裁剪）。T11 `end-to-end-baseline` 的 `visibleInstances=3000` 是 4 个实例代理（1200+1200+0+1200 测试、900+1200+0+900 可见）合计，与 M0 belt-timing 的 `948/1200` 不是同一口径；948 仅作参照常量（`baseline-visible-instances-948`），不是 T11 通过条件。
+- **视角列表与排序**：`opaqueIds`/`transparentIds` 分离；透明按相机空间 Z 升序排序（同深度 `{16,17}` 稳定）；`shadowCandidateIds` 只含 `!blend && castShadow` 且不受相机可见性影响；extras 来自 `blocks->opaqueExtraProxies`，空名拒绝且永不入阴影候选；无边界体保留并计 `unbounded`；instanced 代理代理级不裁剪；`projection==false` 移出颜色列表计 `notProjected`；`instanceBatches` 按 traversal 顺序、`timeSeconds=blocks->worldTimeSeconds`。负例：`view-not-found`/`invalid-camera`/`instance-source-missing`/`instance-source-malformed`。
+- **上传计划**：`planInstanceUpload(prev,batch)` 给出 `clearFrom/clearCount/tailClear/explicitZero`；空批次显式传零（`explicitZero=yes`），缩小尾部清零，增长不清理。
+- **证据口径**：T10 22 子断言、T11 24 子断言；`view_evidence.psm1` 校验必需子键恰一次、主 `FrameCheck` 恰一条、stats 恒等（`views`、`instanceBatches`、`visibleInstances`、`uploadAttempts=0`、`legacySyncViolations=0`）；`test_view_evidence.ps1` 45 项自测。Debug `f56-m4-view-dbg2`、Release `f56-m4-view-rel2` 与集成人干净全量轮 `lead-m5-full-release2` 均 `T10=Ok;T11=Ok`；M4 未改 `FramePacket`/`RenderScene`/`RuntimeFrameExtraction` 契约，VFX 输入仍为 `FramePacket` 不可变数据（M4 不扩展 VFX 视图）。详见 [M4 记录](../acceptance/m4-view-preparation.md)。
+
 ## 资料定位
 
 - 用户提供的《一帧的生命周期》图解版，第 04 章代理、第 05 章背压、第 07 章测量、第 08–10 章时间与插值。[原讲解入口](https://dev.epicgames.com/community/learning/tutorials/DEwL/unreal-engine-a-frame-s-life-frame-timing-synchronization-and-latency-in-ue)

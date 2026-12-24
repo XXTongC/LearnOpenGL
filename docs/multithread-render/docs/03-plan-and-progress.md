@@ -26,15 +26,15 @@
 
 ## 进度与依赖
 
-2026-12-22 正式启动 M0，已建立初版证据驱动与太阳系旧路径入口。2026-12-23 M0 关闭：A 提交 `test(frame): 建立同步基线和证据校验` 已冻结（提交号见下方 M0 行），T01 通过，双配置回放与共有场景检查完成；原版太阳系捕获逐字节不稳定列为阻塞项（见 [M0 开工与关闭记录](../acceptance/m0-start.md)）。2026-12-24 M2 关闭：T04–T06 在 Debug/Release 双配置通过，T06 四组合同 Tick 事件与同 u 锚点一致，VFX Release 五模式 104/104（见 [M2 关闭记录](../acceptance/m2-frame-time.md)）。**完整里程碑 3/11，M2 已关闭**。下表仅在相应代码和证据存在时更新。预检不抵 M0。里程碑可按通过顺序合入，禁止跨过依赖启用后续开关。
+2026-12-22 正式启动 M0，已建立初版证据驱动与太阳系旧路径入口。2026-12-23 M0 关闭：A 提交 `test(frame): 建立同步基线和证据校验` 已冻结（提交号见下方 M0 行），T01 通过，双配置回放与共有场景检查完成；原版太阳系捕获逐字节不稳定列为阻塞项（见 [M0 开工与关闭记录](../acceptance/m0-start.md)）。2026-12-24 M2 关闭：T04–T06 在 Debug/Release 双配置通过，T06 四组合同 Tick 事件与同 u 锚点一致，VFX Release 五模式 104/104（见 [M2 关闭记录](../acceptance/m2-frame-time.md)）。2026-12-24 M3 关闭：T07–T09 在 Debug/Release 通过（必需子断言 6/13/8 加额外项，共 29 项），world-authority 与 perf 回归通过（见 [M3 关闭记录](../acceptance/m3-scene.md)）。2026-12-24 M4 关闭：T10/T11 在 Debug/Release 通过（22/24 子断言），T06/T07–T09、instanced-mesh、editor-picking、belt timing 回归通过，干净全量 Release 轮 T01–T13 全 Ok（见 [M4 关闭记录](../acceptance/m4-view-preparation.md)）。**完整里程碑 5/11，M4 已关闭**。下表仅在相应代码和证据存在时更新。预检不抵 M0。里程碑可按通过顺序合入，禁止跨过依赖启用后续开关。
 
 | 任务 | 依赖 | 交付与验收 | 状态 / 提交 |
 |---|---|---|---|
 | M0 | 基线 | 驱动和可复测对照 T01 | 完成：T01 通过，A 已冻结（`test(frame): 建立同步基线和证据校验`） |
 | M1 | M0 | 统一帧身份和追踪 T02–T03 | 完成：T02、T03 通过（`feat(frame): 关联输入、CPU、GPU 和交换记录`） |
 | M2 | M1 | 时间与表现采样 T04–T06 | 完成：T04–T06 通过，VFX 五模式 104/104（`feat(frame): 分离世界模拟与流星表现采样`） |
-| M3 | M1 | 代理与版本 T07–T09 | 未开工 |
-| M4 | M2、M3 | 多视角及实例准备 T10–T11 | 未开工 |
+| M3 | M1 | 代理与版本 T07–T09 | 完成：T07–T09 通过（`b8c6cd6`，`feat(render): 加入只读帧包和增量场景代理`） |
+| M4 | M2、M3 | 多视角及实例准备 T10–T11 | 完成：T10/T11 通过（`refactor(render): 按视角准备实例与绘制数据`） |
 | M5 | M3，接入前须 M4 | 命令、资源和 GL 所有权 T12–T14 | 未开工 |
 | M6 | M4、M5 | 同步全链回放及 UI T02、T11、T22 | 未开工 |
 | M7 | M1、M3，接入前须 M6 | 有界队列和故障注入 T15–T16 | 未开工 |
@@ -77,19 +77,21 @@ M2/M3 可分别实现纯计算和代理。M5 的命令校验与 M7 的模拟调�
 
 **文件**　08 的 M3，加 `RuntimeFrameRunner.cpp`、`RuntimeFrameRenderResourceAdapter.cpp`、`VfxSession.h`、`tools/sceneSetup/WorldSceneBuilder.cpp`、`mesh/mesh.cpp`。消费 C02，提供 C03 extract、apply。加入不依赖并发的发布水位测试替身，M7 替换为真实 Lease。此时先影子对比，不接管绘制。
 
-- [ ] 写 T07–T09，冻结旧相机后立即修改原矩阵，检查旧摘要不变。测试删除后重建和批末无效句柄，确认旧路径别名或缺少拒绝。
-- [ ] 建全量代理和 GT 侧版本水位。增量处理父子依赖、共享材质、稳定顺序和空包。新旧列表并行比对，不允许双写 World 或重新导出场景。
-- [ ] Check T07–T09，重跑 world-authority 和 perf，主动检查 300 静止帧、移动一个叶与回滚。
-- [ ] 提交 `feat(render): 加入只读帧包和增量场景代理`。
+- [x] 写 T07–T09，冻结旧相机后立即修改原矩阵，检查旧摘要不变。测试删除后重建和批末无效句柄，确认旧路径别名或缺少拒绝。（`RuntimeFrameSceneVerification.cpp` T07 6 子项含 `frozen-old-summary`/`aliasing`/`deferred-release`；T08 `delete-recreate`、`recreate-stable`、`invalid-tail`（NaN 变换、无效网格句柄）、`stale-version`/`stale-key`/`base-seq-gap`、`stale-epoch-ignored` 与 `oldLookup=none`；`scene_evidence.psm1` 校验必需子键与 stats 恒等）
+- [x] 建全量代理和 GT 侧版本水位。增量处理父子依赖、共享材质、稳定顺序和空包。新旧列表并行比对，不允许双写 World 或重新导出场景。（`engine/frame/FramePacket.h`、`renderer/scene/RenderScene.*`、`application/RuntimeFrameExtraction.*`；T08 `parent-move`/`shared-material`/`delete-recreate`/`empty-delta`/`new-epoch-recovery`、T09 `idle-leaf-move`/`idle-no-archives`；`PublicationStub` 为 M3 无并发测试替身；影子对照口径与未接旧循环的差异见 04 D09 与 [M3 记录](../acceptance/m3-scene.md)）
+- [x] Check T07–T09，重跑 world-authority 和 perf，主动检查 300 静止帧、移动一个叶与回滚。（Debug `m3-scene-debug-final`、Release `m3-scene-release-final` 与集成人 `lead-m3-scene-release`/`lead-m3-scene-debug` 均 `T07=Ok;T08=Ok;T09=Ok`；T09 128 节点 300 帧 idle `fullApplies=1 deltaApplies=299 emptyDeltas=299 creates=128`，随后叶 128 移动 + 回滚 `appliedSeq=301/302`；world-authority 全部 passed、perf `idleStageDelta=0 idlePublishDelta=0 idleVersionDelta=0 idleFullExports=0`；单测 `test_render_scene` 463 checks、`test_frame_extraction` 702 checks、`test_scene_evidence` 36 用例）
+- [x] 提交 `feat(render): 加入只读帧包和增量场景代理`。（`b8c6cd6`，19 files +8092/−22；关闭记录 [m3-scene.md](../acceptance/m3-scene.md)）
 
 ## M4　使视角准备脱离设备
 
 **文件**　08 的 M4，加 `renderer/RenderQueue.cpp`、`renderer/VisibilityView.h`、`scene/solar/SolarSystemScene.cpp`、`mesh/instancedMesh.h`、`renderer/renderer.cpp`。消费 C03，产出 prepareView 和按序的 PreparedFrame。
 
-- [ ] 写 T10、T11。在没有 GL 上下文时用固定包准备双视角。拦截上传尝试并断言调用数零，记录旧实现违规。
-- [ ] 将上传从可见列表生成中分离。保留实例稳定顺序、离屏投影候选、透明物件排序、VFX 的不可变输入。空批次显式传零。
-- [ ] Check T10、T11 并复测 T06。交换视角执行顺序两次，逐 ID 和实例槽对照。
-- [ ] 提交 `refactor(render): 按视角准备实例与绘制数据`。
+实际落盘：新增 `renderer/scene/InstancePreparation.h/.cpp`、`renderer/scene/ViewPreparation.h/.cpp`、`renderer/scene/InstanceUploadProbe.h`、`application/RuntimeFrameViewVerification.h/.cpp`、`tools/view_evidence.psm1`、`tools/test_view_evidence.ps1`、`tools/test_view_preparation.cpp/.ps1`；修改 `scene/solar/SolarSystemScene.h/.cpp`（`prepareSolarBelt` 拆为 CPU 准备 + 显式上传，`beltRockMatrix` 改用 `instanceMatrixAt`）、`mesh/instancedMesh.h`（上传探针）、`application/RuntimeFramePipelineVerification.h/.cpp` 与 `application/RuntimeApplicationEntry.cpp`（`view` 模式）、`tools/verify_frame_pipeline.ps1`、`text2.vcxproj(.filters)`。`renderer/RenderQueue.cpp`、`renderer/VisibilityView.h`、`renderer/renderer.cpp` 未改：M4 为纯 CPU 影子验证，真实绘制接管留到 M6（见 04 D10）。
+
+- [x] 写 T10、T11。在没有 GL 上下文时用固定包准备双视角。拦截上传尝试并断言调用数零，记录旧实现违规。（`RuntimeFrameViewVerification.cpp`：T10 22 子断言、T11 24 子断言；`view_evidence.psm1` 校验必需子键；`-Modes view` 在窗口/GL 前分发；`uploadAttempts=0`、`legacySyncViolations=0`、`glContextCreated=0`、`syncPathInvocations=0`）
+- [x] 将上传从可见列表生成中分离。保留实例稳定顺序、离屏投影候选、透明物件排序、VFX 的不可变输入。空批次显式传零。（`InstancePreparation`/`ViewPreparation` 纯 CPU；`SolarSystemScene` 拆 `prepareSolarBelt`；T10 `transparent-tie-stable`/`offscreen-caster-shadow`/`inputs-immutable`/`empty-batch-explicit-zero`；T11 `instance-compacted-order`/`upload-plan-tail-clear`/`view-empty-batch-belt`；VFX 输入仍为 `FramePacket` 不可变数据，M4 未扩展 VFX 视图）
+- [x] Check T10、T11 并复测 T06。交换视角执行顺序两次，逐 ID 和实例槽对照。（Debug `f56-m4-view-dbg2`、Release `f56-m4-view-rel2` 与集成人 `lead-m5-full-release2` 均 `T10=Ok;T11=Ok`；`order-invariance` 两次交换逐 ID 与实例槽相等；T06 `m4-t06-rel` 四组合 + compare 全 Ok、`f56-m4-reg-time`；T07–T09 `f56-m4-reg-scene`；`--verify-instanced-mesh`/`--verify-editor-picking`/belt timing 回归 passed；单测 `test_view_preparation` 667 checks、`test_view_evidence` 45 项）
+- [x] 提交 `refactor(render): 按视角准备实例与绘制数据`。（关闭记录 [m4-view-preparation.md](../acceptance/m4-view-preparation.md)）
 
 ## M5　约束硬件边界
 

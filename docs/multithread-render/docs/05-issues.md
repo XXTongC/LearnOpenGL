@@ -58,3 +58,20 @@
 |---|---|---|---|
 | M2-1 | T05 `time/samples` 失败：`advanceTo(16/17/24/25/26)` 缺 source sample；`-Modes time` 整轮非零 | `RuntimeFrameTimeVerification.cpp` 的 `TestEjectionProvider.sourcesAt` 只在 `tick <= kEmitThrough(8)` 发样本；`EffectWorld` 要求 live 非 draining slot 每步有样本；`onAfterStep` 在 tick 9 请求 Drain stop，stop 当步仍需样本（与 `VfxSolarHost.cpp` 的 `tick <= endTick()`、`RuntimeVfxCoreCases.cpp` 的约定一致） | 删除 `kEmitThrough`，`sourcesAt` 改为 `tick <= kStopTick`（保留 `kStopTick = 9`）；`f56-t05-fix1` 单跑 T05 4.1 s 通过（6 子项 yes）；`f56-time-3`、`lead-m2-time-release` 全套 T04–T06 通过 |
 | M2-2 | T06 四组合与 compare 全部 Ok，但 time 进程退出码为 1 | `RuntimeVerificationFrameCaptureLifecycle.cpp` 的 captureFrame 对 fixture=solar 无条件调用 `RuntimeSolarSystemVerification::reportBaselineFrame()`；time 模式未开 baseline replay，F5 重建后 sourceIds 不匹配，`markFailed` 使进程失败 | 该报告仅在 `config.framePipelineBaseline && !config.framePipelineTime` 时执行；复核 `f56-time-3`、`lead-m2-time-release` 全套 exit 0、stderr 0 字节 |
+
+## 本轮问题记录（M3）
+
+| 编号 | 现象 | 根因 | 处理与复核 |
+|---|---|---|---|
+| M3-1 | 集成探针 g++ 编译 `engine/frame/FramePacket.h` 失败并报摘要包装缺失 | 头文件初稿的 64 位摘要移位未先转成无符号宽整型，且缺少 `packetDigestSceneInto(h, delta)` 包装 | 移位前显式强转（与 `packetDigest*` 其余函数一致）并补 `packetDigestSceneInto`；探针 v3 `M3 PROBE: ALL OK`；T07 `frozen-old-summary` digest `8a61316a60f81b13` 与 T09 digest `efdd567ec0057dd1` 在实现者单测与验证器中一致 |
+| M3-2 | 早期 scene 调试轮 `audit/run/frame/m3-scene-debug-1` 未通过 | 开发中间状态（验证器与证据模块尚在落盘） | 以 `m3-scene-debug-final` / `m3-scene-release-final` 及集成人 `lead-m3-scene-*` 复核为准；旧轮仅留本机，不计入通过证据 |
+| M3-3 | `tools/scene_evidence.psm1` 被单独 `Import-Module` 后调用 `Test-FrameSceneCase` 报缺 `Test-FrameSubchecks`；psm1 读相对路径日志时依赖调用方目录 | 模块依赖 `verify_frame_pipeline.ps1` 上下文中的公共函数；`[IO.File]::ReadAllLines` 解析相对路径基于调用方 PWSH 当前目录 | 独立复用时点源脚本或在 `audit\run` 下运行/传绝对路径；`test_scene_evidence.ps1` 自带 stub 通过 36 用例；驱动 `-Modes scene` 全套 exit 0 |
+
+## 本轮问题记录（M4）
+
+| 编号 | 现象 | 根因 | 处理与复核 |
+|---|---|---|---|
+| M4-1 | task-54（`SolarSystemScene` 拆分 + `instancedMesh.h` 上传探针）三次尝试均以 `PI_AI_ERROR` 结束、无落盘 | 子代理运行失败（非代码/环境问题） | 集成人接手完成 `scene/solar/SolarSystemScene.*`、`mesh/instancedMesh.h`、`renderer/scene/InstanceUploadProbe.h`；`--verify-instanced-mesh`、`--verify-editor-picking`、belt timing 回归通过（`audit/run/m4-task54/`：`passed=yes`、`Belt culling: visible 948 / 1200 instances`）；task-53 首次失败重派后完成，`test_view_preparation` 667 checks |
+| M4-2 | 开发中间轮 `f56-m4-view-release`、`f56-m4-view-filter`、`f56-m4-view-evidence` 不计入通过证据 | 中间状态（验证器/证据模块/驱动陆续落盘） | 以 `f56-m4-view-dbg2`（Debug）、`f56-m4-view-rel2`（Release）与集成人干净全量轮 `lead-m5-full-release2` 为准，均 `T10=Ok;T11=Ok` |
+| M4-3 | 仓库 `docs/multithread-render/` 缺少 M3 关闭记录（桌面工作副本已更新，仓库仍为 M2 状态） | M3 提交 `b8c6cd6` 只含代码，未同步文档 | M4 提交时把桌面工作副本同步进仓库（`acceptance/m3-scene.md` 与 03/04/05/06 的 M3 内容），并逐文件比对一致 |
+

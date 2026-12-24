@@ -1,5 +1,6 @@
 #pragma once
 #include "mesh.h"
+#include "../renderer/scene/InstanceUploadProbe.h"
 #include <algorithm>
 #include <cstdint>
 #include <string>
@@ -252,6 +253,9 @@ namespace GLframework
 			{
 				return;
 			}
+			// M4 upload probe: every path that touches the instance VBO passes
+			// through here, so a CPU-only preparation can prove it never did.
+			GL_RUNTIME::recordInstanceUploadAttempt();
 			// Tail-only clear: the VBO starts zeroed (constructor glBufferData)
 			// and every write keeps slots [mUploadedVisibleCount, capacity)
 			// zero, so only the previously uploaded prefix can hold stale

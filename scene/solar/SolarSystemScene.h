@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -113,6 +114,17 @@ namespace GL_SOLAR
 			std::vector<glm::vec4> bounds{};
 			std::vector<glm::mat4> matrices{};
 			std::vector<glm::mat4> visibleMatrices{};
+			// M4 prepared state: the pure-CPU half (prepareSolarBeltInstances)
+			// writes these and NEVER touches GL; the explicit upload half
+			// (uploadSolarBeltInstances) consumes them. preparedCompacted says
+			// the prepared list lives in visibleMatrices, otherwise it lives in
+			// matrices (full stream: shadow casters / unknown visibility).
+			std::vector<std::uint32_t> preparedStableIndices{};
+			std::uint32_t preparedTested{ 0 };
+			std::uint32_t preparedCulled{ 0 };
+			bool preparedCompacted{ false };
+			bool preparedFullStream{ false };
+			bool prepared{ false };
 		};
 		std::vector<AsteroidInstanceGroup> asteroidGroups{};
 		// Uploaded instances, including offscreen casters when shadows share the stream.
@@ -165,6 +177,18 @@ namespace GL_SOLAR
 	// applied a second time. deterministicTime is cleared so the next
 	// advanceSolarBodies() keeps accumulating from this world time.
 	void setSolarWorldTime(SolarSystemBuildResult& build, double worldTime);
+	// M4: pure-CPU half of the old prepareSolarBelt. Decides the visited stable
+	// instance indices and builds their matrices for every belt group without
+	// any GL call, filling each group's prepared list and
+	// build.beltVisibleInstances. Optional verification output records the
+	// stable (group, source index) of each prepared matrix.
+	void prepareSolarBeltInstances(SolarSystemBuildResult& build, const Camera* camera,
+		std::vector<std::vector<std::size_t>>* submittedSourceIds = nullptr);
+	// M4: explicit device-upload half. Uploads each prepared group's list in
+	// one call through InstancedMesh::uploadVisibleMatricesDirect (an empty
+	// list is an explicit zero upload that clears the previous prefix).
+	void uploadSolarBeltInstances(SolarSystemBuildResult& build);
+	// Kept for existing callers: prepareSolarBeltInstances + uploadSolarBeltInstances.
 	// Optional verification output records the stable (group, source index)
 	// corresponding to each uploaded matrix. Normal rendering leaves it null.
 	void prepareSolarBelt(SolarSystemBuildResult& build, const Camera* camera,

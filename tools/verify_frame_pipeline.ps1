@@ -1,9 +1,10 @@
 #Requires -Version 5.1
-# Frame pipeline verification driver (M0 baseline + M1 trace + M2 time + M3 scene).
+# Frame pipeline verification driver (M0 baseline + M1 trace + M2 time + M3 scene + M4 view).
 #
 # Modes:   baseline (T01 manifest), trace (T02 CPU order trace, T03 late GPU trace),
 #          time (T04 clocks, T05 samples, T06 meteor presentation), scene (T07 freeze,
-#          T08 delta, T09 idle; CPU-only, no GL context or capture).
+#          T08 delta, T09 idle; CPU-only, no GL context or capture), view (T10 view
+#          preparation, T11 instance batching/upload plan; CPU-only, no GL context or capture).
 # Time:    T04/T05 run one 3-frame exact-sampling solar frame at the fixed 1/60 s
 #          verification step with vectors.json in the case directory; T04 requires the
 #          FrameTimeVectors line (clock=5 interpolation=1 rates=5 tick240=9 advance=4) and
@@ -19,6 +20,13 @@
 #          (case freeze|delta|idle, execution single), the FrameSceneStats record and
 #          zero FrameSceneLegacyCounters. T07/T08/T09 freeze 2/12/302 frames; T09 prints
 #          its idle-loop stats (frames=300) before the leaf-move and rollback probe frames.
+# View:    T10/T11 run "--verify-frame-pipeline=view --frame-view-case=<case>" in a single
+#          CPU process and validate stdout through view_evidence.psm1: every required
+#          FrameViewSubcheck exactly once and passing, one matching FrameCheck
+#          (case view/prepare|view/instances, execution single), the FrameViewStats record
+#          (T10 proxies=17 views=2 batches=10 visible=20; T11 proxies=5 views=5 batches=4
+#          visible=3000 baselineVisible=948; uploadAttempts=legacySyncViolations=0) and zero
+#          FrameViewLegacyCounters. T10/T11 execute no frame loop, capture or GL work.
 # Trace timing model (M1 keeps the legacy presentation order): iteration k runs
 #          Poll(k) -> Swap(k-1) -> World(k)..Receipt(k), and the stop branch runs Swap(N).
 #          Frame k's CSV block records Poll..Receipt, [Capture on the last frame], Swap; Swap(k)
@@ -28,8 +36,8 @@
 #          k+1 begins after Swap(k).end; Poll(k+1).begin <= Swap(k).begin; Swap(k).begin >=
 #          Receipt(k).end (last frame: >= Capture(N).end). Frame 1's first span is Poll and the
 #          earliest span of the run.
-# Cases:   T01, T02, T03, T04, T05, T06, T07, T08, T09. Without -Cases every automatic case of the selected modes
-#          runs (baseline -> T01, trace -> T02, T03, time -> T04, T05, T06, scene -> T07, T08, T09). Without -Modes
+# Cases:   T01, T02, T03, T04, T05, T06, T07, T08, T09, T10, T11. Without -Cases every automatic case of the selected modes
+#          runs (baseline -> T01, trace -> T02, T03, time -> T04, T05, T06, scene -> T07, T08, T09, view -> T10, T11). Without -Modes
 #          the modes are inferred from -Cases / -Subcases. Cases that do not belong to the selected modes are rejected.
 # Subcases: T02/last-back, T03/mixed-clock. A filtered case only requires and reports its
 #          subcheck (manifest.result becomes "Subcheck <case>/<sub>"); it never counts as the
@@ -39,11 +47,12 @@
 # trace-off; the captured picture must be identical too, except for the T02/last-back frameId
 # badge that only the trace-on run draws in the top-left corner (badge-only pixel diff).
 # -Frames: applies to baseline (T01) only. T02 always runs 120 frames and T03 always runs
-#          50 frames; T04/T05 run 3 frames, T06 runs 2600 frames per run and T07/T08/T09
-#          run 2/12/302 frames; -Frames is ignored for trace/time/scene cases (recorded as framesArgument).
+#          50 frames; T04/T05 run 3 frames, T06 runs 2600 frames per run, T07/T08/T09
+#          run 2/12/302 frames and T10/T11 run one CPU process with no frame loop;
+#          -Frames is ignored for trace/time/scene/view cases (recorded as framesArgument).
 # -Fixture: applies to baseline only. T02 always uses the editor fixture, T03 the
-#          pressure fixture and T04/T05/T06/T07/T08/T09 the solar fixture. -BeltShadows is
-#          baseline-only and rejected with trace/time/scene.
+#          pressure fixture and T04/T05/T06/T07/T08/T09/T10/T11 the solar fixture. -BeltShadows is
+#          baseline-only and rejected with trace/time/scene/view.
 # -Execution: only single is supported until M8; threaded/both exit 2.
 # Exit:    0 passed, 1 assertion/missing evidence, 2 usage/unsupported, 3 timeout.
 [CmdletBinding()]
@@ -106,14 +115,23 @@ if ($EvidenceOnly) {
         Write-Error "Scene evidence validator self-tests failed (exit $sceneTestExit)." -ErrorAction Continue
         exit 1
     }
+    $viewDir = Join-Path $run "$Configuration\single\view"
+    New-Item -ItemType Directory -Path $viewDir -Force | Out-Null
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test_view_evidence.ps1') *> (Join-Path $viewDir 'view-evidence-tests.log')
+    $viewTestExit = $LASTEXITCODE
+    Get-Content (Join-Path $viewDir 'view-evidence-tests.log')
+    if ($viewTestExit -ne 0) {
+        Write-Error "View evidence validator self-tests failed (exit $viewTestExit)." -ErrorAction Continue
+        exit 1
+    }
     Write-Host 'Evidence validator self-tests passed. No engine case executed.'
     exit 0
 }
 
 # ---- Argument validation (usage errors exit 2) ----
-$knownCases = @('T01', 'T02', 'T03', 'T04', 'T05', 'T06', 'T07', 'T08', 'T09')
-$caseMode = @{ T01 = 'baseline'; T02 = 'trace'; T03 = 'trace'; T04 = 'time'; T05 = 'time'; T06 = 'time'; T07 = 'scene'; T08 = 'scene'; T09 = 'scene' }
-$autoCases = @{ baseline = @('T01'); trace = @('T02', 'T03'); time = @('T04', 'T05', 'T06'); scene = @('T07', 'T08', 'T09') }
+$knownCases = @('T01', 'T02', 'T03', 'T04', 'T05', 'T06', 'T07', 'T08', 'T09', 'T10', 'T11')
+$caseMode = @{ T01 = 'baseline'; T02 = 'trace'; T03 = 'trace'; T04 = 'time'; T05 = 'time'; T06 = 'time'; T07 = 'scene'; T08 = 'scene'; T09 = 'scene'; T10 = 'view'; T11 = 'view' }
+$autoCases = @{ baseline = @('T01'); trace = @('T02', 'T03'); time = @('T04', 'T05', 'T06'); scene = @('T07', 'T08', 'T09'); view = @('T10', 'T11') }
 $knownSubcases = @{ T02 = @('last-back'); T03 = @('mixed-clock') }
 
 if ($Execution -ne 'single') {
@@ -124,8 +142,8 @@ $modeList = @()
 if ($Modes) {
     foreach ($token in ($Modes -split ',')) {
         $mode = $token.Trim()
-        if ($mode -cne 'baseline' -and $mode -cne 'trace' -and $mode -cne 'time' -and $mode -cne 'scene') {
-            Write-Error "Unknown or unsupported mode '$mode'. Supported: baseline, trace, time, scene." -ErrorAction Continue
+        if ($mode -cne 'baseline' -and $mode -cne 'trace' -and $mode -cne 'time' -and $mode -cne 'scene' -and $mode -cne 'view') {
+            Write-Error "Unknown or unsupported mode '$mode'. Supported: baseline, trace, time, scene, view." -ErrorAction Continue
             exit 2
         }
         if ($modeList -contains $mode) {
@@ -140,7 +158,7 @@ if ($Cases) {
     foreach ($token in ($Cases -split ',')) {
         $case = $token.Trim()
         if ($knownCases -cnotcontains $case) {
-            Write-Error "Unknown case '$case'. Supported: T01, T02, T03, T04, T05, T06, T07, T08, T09." -ErrorAction Continue
+            Write-Error "Unknown case '$case'. Supported: T01, T02, T03, T04, T05, T06, T07, T08, T09, T10, T11." -ErrorAction Continue
             exit 2
         }
         if ($caseList -contains $case) {
@@ -173,7 +191,7 @@ if ($Subcases) {
     }
 }
 if (!$Modes -and !$Cases -and !$Subcases) {
-    Write-Error 'All-mode verification is not yet implemented. Select -Modes baseline, trace, time or scene (or -Cases T01..T09).' -ErrorAction Continue
+    Write-Error 'All-mode verification is not yet implemented. Select -Modes baseline, trace, time, scene or view (or -Cases T01..T11).' -ErrorAction Continue
     exit 2
 }
 if ($modeList.Count -eq 0) {
@@ -203,7 +221,7 @@ foreach ($subCase in @($subMap.Keys)) {
         exit 2
     }
 }
-if ($BeltShadows -and (($modeList -contains 'trace') -or ($modeList -contains 'time') -or ($modeList -contains 'scene'))) {
+if ($BeltShadows -and (($modeList -contains 'trace') -or ($modeList -contains 'time') -or ($modeList -contains 'scene') -or ($modeList -contains 'view'))) {
     Write-Error '-BeltShadows is only supported in baseline mode.' -ErrorAction Continue
     exit 2
 }
@@ -213,6 +231,10 @@ if (($modeList -contains 'time') -and $Fixture -ne 'solar') {
 }
 if (($modeList -contains 'scene') -and $Fixture -ne 'solar') {
     Write-Error '-Fixture applies to baseline only; scene cases always use the solar fixture.' -ErrorAction Continue
+    exit 2
+}
+if (($modeList -contains 'view') -and $Fixture -ne 'solar') {
+    Write-Error '-Fixture applies to baseline only; view cases always use the solar fixture.' -ErrorAction Continue
     exit 2
 }
 if (($modeList -contains 'trace') -and (($RunId + '-off').Length -gt 64)) {
@@ -247,6 +269,7 @@ Import-Module (Join-Path $PSScriptRoot 'frame_evidence.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'frame_trace_evidence.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'frame_time_evidence.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'scene_evidence.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'view_evidence.psm1') -Force
 
 $script:Repo = $repo
 $script:ExePath = $ExePath
@@ -259,6 +282,7 @@ $script:Frames = $Frames
 $script:TimeChecks = @{ T04 = 'time/clocks'; T05 = 'time/samples'; T06 = 'time/meteor' }
 $script:SceneChecks = @{ T07 = 'freeze'; T08 = 'delta'; T09 = 'idle' }
 $script:SceneExpectedFrames = @{ T07 = 2; T08 = 12; T09 = 302 }
+$script:ViewChecks = @{ T10 = 'view/prepare'; T11 = 'view/instances' }
 
 function Save-Manifest($Manifest, [string]$Path) {
     $Manifest | ConvertTo-Json -Depth 8 | Set-Content -Encoding UTF8 $Path
@@ -712,6 +736,42 @@ function Invoke-SceneCase {
     return [pscustomobject]@{ Code = [string]$result.Code; Detail = [string]$result.Detail; Passed = [bool]$result.Passed; ManifestPath = $manifestPath; Manifest = $manifest; ExitCode = $exitCode; Dir = $Dir; Stdout = $stdout }
 }
 
+# ---- view cases (T10 view preparation, T11 instance batching/upload plan) ----
+function Invoke-ViewCase {
+    param([string]$Dir, [string]$CaseRunId, [string]$CaseId)
+    New-CaseDirectory $Dir
+    $argsList = @('--verify-frame-pipeline=view', "--frame-view-case=$CaseId", "--frame-run-id=$CaseRunId",
+        '--render-execution=single', '--frame-trace=off', '--project=.')
+    $manifest = New-CaseManifest -Dir $Dir -CaseRunId $CaseRunId -Arguments $argsList -FixtureName 'solar' -CaseFrames 0 -Mode 'view' -CaseId $CaseId -TraceMode 'off'
+    $manifest.framesArgument = $script:Frames
+    $manifestPath = Join-Path $Dir 'manifest.json'
+    $started = [DateTime]::UtcNow
+    $manifest.startedUtc = $started.ToString('o')
+    Save-Manifest $manifest $manifestPath
+    $stdout = Join-Path $Dir 'stdout.log'
+    $stderr = Join-Path $Dir 'stderr.log'
+    $exitCode = Invoke-EngineRun -Dir $Dir -Arguments $argsList -Stdout $stdout -Stderr $stderr
+    if ($exitCode -eq 'Timeout') {
+        $manifest.result = @{ code = 'Timeout'; detail = '' }
+        $manifest.completedUtc = [DateTime]::UtcNow.ToString('o')
+        Save-Manifest $manifest $manifestPath
+        return [pscustomobject]@{ Code = 'Timeout'; Detail = ''; Passed = $false; ManifestPath = $manifestPath; Manifest = $manifest; ExitCode = 'Timeout'; Dir = $Dir; Stdout = $stdout }
+    }
+    $result = Test-FrameViewCase -CaseId $CaseId -RunId $CaseRunId -StartedUtc $started -ExitCode ([int]$exitCode) -Stdout $stdout -Stderr $stderr -Execution single
+    Write-Host "Evidence checked $($result.Code)"
+    $manifest.exitCode = [int]$exitCode
+    $manifest.result = @{ code = [string]$result.Code; detail = [string]$result.Detail }
+    $manifest.check = $script:ViewChecks[$CaseId]
+    if ($result.Stats) { $manifest.stats = $result.Stats }
+    if ($result.Legacy) { $manifest.legacyCounters = $result.Legacy }
+    $manifest.completedUtc = [DateTime]::UtcNow.ToString('o')
+    if (Test-Path -LiteralPath $stdout) {
+        $manifest.observations = @([IO.File]::ReadAllLines($stdout) | Where-Object { $_ -match '^(FrameConfig |FrameRun |FrameViewSubcheck |FrameViewStats |FrameViewLegacyCounters |FrameCheck )' })
+    }
+    Save-Manifest $manifest $manifestPath
+    return [pscustomobject]@{ Code = [string]$result.Code; Detail = [string]$result.Detail; Passed = [bool]$result.Passed; ManifestPath = $manifestPath; Manifest = $manifest; ExitCode = $exitCode; Dir = $Dir; Stdout = $stdout }
+}
+
 function Invoke-TimeMeteorRun {
     param([string]$ParentDir, [string]$CaseRunId, [string]$Name, [string]$Sampling, [string]$Outcome)
     $dir = Join-Path $ParentDir $Name
@@ -831,6 +891,9 @@ foreach ($case in $caseList) {
     } elseif ($case -eq 'T07' -or $case -eq 'T08' -or $case -eq 'T09') {
         $dir = Join-Path $run "$Configuration\single\scene\$case"
         $caseResult = Invoke-SceneCase -Dir $dir -CaseRunId $RunId -CaseId $case
+    } elseif ($case -eq 'T10' -or $case -eq 'T11') {
+        $dir = Join-Path $run "$Configuration\single\view\$case"
+        $caseResult = Invoke-ViewCase -Dir $dir -CaseRunId $RunId -CaseId $case
     } elseif ($case -eq 'T04' -or $case -eq 'T05') {
         $dir = Join-Path $run "$Configuration\single\time\$case"
         $caseResult = Invoke-TimeSingleRun -Dir $dir -CaseRunId $RunId -CaseId $case

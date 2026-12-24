@@ -8,6 +8,7 @@
 #include "RuntimeFramePipelineVerification.h"
 #include "RuntimeFrameBaselineReplay.h"
 #include "RuntimeFrameSceneVerification.h"
+#include "RuntimeFrameViewVerification.h"
 #include "../tools/Logger/LogManager.h"
 #include <iostream>
 
@@ -37,6 +38,13 @@ namespace GL_RUNTIME
 				// M3 T07-T09: pure CPU freeze/delta/idle verification. No window,
 				// no GL context, no renderer: dispatched before the engine starts.
 				const bool passed = runFrameSceneVerification(frameVerification.sceneCase, frameVerification.runId);
+				return passed ? 0 : 1;
+			}
+			if (frameVerification.mode == "view")
+			{
+				// M4 T10-T11: pure CPU view/instance preparation verification. No
+				// window, no GL context, no renderer: dispatched before the engine.
+				const bool passed = runFrameViewVerification(frameVerification.viewCase, frameVerification.runId);
 				return passed ? 0 : 1;
 			}
 			if ((frameVerification.fixture == "editor" || frameVerification.fixture == "pressure")

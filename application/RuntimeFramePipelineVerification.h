@@ -11,7 +11,7 @@ namespace GL_RUNTIME
         bool valid{ true };
         std::string runId;
         std::string fixture;
-        // C01: --verify-frame-pipeline=baseline|trace|time.
+        // C01: --verify-frame-pipeline=baseline|trace|time (M3 scene, M4 view).
         std::string mode{ "baseline" };
         // C01: --render-sampling=exact|smooth (default exact).
         std::string sampling{ "exact" };
@@ -19,6 +19,8 @@ namespace GL_RUNTIME
         std::string timeCase;
         // M3 scene verification: T07 | T08 | T09 (--frame-scene-case=).
         std::string sceneCase;
+        // M4 view verification: T10 | T11 (--frame-view-case=).
+        std::string viewCase;
         // T06 outcome: impact | escape.
         std::string frameTimeOutcome{ "impact" };
         // C01: --frame-trace=off|cpu|gpu. "off" is the default; trace
