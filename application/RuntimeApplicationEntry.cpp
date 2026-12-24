@@ -13,6 +13,8 @@
 #include "RuntimeRhiOwnerVerification.h"
 #include "RuntimeUiVerification.h"
 #include "RuntimeCaptureVerification.h"
+#include "RuntimeRuntimeLifecycleVerification.h"
+#include "RuntimeRuntimeSurfaceVerification.h"
 #include "FrameTestExecutor.h"
 #include "../tools/Logger/LogManager.h"
 #include <iostream>
@@ -84,6 +86,16 @@ namespace GL_RUNTIME
 				// CPU (no window, no GL context, no renderer): dispatched before
 				// the engine starts.
 				const bool passed = runFrameQueueVerification(frameVerification.queueCase, frameVerification.runId);
+				return passed ? 0 : 1;
+			}
+			if (frameVerification.mode == "runtime")
+			{
+				// M8 T17/T21: dedicated GT/RT execution runtime verification
+				// (hidden GLFW window, real GL device handoff, single or threaded
+				// consumer). Dispatched before the engine starts.
+				const bool passed = frameVerification.runtimeCase == "T21"
+					? runFrameRuntimeSurfaceVerification(frameVerification.runId, frameVerification.execution)
+					: runFrameRuntimeLifecycleVerification(frameVerification.runId, frameVerification.execution);
 				return passed ? 0 : 1;
 			}
 			if ((frameVerification.fixture == "editor" || frameVerification.fixture == "pressure")

@@ -25,6 +25,9 @@ namespace GL_RUNTIME
 	{
 	public:
 		// CPU only: writes a binary PPM (P6) from top-down RGB pixels and verifies
+		// header, row length, flush, close and the final file size. With announce=false
+		// no diagnostic line is printed to stdout (used by the RT consumer so the
+		// runtime verification stdout contract stays clean).
 		// header, row length, flush, close and the final file size. Error tokens:
 		// "invalid-arguments", "create-dir-failed", "open-failed", "write-failed",
 		// "flush-failed", "close-failed", "size-mismatch".
@@ -32,7 +35,8 @@ namespace GL_RUNTIME
 			const std::string& path,
 			unsigned int width,
 			unsigned int height,
-			const std::vector<unsigned char>& rgbTopDown
+			const std::vector<unsigned char>& rgbTopDown,
+			bool announce = true
 		);
 
 		// Reads the default framebuffer's back buffer (GL_BACK) and writes it

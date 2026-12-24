@@ -69,6 +69,7 @@ namespace GL_FRAME
 		case ControlMessage::Kind::Retire: return "retire";
 		case ControlMessage::Kind::Release: return "release";
 		case ControlMessage::Kind::Notice: return "notice";
+		case ControlMessage::Kind::Resize: return "resize";
 		}
 		return "unknown";
 	}
@@ -154,8 +155,8 @@ namespace GL_FRAME
 
 	// ---- FrameExchange ----
 
-	FrameExchange::FrameExchange(ExchangeConfig config, FrameConsumer consumer)
-		: config_(config), consumer_(std::move(consumer))
+	FrameExchange::FrameExchange(ExchangeConfig config, FrameConsumer consumer, ConsumerLifecycle lifecycle)
+		: config_(config), consumer_(std::move(consumer)), lifecycle_(std::move(lifecycle))
 	{
 		if (config_.controlCapacity > 1024) config_.controlCapacity = 1024;
 		sceneEpoch_ = config_.sceneEpoch;
@@ -185,6 +186,18 @@ namespace GL_FRAME
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
 		return stopReason_;
+	}
+
+	bool FrameExchange::failed() const noexcept
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		return fatal_;
+	}
+
+	std::string FrameExchange::failureDetail() const
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		return failureDetail_;
 	}
 
 	Ns FrameExchange::nowNs_() const
@@ -664,6 +677,7 @@ namespace GL_FRAME
 		if (fatal)
 		{
 			fatal_ = true;
+			if (failureDetail_.empty()) failureDetail_ = slot.receipt.status;
 			if (!closing_)
 			{
 				closing_ = true;
@@ -744,22 +758,69 @@ namespace GL_FRAME
 		}
 	}
 
+	void FrameExchange::finishConsumerThread_() noexcept
+	{
+		if (!lifecycle_.threadExit) return;
+		try
+		{
+			lifecycle_.threadExit();
+		}
+		catch (...)
+		{
+		}
+	}
+
 	void FrameExchange::consumerLoop_(std::stop_token token) noexcept
 	{
+		// M8 device handoff: the consumer thread is the device owner thread.
+		// A failed start becomes a fatal exchange state so the producer never
+		// waits forever for a handshake that will not come.
+		if (lifecycle_.threadStart)
+		{
+			bool started = false;
+			std::string why;
+			try
+			{
+				started = lifecycle_.threadStart(why);
+			}
+			catch (const std::exception& error)
+			{
+				why = std::string("consumer-start-exception: ") + error.what();
+			}
+			catch (...)
+			{
+				why = "consumer-start-exception: unknown";
+			}
+			if (!started)
+			{
+				{
+					std::lock_guard<std::mutex> lock(mutex_);
+					fatal_ = true;
+					closing_ = true;
+					if (stopReason_ == StopReason::None) stopReason_ = StopReason::ConsumerFailure;
+					failureDetail_ = why.empty() ? std::string("consumer thread start failed") : why;
+					cancelQueuedLocked_(std::string("consumer-start-failed"));
+				}
+				stopSource_.request_stop();
+				cv_.notify_all();
+				finishConsumerThread_();
+				return;
+			}
+		}
 		for (;;)
 		{
 			std::size_t index = kNoSlot;
 			Ticket ticket{};
 			{
 				std::unique_lock<std::mutex> lock(mutex_);
-				if (fatal_ || closing_ || token.stop_requested()) return;
+				if (fatal_ || closing_ || token.stop_requested()) break;
 				if (firstReadyIndexLocked_() == kNoSlot)
 				{
 					// C09: token-aware predicate wait. Predicate true only means
 					// "re-evaluate"; stop always wins over runnable work.
 					cv_.wait(lock, token, [this] { return fatal_ || closing_ || firstReadyIndexLocked_() != kNoSlot; });
 					const WakeDecision decision = decideWake(fatal_, token.stop_requested(), closing_, firstReadyIndexLocked_() != kNoSlot, false);
-					if (decision != WakeDecision::Work) return;
+					if (decision != WakeDecision::Work) break;
 					continue;
 				}
 				index = firstReadyIndexLocked_();
@@ -778,9 +839,10 @@ namespace GL_FRAME
 			if (threw)
 			{
 				stopSource_.request_stop();
-				return;
+				break;
 			}
 		}
+		finishConsumerThread_();
 	}
 
 	void FrameExchange::runInline_(std::size_t index) noexcept

@@ -128,3 +128,15 @@
 | M7-2 | `m7-queue-release-1`（20:20）：`T15=Ok;T16=ProcessFailure`，`FailedSubcheck: receipt-gap`，`observed=failed:acquire-43,ticket-44-new-epoch,receipt-44-swapped,accounting` | Release exe（20:16:42）早于 e41 对 `FrameTestExecutor.cpp` 的改动（20:17:52） | 重建 Release（20:22:34）后 `m7-queue-release-2` 通过；中间轮不作通过证据 |
 | M7-3 | `FramePacket` 仅移动后 `RuntimeFrameSceneVerification.cpp:1033` 编译失败 | 旧同步路径按值拷贝包 | 新增 `cloneFramePacket`；Scene/View 验证与 `test_view_preparation` 改显式克隆 |
 | M7-4 | `test_frame_exchange` 7 处期望失败 | 测试沿用旧“publish 才占号/已 poll 不记录”口径 | save-p2 按新预约语义改断言（未改 engine）后 1032 checks 全绿 |
+
+## 本轮问题记录（M8）
+
+| 编号 | 现象 | 根因 | 结论 / 处理 |
+|---|---|---|---|
+| M8-1 | 重生成 `GlOwnerGate.h` 时生成器报 `missing glad defines: glOwnerThreadBound, glOnOwnerThread` | 生成器把 `GlUiDraw.cpp` 调用的 gate helper 误当外部 glad 导出 | 生成器扫描前排除 8 个 gate helper 名后重生成；wrappers=106 不变 |
+| M8-2 | Threaded 下 RT 线程无法成为 GL owner：`bindGlOwnerThread` 首绑后拒绝异线程 | GTOwnerGate 只有首绑，没有移交接口 | 新增 `unbindGlOwnerThread()`（仅当前 owner 线程可解绑）；`RuntimeFrameExecution::start` 在 Threaded 时先解绑 GT owner 并清 current，RT 的 `threadStart` 再 bind；重生成闸门（+12/−1） |
+| M8-3 | T17 `execution-failure` 的 `detail`/`lastFailure` 观察不成立 | `FrameExchange::failureDetail_` 对消费者异常保持为空 | `completeSlotLocked_` fatal 分支为空时回退 `slot.receipt.status`（`consumer-exception: injected-execution-failure`） |
+| M8-4 | 证据校验把 T17/T21 stdout 判 `UnexpectedOutput` | `writePpm` 每次成功写文件都向 stdout 打印 `Wrote PPM …` | `writePpm` 增 `bool announce = true`；`RuntimeFrameExecution` 捕获传 false，其它调用者行为不变 |
+| M8-5 | 首轮 T21 manifest `captures=0` | `Invoke-RuntimeCase` 未把 `out/rt-t21-*.ppm` 登进 manifest | 增加扫描 `out\rt-*.ppm` 写 `manifest.captures`（name/bytes/sha256）；重跑 `-v2` 四轮后 `captures=23` |
+| M8-6 | 首次 Release 构建失败（22:58，`build_release.log`） | `RuntimeRuntimeLifecycleVerification.cpp(1263,6): error C3861: “execution_finish_observations”: 找不到标识符`（e41 中间版本） | e41 修复后重建（23:01:24，`build_release2.log`）；旧 exe 不作通过证据 |
+| M8-7 | 首轮 runtime 运行（23:01–23:02）早于 manifest captures 登记；T24 未在 M8 复核 | 驱动捕获登记补丁未落盘；T24 需显式 `-Subcases T24/write-fail` | 补 `patch_driver_captures.py` 并重跑 4 轮（`-v2`）；另跑 `lead-m8-t24-{release,debug}` 通过 |

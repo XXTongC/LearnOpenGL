@@ -174,6 +174,21 @@ namespace GL_FRAME
 	// Failed, queued tickets are cancelled and the exchange stops accepting.
 	using FrameConsumer = std::function<ConsumerResult(const FramePacket& packet, const Ticket& ticket, std::stop_token stop)>;
 
+	// Optional consumer-thread lifecycle hooks (M8 device handoff). They run
+	// on the consumer thread only: |threadStart| before the first wait (the RT
+	// binds its GL context, loads GLAD, claims device ownership and prepares
+	// content there) and |threadExit| after the loop has returned (device
+	// release and unbind happen there, before the producer joins). A failing
+	// |threadStart| marks the exchange fatal (closing, no further work
+	// accepted, detail kept in failureDetail()); |threadExit| runs for every
+	// exit path of the consumer thread. Hooks are never called in Single
+	// mode.
+	struct ConsumerLifecycle
+	{
+		std::function<bool(std::string& why)> threadStart;
+		std::function<void()> threadExit;
+	};
+
 	// One terminal receipt per accepted frame (C04 Receipt, M7 subset; M8
 	// extends it with pass counts and capture outcomes).
 	struct FrameReceipt
@@ -190,14 +205,17 @@ namespace GL_FRAME
 
 	// Bounded control channel message (independent of the two frame slots and
 	// of the frame permits). M7 verifies capacity/stop behaviour; M8 carries
-	// resource, retire and resize notifications.
+	// resource, retire and resize notifications. Resize (M8) requests a new
+	// runtime surface size: |id| is the requested surface epoch and |detail| is
+	// "<width>x<height>" (zero in either dimension = suspended).
 	struct ControlMessage
 	{
 		enum class Kind : std::uint8_t
 		{
 			Retire = 1,
 			Release = 2,
-			Notice = 3
+			Notice = 3,
+			Resize = 4 // M8: detail = "<width>x<height>"
 		};
 		Kind kind{ Kind::Notice };
 		std::uint64_t id{ 0 };
@@ -280,7 +298,7 @@ namespace GL_FRAME
 		static constexpr std::size_t kSlotCount = 2;
 		static constexpr std::size_t kNoSlot = static_cast<std::size_t>(-1);
 
-		FrameExchange(ExchangeConfig config, FrameConsumer consumer);
+		FrameExchange(ExchangeConfig config, FrameConsumer consumer, ConsumerLifecycle lifecycle = {});
 		~FrameExchange();
 
 		FrameExchange(const FrameExchange&) = delete;
@@ -291,6 +309,11 @@ namespace GL_FRAME
 		ExchangeMode mode() const noexcept { return config_.mode; }
 		bool closing() const noexcept;
 		StopReason stopReason() const noexcept;
+		// True once the consumer thread failed to start (M8). Details in
+		// failureDetail(); a failed start is also closing with a terminal
+		// stopReason, so acquiring fails and join() returns promptly.
+		bool failed() const noexcept;
+		std::string failureDetail() const;
 
 		// ---- Producer side (GT only) ----
 		// tryAcquire: Ok | Busy | Closing. acquire: Ok | Timeout | Closing.
@@ -402,12 +425,14 @@ namespace GL_FRAME
 		bool ticketCollectedLocked_(const Ticket& ticket) const noexcept;
 		void releaseLease_(std::size_t slot, std::uint64_t slotVersion) noexcept;
 		Ns nowNs_() const;
+		void finishConsumerThread_() noexcept;
 		void consumerLoop_(std::stop_token token) noexcept;
 		void runInline_(std::size_t index) noexcept;
 		ConsumerResult invokeConsumer_(const FramePacket& packet, const Ticket& ticket, std::stop_token token, bool* threw) noexcept;
 
 		ExchangeConfig config_{};
 		FrameConsumer consumer_{};
+		ConsumerLifecycle lifecycle_{};
 		mutable std::mutex mutex_{};
 		std::condition_variable_any cv_{};
 		std::array<Slot, kSlotCount> slots_{};
@@ -424,6 +449,7 @@ namespace GL_FRAME
 		bool closing_{ false };
 		bool fatal_{ false };
 		StopReason stopReason_{ StopReason::None };
+		std::string failureDetail_{};
 		ExchangeStats stats_{};
 
 		// Thread state is constructed after the protected state above and

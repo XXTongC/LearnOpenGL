@@ -30,7 +30,8 @@ namespace GL_RUNTIME
 		const std::string& path,
 		unsigned int width,
 		unsigned int height,
-		const std::vector<unsigned char>& rgbTopDown
+		const std::vector<unsigned char>& rgbTopDown,
+		bool announce
 	)
 	{
 		CaptureWriteResult result{};
@@ -38,7 +39,7 @@ namespace GL_RUNTIME
 			|| rgbTopDown.size() != static_cast<std::size_t>(width) * height * 3)
 		{
 			result.error = "invalid-arguments";
-			reportLine("Runtime verification capture failed: invalid arguments for " + path);
+			if (announce) reportLine("Runtime verification capture failed: invalid arguments for " + path);
 			return result;
 		}
 
@@ -51,7 +52,7 @@ namespace GL_RUNTIME
 			if (error)
 			{
 				result.error = "create-dir-failed";
-				reportLine("Runtime verification capture failed: cannot create " + parentPath.string());
+				if (announce) reportLine("Runtime verification capture failed: cannot create " + parentPath.string());
 				return result;
 			}
 		}
@@ -65,7 +66,7 @@ namespace GL_RUNTIME
 		if (!output.is_open())
 		{
 			result.error = "open-failed";
-			reportLine("Runtime verification capture failed: cannot write " + path);
+			if (announce) reportLine("Runtime verification capture failed: cannot write " + path);
 			return result;
 		}
 
@@ -85,21 +86,21 @@ namespace GL_RUNTIME
 		if (!output.good())
 		{
 			result.error = "write-failed";
-			reportLine("Runtime verification capture failed: write error for " + path);
+			if (announce) reportLine("Runtime verification capture failed: write error for " + path);
 			return result;
 		}
 		output.flush();
 		if (!output.good())
 		{
 			result.error = "flush-failed";
-			reportLine("Runtime verification capture failed: flush error for " + path);
+			if (announce) reportLine("Runtime verification capture failed: flush error for " + path);
 			return result;
 		}
 		output.close();
 		if (output.fail())
 		{
 			result.error = "close-failed";
-			reportLine("Runtime verification capture failed: close error for " + path);
+			if (announce) reportLine("Runtime verification capture failed: close error for " + path);
 			return result;
 		}
 
@@ -108,13 +109,13 @@ namespace GL_RUNTIME
 		if (sizeError || static_cast<std::uint64_t>(actualSize) != expectedSize)
 		{
 			result.error = "size-mismatch";
-			reportLine("Runtime verification capture failed: size mismatch for " + path);
+			if (announce) reportLine("Runtime verification capture failed: size mismatch for " + path);
 			return result;
 		}
 
 		result.ok = true;
 		result.bytes = expectedSize;
-		reportLine("Runtime verification capture written: " + path);
+		if (announce) reportLine("Runtime verification capture written: " + path);
 		return result;
 	}
 

@@ -18,7 +18,8 @@
 //     the call is counted as rejected, the function name is recorded, and the
 //     macro returns a zero value (void: returns) without invoking glad.
 //   * bindGlOwnerThread() only fills an unbound slot (CAS); implicit re-binding
-//     is not possible. An explicit handoff belongs to the M8 RT takeover.
+//     is not possible. An explicit handoff belongs to the M8 RT takeover:
+//     the old owner calls unbindGlOwnerThread(), then the RT binds itself.
 //
 // GateInvoke<Fn>::call takes the OpenGL argument types (P...) from the glad
 // function pointer type Fn, so every legacy call keeps its normal implicit
@@ -64,6 +65,16 @@ namespace GL_RHI
 		{
 			owner_gate_detail::gBindCount.fetch_add(1, std::memory_order_relaxed);
 		}
+	}
+
+	// Releases the owner slot when called on the owning thread (M8 RT handoff and
+	// teardown). After this the next bindGlOwnerThread() on any thread succeeds.
+	// Calls from non-owner threads are ignored and leave the owner unchanged.
+	inline void unbindGlOwnerThread() noexcept
+	{
+		const std::thread::id current = std::this_thread::get_id();
+		std::thread::id expected = current;
+		owner_gate_detail::gOwnerThread.compare_exchange_strong(expected, std::thread::id{}, std::memory_order_acq_rel);
 	}
 
 	inline bool glOwnerThreadBound() noexcept

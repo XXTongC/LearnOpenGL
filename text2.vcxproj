@@ -271,6 +271,9 @@
     <ClCompile Include="application\FrameTestExecutor.cpp" />
     <ClCompile Include="application\RuntimeUiVerification.cpp" />
     <ClCompile Include="application\RuntimeCaptureVerification.cpp" />
+    <ClCompile Include="application\RuntimeFrameExecution.cpp" />
+    <ClCompile Include="application\RuntimeRuntimeLifecycleVerification.cpp" />
+    <ClCompile Include="application\RuntimeRuntimeSurfaceVerification.cpp" />
     <ClCompile Include="application\RuntimeInputController.cpp" />
     <ClCompile Include="application\RuntimePBRLightCameraRigVerification.cpp" />
     <ClCompile Include="application\RuntimePBRPassProfileVerification.cpp" />
@@ -786,6 +789,9 @@
     <ClInclude Include="application\FrameTestExecutor.h" />
     <ClInclude Include="application\RuntimeUiVerification.h" />
     <ClInclude Include="application\RuntimeCaptureVerification.h" />
+    <ClInclude Include="application\RuntimeFrameExecution.h" />
+    <ClInclude Include="application\RuntimeRuntimeLifecycleVerification.h" />
+    <ClInclude Include="application\RuntimeRuntimeSurfaceVerification.h" />
     <ClInclude Include="application\RuntimeInputController.h" />
     <ClInclude Include="application\RuntimePBRLightCameraRigVerification.h" />
     <ClInclude Include="application\RuntimePBRPassProfileVerification.h" />

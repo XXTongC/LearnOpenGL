@@ -27,6 +27,11 @@ std::string rhiCase;
         std::string uiCase;
         // M7 queue verification: T15 | T16 (--frame-queue-case=).
         std::string queueCase;
+        // M8 runtime verification: T17 | T21 (--frame-runtime-case=).
+        std::string runtimeCase;
+        // M8: --render-execution=single|threaded (default single; threaded is
+        // only accepted by the dedicated runtime verification mode).
+        std::string execution{ "single" };
         // T06 outcome: impact | escape.
         std::string frameTimeOutcome{ "impact" };
         // C01: --frame-trace=off|cpu|gpu. "off" is the default; trace
