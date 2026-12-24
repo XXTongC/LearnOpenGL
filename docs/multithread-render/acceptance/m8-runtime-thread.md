@@ -1,6 +1,6 @@
 # M8 记录 · 独立 RT 线程、设备握手与有界关闭（2026-12-24）
 
-> 仓库 `C:\Code\CodeOfC++\OpenGL_test\text2-refactor`，分支 `codex/multithread-render`；文档工作副本 `C:\Users\asus\Desktop\works\Render\multithread-render`（同步到仓库 `docs/multithread-render/`）。基线 `HEAD = ca1e519 docs(frame): 回填 M7 提交号`（M7 关闭）。本阶段提交 `M8_HASH`（`feat(frame): 支持独立渲染线程与安全关闭`）。
+> 仓库 `C:\Code\CodeOfC++\OpenGL_test\text2-refactor`，分支 `codex/multithread-render`；文档工作副本 `C:\Users\asus\Desktop\works\Render\multithread-render`（同步到仓库 `docs/multithread-render/`）。基线 `HEAD = ca1e519 docs(frame): 回填 M7 提交号`（M7 关闭）。本阶段提交 `9962337`（`feat(frame): 支持独立渲染线程与安全关闭`）。
 >
 > 关联：[M7 记录](m7-bounded-exchange.md)、[D17](../docs/04-decisions.md)、[M8 问题记录](../docs/05-issues.md)、[T17/T21 矩阵](../docs/06-verification.md)、[C04/C06/C09](../docs/07-interface-contracts.md)、[计划 M8](../docs/03-plan-and-progress.md)、[09 F 关闭协议](../docs/09-editor-and-lifetime.md)。
 
