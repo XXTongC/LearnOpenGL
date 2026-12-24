@@ -96,3 +96,12 @@
 | M5-10 | T14 `readback`/`Capture` 是否翻转行与 task 文字不一致 | 设计口径：RGBA8 top-left origin 直通、digest=FNV-1a64(pixels)，上传/回读同向；T14 断言依赖此点 | 采信实现与 T14 契约；D12 与 `GlExecutor.h` 注释记录；task 文字中“翻转”作废 |
 | M5-11 | 迁移 `gl_inventory_scan.ps1` 到 `tools/gl_inventory/` 后默认 RepoRoot 指到仓库父目录，且 OutDir 不存在时 `Export-Csv` 报 `DirectoryNotFoundException` | 脚本原默认 `..\..\..`（原位于 `audit\run\m5b`） | 默认改为 `..\..`（仓库根）；复跑 `-OutDir audit\run\m5b\rescan`（先建目录）→ `calls=996 files=51 distinct=131 unclassified=0`，与原冻结 CSV 一致 |
 | M5-12 | M5b 全量轮 T02 未再现偶发差异 | 与 M5-3 相同：既有 UI 面板边缘偶发，负载相关 | 未改阈值；`lead-m5b-full-release` T02 Ok（`captureDiffPixels=1305`、`captureDiffBBox=[8,6,84,22]`、`captureBadgeOnly=true`）；根治留 M6 UI 冻结 |
+
+## 本轮问题记录（M5c）
+
+| 编号 | 现象 | 根因 | 处理与复核 |
+|---|---|---|---|
+| M5-13 | `gl_disposition.ps1` 首跑 `Set-Content : A parameter cannot be found that matches parameter name 'Encoding'`；改用 `[IO.File]::WriteAllText` 后报 `Illegal characters in path` | Windows PowerShell 变量名大小写不敏感：`$OutSummary`（输出路径）被 `$outSummary`（Markdown 正文）覆盖 | 正文变量改名 `$summaryText` 并用 `[IO.File]::WriteAllText` 写出；重跑成功，CSV 996 行，脚本断言 total=996 |
+| M5-14 | 首次 PBR Golden Release 跑把报告写进跟踪文档 `docs/pbr_golden_verification_report.md` | lead 初次调用未带 `-ReportPath`/`-DiscardCaptures` | `git checkout --` 还原并把结果复制到 `audit\run\m5c\mt-golden-Release.md`；之后统一 `-ReportPath audit\run\m5c\...`；`git status` 无 docs 残留 |
+| M5-15 | M5c 全量帧验证 T02 未再现 UI 偶发差异 | 既有 UI 面板边缘偶发（M5-3/M5-12），负载相关；非 M5 改动 | T02 Ok（`captureDiffPixels=1305`、`captureDiffBBox=[8,6,84,22]`、`captureBadgeOnly=true`）；未改阈值；根治留 M6 UI 冻结 |
+| M5-16 | `scene-Release.log` 的 44 次 `[run]` 与脚本 36 个 Mode 条数不一致 | 脚本在 36 模式外另有 8 次严格重开（3 个场景文件×后缀，`wa_a03_deleted_first` 少一次） | 核对 36+8=44，非缺失/重复；口径见 [M5c 记录](../acceptance/m5c-gl-triage.md) |
