@@ -1,16 +1,21 @@
-# Evidence validator for the M5a RHI verification cases (T12 rhi/invalid, T13
-# rhi/retire). The engine prints, on stdout only:
+# Evidence validator for the M5 RHI verification cases (T12 rhi/invalid, T13
+# rhi/retire, T14 rhi/owner). The engine prints, on stdout only:
 #   FrameRun runId=<id> execution=single
 #   FrameConfig requested=single effective=single ... fixture=..
 #   FrameRhiSubcheck id=Txx sub=<name> passed=yes|no observed=<key=value,...>
-#   FrameCheck id=Txx case=<rhi/invalid|rhi/retire> execution=single passed=yes|no
+#   FrameCheck id=Txx case=<rhi/invalid|rhi/retire|rhi/owner> execution=single passed=yes|no
 # All functions are pure validators over files/objects (no engine execution).
+# T14 (rhi/owner) is the real OpenGL device-owner replay: owner-thread serial
+# execution, wrong-thread rejection before any GL call, failed-submission
+# isolation/rollback, release order, static-cache exit and construction
+# failures without leaks.
 # Export: Read-FrameRhiLog, Test-FrameRhiSubchecks, Test-FrameRhiCheck,
 #         Test-FrameRhiCase, Get-FrameRhiRequiredSubchecks.
 
 $script:RhiCases = @{
     T12 = 'rhi/invalid'
     T13 = 'rhi/retire'
+    T14 = 'rhi/owner'
 }
 
 $script:RhiRequiredSubchecks = @{
@@ -27,6 +32,14 @@ $script:RhiRequiredSubchecks = @{
         'upload-pages-busy', 'upload-page-reuse', 'upload-page-capacity', 'upload-page-overflow',
         'uploading-version-blocked', 'retire-delayed', 'retire-double-reclaim', 'generation-growth',
         'old-resource-not-used', 'retire-full'
+    )
+    T14 = @(
+        'context-owner', 'query-device', 'create-resources', 'upload-verify',
+        'clear-verify', 'readback-region', 'execute-replay', 'replay-capture',
+        'font-atlas', 'wrong-thread-gt-rejected', 'wrong-thread-rt-rejected',
+        'rollback-nonowner-rejected', 'rollback-path', 'release-order',
+        'static-cache-exit', 'destructor-wrong-thread', 'create-failure-no-context',
+        'create-failure-invalid-config'
     )
 }
 

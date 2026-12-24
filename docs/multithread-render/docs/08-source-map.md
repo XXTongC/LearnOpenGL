@@ -38,7 +38,7 @@
 | M2 | `engine/frame/FrameTime.h/.cpp`、`scene/solar/SolarPresentation.h/.cpp` | 时钟派生和太阳系连续锚点。通用层不包含太阳系类型 |
 | M3 | `application/RuntimeFrameExtraction.h/.cpp`、`renderer/scene/RenderScene.h/.cpp`、`engine/frame/FramePacket.h` | GT 提取、代理、变化量和发布水位 |
 | M4 | `renderer/scene/ViewPreparation.h/.cpp`、`renderer/scene/InstancePreparation.h/.cpp`、`renderer/scene/InstanceUploadProbe.h`、`application/RuntimeFrameViewVerification.h/.cpp`、`tools/view_evidence.psm1` | 多视角几何、实例和透明排序（已落盘；`InstanceUploadProbe.h` 为上传探针；`SolarSystemScene` 拆分 `prepareSolarBelt`、`instancedMesh.h` 接入探针；`renderer/RenderQueue.cpp`、`renderer/VisibilityView.h`、`renderer/renderer.cpp` 未改，真实绘制接管留 M6） |
-| M5 | `renderer/rhi/Commands.h/.cpp`、`renderer/rhi/ResourceRegistry.h/.cpp`、`renderer/rhi/gl/GlExecutor.h/.cpp`、`application/RuntimeRhiVerification.h/.cpp`、`tools/rhi_evidence.psm1` | 契约校验、代际资源、OpenGL 命令执行和退役（M5a 已落 `Commands.*`、`ResourceRegistry.*`、`RuntimeRhiVerification.*`、`rhi_evidence.psm1`；`renderer/rhi/gl/GlExecutor.*` 与 GL 分批迁移未建） |
+| M5 | `renderer/rhi/Commands.h/.cpp`、`renderer/rhi/ResourceRegistry.h/.cpp`、`renderer/rhi/gl/GlExecutor.h/.cpp`、`application/RuntimeRhiVerification.h/.cpp`、`application/RuntimeRhiOwnerVerification.h/.cpp`、`tools/rhi_evidence.psm1`、`tools/test_rhi_commands.*`、`tools/test_rhi_evidence.ps1`、`tools/gl_inventory/`、`acceptance/m5b-gl-inventory.md` | 契约校验、代际资源、OpenGL 命令执行和退役（M5a 落 `Commands.*`、`ResourceRegistry.*`、`RuntimeRhiVerification.*`、`rhi_evidence.psm1`；M5b 落 `GlExecutor.*`、`abortSubmission`、`RuntimeRhiOwnerVerification.*`、`Texture::releaseCache`/`~Texture` 守卫/`Application::destroy` 退出顺序、GL 清单与 `test_rhi_commands` 902 checks；**GL 分批迁移 B1–B4 未做**，`GlExecutor` 仅覆盖 T14 子集，Bind*/Draw*/Resolve/Composite 仍 `NotSupported`） |
 | M6 | `application/RuntimeUiPacket.h/.cpp`、`renderer/rhi/gl/GlUiDraw.h/.cpp` | UI 值提取和所有者绘制，集成同步回放 |
 | M7 | `engine/frame/FrameExchange.h/.cpp`、`application/FrameTestExecutor.h/.cpp` | 槽位、停止、控制通道和无设备扰动器 |
 | M8 | `application/RuntimeFrameExecution.h/.cpp` | 模式选择、RT 启停、设备握手、逐帧消费 |
@@ -54,6 +54,8 @@
 ~~~
 
 共 48 个文件、992 条文本行。包含窗口查询、时间、注释和宏参数，不等同于运行时调用量。第三方、函数指针、间接构造、静态析构及通过构造器触发的 GL 不会被完整覆盖。M5 在资产加载、失败回滚、缓存替换、退出等路径上扩查。每个命中点标记“主线程平台调用 / 设备所有者 / 删除 / 仅同步 / 误报”，以调用栈和运行线程断言双重确认。
+
+**M5b 清单（2026-12-24）**：`tools/gl_inventory/gl_inventory_scan.ps1` 剥离注释/字符串后统计当前工作树（排除 `third_party/`、`renderer/rhi/`、`audit/` 与产物目录）：**996 调用 / 51 文件 / 131 函数 / 0 未分类**（create 74、upload 62、bind 240、draw 11、state 370、readback 17、other 117、delete 57、context 48）。Top 文件：`VfxRenderer.cpp` 159、`geometry.cpp` 104、`texture.cpp` 88、`RuntimeVfxRenderVerification.cpp` 78、`framebuffer.cpp` 38、`EnvironmentRenderTargets.cpp` 38、`shader.cpp` 35。迁移分批：B1 266（5 文件：geometry、texture、framebuffer、shader）、B2 197（11：渲染目标/状态/资源管理器）、B3 354（20：VfxRenderer、各 PBR/Shadow Pass、instancedMesh 等）、B4 35 产线 + 144 验证/工具（`Application.cpp` 24、`RuntimeVfxRenderVerification.cpp` 78、`RuntimeSceneGeometrySourceVerification.cpp` 31、`RuntimeRhiOwnerVerification.cpp` 12 等）；`OldTestCode.cpp` 整文件块注释、141 处 gl* 在注释内且无调用者，建议 B4 删编译。冻结清单与附录见 [m5b-gl-inventory.md](../acceptance/m5b-gl-inventory.md)；每批迁移后更新标注（已审/仅同步/误报）并独立编译回归。静态缓存：`Texture::mTextureCache` 已由 `releaseCache()` 在 `glfwTerminate()` 前清空；`PointLightShadow` 共享深度纹理（`SceneSetup.cpp:40`→`pointLightShadow.cpp:39-44`，1024²×2）退出顺序待 B2/B3 确认；`PerObjectUniformBuffer` 2 个 static UBO 泄漏仅记录。
 
 ## 二审重点复核的接缝
 

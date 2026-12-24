@@ -96,6 +96,8 @@ namespace GLframework
 		);
 		void setLayerCount(unsigned int layers);
 		unsigned int getLayerCount() const;
+		// Releases every cached texture while the GL context is still current.
+		static void releaseCache();
 
 	private:
 		GLuint mTexture{ 0 };

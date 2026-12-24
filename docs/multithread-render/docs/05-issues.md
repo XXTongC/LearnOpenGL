@@ -84,3 +84,15 @@
 | M5-3 | `lead-m5-full-release` 全量轮 T02 `TraceOffMismatch`：仅 control（关追踪）捕获与 M1 基线差 2,568 px（bbox 8,6–1267,710），差异集中在 inspector 面板底边 3 行（708–710）的蓝色渐变；trace-on 哈希与 M1 相同 | 既有 UI 面板边缘偶发差异，该轮与 Debug 构建、单测并发负载重叠；与 M4/M5a 改动无关 | 未改阈值/遮罩；单独复跑 `lead-m5-t02-rerun` 与干净全量轮 `lead-m5-full-release2` 均 Ok（`captureDiffPixels=1305`、`captureDiffBBox=[8,6,84,22]`、`captureBadgeOnly=true`）；保留记录待 M6 UI 冻结时根治 |
 | M5-4 | 中间轮 `lead-m5a-rhi-release`（T13 失败）、`lead-m5a-commit-rhi-release`（恢复后未重编，见 M5-5）、`lead-m5-full-release`（T02 偶发）不计入通过证据 | 见 M5-1、M5-3、M5-5 | 以 `lead-m5a-rhi-release2`、`lead-m5a-rhi-debug`、`lead-m5-full-release2` 与提交前重建复核 `lead-m5a-commit-rhi-release2`、`lead-m5a-commit-rhi-debug2`、`lead-m5-final-release` 为准 |
 | M5-5 | `lead-m5a-commit-rhi-release`（M4 提交后还原完整共享文件后的首轮 rhi）T12/T13 exit=2、stderr `Unsupported frame verification mode`（37 字节）、stdout 空 | M4 提交后从 `audit/run/m5a/full/` 用 `Copy-Item` 还原 6 个共享文件时保留了备份时的旧 mtime（07:45–07:52），早于 M4-only 中间产物（08:38–08:39 的 .obj/.exe），MSBuild 增量判断无需重编，实际运行的仍是 M4-only 二进制 | `(Get-Item <6 文件>).LastWriteTime = Get-Date` 后重建 Release（`build_m5a_final_release2.log`）与 Debug（`build_m5a_final_debug2.log`）；`lead-m5a-commit-rhi-release2`、`lead-m5a-commit-rhi-debug2` 与全量轮 `lead-m5-final-release` 均 `T12=Ok;T13=Ok`；该作废轮不计入通过证据 |
+
+## 本轮问题记录（M5b）
+
+| 编号 | 现象 | 根因 | 处理与复核 |
+|---|---|---|---|
+| M5-6 | T14 首轮真实 GL 实跑 16/18：`execute-replay issuedDelta=0`（应 4）、`rollback-path issuedDelta=0`（应 2） | save-p1 的 `GlExecutor::execute()` 命令循环漏累加 `stats_->commandsIssued` | save-p1 在 `GlExecutor.cpp` 循环内 switch 之后加 `++stats_->commandsIssued;`；复跑 18/18（`lead-m5b-rhi-release`/`lead-m5b-rhi-debug`/`lead-m5b-full-release` 均 T14 18 子断言全 yes） |
+| M5-7 | e41-impl 多个任务（task-58 后续、task-60）以 `PI_AI_ERROR` 中断；save-p1 一次 `PI_AI_ERROR` 后恢复 | 子代理运行环境/配额不稳定，非代码问题 | T14 模块（`RuntimeRhiOwnerVerification.h/.cpp`）与 `GlExecutor.cpp` 均已落盘并由 lead 重建、实跑、收口；`tools/rhi_evidence.psm1`/`test_rhi_evidence.ps1` 由 lead 扩展 |
+| M5-8 | T14 的 `ownerHash` 在两次运行不同（harness `4c9d2e6b983602a8` vs exe `bda93532cb8fed86`） | `ownerThreadHash()` 为 `std::hash<std::thread::id>`，进程/运行间不稳定；子断言只要求 `ownerHash==mainHash` 且 `gtDiff=rtDiff=gtRtDiff=1` | 非缺陷；口径写入 `GlExecutor.h` 注释与 D12；不跨运行比较哈希 |
+| M5-9 | f56 的 `f56-m5b-cache-smoke`/`f56-m5b-cache-time` 用的是 11:23 构建的 Release（早于 11:26:33 的 `commandsIssued` 修复） | 构建早于 save-p1 最后修复 | 仅作参考，不计为通过证据；通过证据以 lead 重建的 `A7DD…`/`8A17…` 为准（`lead-m5b-full-release` 等） |
+| M5-10 | T14 `readback`/`Capture` 是否翻转行与 task 文字不一致 | 设计口径：RGBA8 top-left origin 直通、digest=FNV-1a64(pixels)，上传/回读同向；T14 断言依赖此点 | 采信实现与 T14 契约；D12 与 `GlExecutor.h` 注释记录；task 文字中“翻转”作废 |
+| M5-11 | 迁移 `gl_inventory_scan.ps1` 到 `tools/gl_inventory/` 后默认 RepoRoot 指到仓库父目录，且 OutDir 不存在时 `Export-Csv` 报 `DirectoryNotFoundException` | 脚本原默认 `..\..\..`（原位于 `audit\run\m5b`） | 默认改为 `..\..`（仓库根）；复跑 `-OutDir audit\run\m5b\rescan`（先建目录）→ `calls=996 files=51 distinct=131 unclassified=0`，与原冻结 CSV 一致 |
+| M5-12 | M5b 全量轮 T02 未再现偶发差异 | 与 M5-3 相同：既有 UI 面板边缘偶发，负载相关 | 未改阈值；`lead-m5b-full-release` T02 Ok（`captureDiffPixels=1305`、`captureDiffBBox=[8,6,84,22]`、`captureBadgeOnly=true`）；根治留 M6 UI 冻结 |

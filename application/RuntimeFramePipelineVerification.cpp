@@ -281,8 +281,8 @@ namespace GL_RUNTIME
                     result.error = "Frame scene case requires --verify-frame-pipeline=scene";
                 if (viewCases != 0)
                     result.error = "Frame view case requires --verify-frame-pipeline=view";
-                if (rhiCases != 1 || (result.rhiCase != "T12" && result.rhiCase != "T13"))
-                    result.error = "RHI verification requires --frame-rhi-case=T12 or T13";
+		if (rhiCases != 1 || (result.rhiCase != "T12" && result.rhiCase != "T13" && result.rhiCase != "T14"))
+			result.error = "RHI verification requires --frame-rhi-case=T12, T13 or T14";
             }
             else
             {

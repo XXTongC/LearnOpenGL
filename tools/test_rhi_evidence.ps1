@@ -11,7 +11,7 @@ try {
     [IO.File]::WriteAllText($stderr, '')
     $script:exitCode = 0
 
-    $caseName = @{ T12 = 'rhi/invalid'; T13 = 'rhi/retire' }
+    $caseName = @{ T12 = 'rhi/invalid'; T13 = 'rhi/retire'; T14 = 'rhi/owner' }
     function New-RhiLines([string]$CaseId) {
         $lines = @(
             "FrameRun runId=$identity execution=single"
@@ -33,12 +33,13 @@ try {
         Write-Host "FrameRhi case=$Name passed=yes"
     }
 
-    foreach ($caseId in @('T12', 'T13')) {
+    foreach ($caseId in @('T12', 'T13', 'T14')) {
         Set-Log (New-RhiLines $caseId)
         Check-Case "complete-$caseId" $caseId 'Ok'
     }
     $t12 = @(New-RhiLines 'T12')
     $t13 = @(New-RhiLines 'T13')
+    $t14 = @(New-RhiLines 'T14')
 
     Set-Log $t12
     $subOk = Test-FrameRhiSubchecks -Log $stdout -CaseId 'T12'
@@ -68,6 +69,20 @@ try {
     Check-Case 'failed-subcheck-t13' 'T13' 'FailedSubcheck'
     Set-Log @($t13 | Where-Object { $_ -notmatch 'sub=retire-full ' })
     Check-Case 'missing-subcheck-t13' 'T13' 'MissingSubcheck'
+    Set-Log @($t14 | Where-Object { $_ -notmatch 'sub=static-cache-exit ' })
+    Check-Case 'missing-subcheck-t14' 'T14' 'MissingSubcheck'
+    $actual = Test-FrameRhiCase -CaseId 'T14' -RunId $identity -StartedUtc $start -ExitCode 0 -Stdout $stdout -Stderr $stderr
+    if ($actual.Detail -notmatch 'static-cache-exit') { throw 'missing-subcheck-t14 detail lacks static-cache-exit' }
+    Set-Log @($t14 | ForEach-Object { if ($_ -match 'sub=rollback-path ') { $_ -replace 'passed=yes', 'passed=no' } else { $_ } })
+    Check-Case 'failed-subcheck-t14' 'T14' 'FailedSubcheck'
+    Set-Log ($t14 + @('FrameRhiSubcheck id=T14 sub=context-owner passed=yes observed=key=1'))
+    Check-Case 'duplicate-subcheck-t14' 'T14' 'DuplicateSubcheck'
+    Set-Log @($t14 | ForEach-Object { if ($_ -match '^FrameCheck ') { $_ -replace 'case=rhi/owner', 'case=rhi/retire' } else { $_ } })
+    Check-Case 'wrong-case-t14' 'T14' 'WrongCase'
+    Set-Log $t14
+    $parsedT14 = Read-FrameRhiLog -Path $stdout
+    if (@($parsedT14.Subchecks).Count -ne 18 -or @($parsedT14.Checks).Count -ne 1) { throw 'T14 parsed-record-counts mismatch' }
+    Write-Host 'FrameRhi case=parse-counts-t14 passed=yes'
 
     # FrameCheck identity failures.
     Set-Log @($t12 | Where-Object { $_ -notmatch '^FrameCheck ' })
@@ -138,15 +153,16 @@ try {
     Set-Log $t12
 
     # Unknown case id.
-    $actual = Test-FrameRhiCase -CaseId 'T14' -RunId $identity -StartedUtc $start -ExitCode 0 -Stdout $stdout -Stderr $stderr
+    $actual = Test-FrameRhiCase -CaseId 'T99' -RunId $identity -StartedUtc $start -ExitCode 0 -Stdout $stdout -Stderr $stderr
     if ($actual.Code -cne 'UnknownCase') { throw "unknown-case expected UnknownCase, got $($actual.Code)" }
     Write-Host 'FrameRhi case=unknown-case passed=yes'
-    if (@(Get-FrameRhiRequiredSubchecks -CaseId 'T14').Count -ne 0) { throw 'unknown case must have no required subchecks' }
+    if (@(Get-FrameRhiRequiredSubchecks -CaseId 'T99').Count -ne 0) { throw 'unknown case must have no required subchecks' }
 
     # Explicit required-subcheck override.
     $subs = @(Get-FrameRhiRequiredSubchecks -CaseId 'T13')
     if ($subs.Count -ne 10) { throw "T13 required count expected 10, got $($subs.Count)" }
     if (@(Get-FrameRhiRequiredSubchecks -CaseId 'T12').Count -ne 22) { throw 'T12 required count expected 22' }
+    if (@(Get-FrameRhiRequiredSubchecks -CaseId 'T14').Count -ne 18) { throw 'T14 required count expected 18' }
 
     Write-Host 'rhi evidence self-test passed=yes'
 } finally {

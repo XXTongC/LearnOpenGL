@@ -10,6 +10,7 @@
 #include "RuntimeFrameSceneVerification.h"
 #include "RuntimeFrameViewVerification.h"
 #include "RuntimeRhiVerification.h"
+#include "RuntimeRhiOwnerVerification.h"
 #include "../tools/Logger/LogManager.h"
 #include <iostream>
 
@@ -51,8 +52,14 @@ namespace GL_RUNTIME
 			if (frameVerification.mode == "rhi")
 			{
 				// M5a T12-T13: pure CPU RHI command validation and resource
-				// retirement verification. No window, no GL context, no renderer:
-				// dispatched before the engine starts.
+				// retirement verification (no window, no GL context). M5b T14:
+				// real GL device owner replay (hidden GLFW window, owner thread
+				// serial execution). All dispatched before the engine starts.
+				if (frameVerification.rhiCase == "T14")
+				{
+					const bool passed = runFrameRhiOwnerVerification(frameVerification.runId);
+					return passed ? 0 : 1;
+				}
 				const std::string rhiCase = frameVerification.rhiCase == "T12" ? "invalid" : "retire";
 				const bool passed = runFrameRhiVerification(rhiCase, frameVerification.runId);
 				return passed ? 0 : 1;

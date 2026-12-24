@@ -70,6 +70,14 @@ namespace GL_RHI
 		case ErrorCode::InvalidSlice: return "InvalidSlice";
 		case ErrorCode::EncodeMissingGeometry: return "EncodeMissingGeometry";
 		case ErrorCode::NotSupported: return "NotSupported";
+		case ErrorCode::WrongThread: return "WrongThread";
+		case ErrorCode::OwnerShutdown: return "OwnerShutdown";
+		case ErrorCode::NoContext: return "NoContext";
+		case ErrorCode::InvalidConfig: return "InvalidConfig";
+		case ErrorCode::ExecutionFailed: return "ExecutionFailed";
+		case ErrorCode::DeviceIsolated: return "DeviceIsolated";
+		case ErrorCode::GLError: return "GLError";
+		case ErrorCode::AbortInvalid: return "AbortInvalid";
 		default: return "Unknown";
 		}
 	}
@@ -643,6 +651,56 @@ namespace GL_RHI
 		liveSubmissions_.push_back(std::move(live));
 		++submissionsStarted_;
 		return Result<std::uint64_t>::success(sequence);
+	}
+
+	Status ResourceRegistry::abortSubmission(std::uint64_t sequence)
+	{
+		for (std::size_t i = 0; i < liveSubmissions_.size(); ++i)
+		{
+			if (liveSubmissions_[i].sequence != sequence) continue;
+			LiveSubmission& live = liveSubmissions_[i];
+
+			// Uploading versions go back to PendingUpload. Never promoted to
+			// Ready and never marked initialized (the bytes may be partial).
+			for (const VersionLease& lease : live.uploadVersions)
+			{
+				Slot* slot = findLive(lease.handle);
+				if (slot == nullptr) continue;
+				VersionInfo* v = findVersion(*slot, lease.version);
+				if (v == nullptr || v->state != VersionState::Uploading) continue;
+				v->state = VersionState::PendingUpload;
+				v->uploadCompletion = 0;
+			}
+
+			// Leases are released exactly like a completed submission.
+			for (const VersionLease& lease : live.leases)
+			{
+				Slot* slot = findLive(lease.handle);
+				if (slot == nullptr) continue;
+				if (VersionInfo* v = findVersion(*slot, lease.version)) releaseLeaseInternal(*slot, *v);
+			}
+
+			// Free the upload page this submission reserved, if any.
+			if (live.hasPage && live.page < pages_.size())
+			{
+				Page& page = pages_[live.page];
+				if (page.inUse && page.completion == live.completion)
+				{
+					page.inUse = false;
+					page.completion = 0;
+					page.bytesUsed = 0;
+					page.sequence = 0;
+					page.uploads.clear();
+					++pagesReleasedTotal_;
+				}
+			}
+
+			liveSubmissions_.erase(liveSubmissions_.begin() + static_cast<std::ptrdiff_t>(i));
+			++submissionsCompleted_;
+			collectRetiredInternal();
+			return Status::success();
+		}
+		return Status::failure(ErrorCode::AbortInvalid, "submission is not live");
 	}
 
 	// -----------------------------------------------------------------------

@@ -392,9 +392,14 @@ const std::string& Texture::getSourcePath() const
 	return mSourcePath;
 }
 
+void GLframework::Texture::releaseCache()
+{
+	mTextureCache.clear();
+}
+
 GLframework::Texture::~Texture()
 {
-	if (mTexture != 0)
+	if (mTexture != 0 && glfwGetCurrentContext() != nullptr)
 	{
 		std::cout << "texture delete\n";
 		glDeleteTextures(1, &mTexture);

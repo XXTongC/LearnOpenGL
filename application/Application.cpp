@@ -1,6 +1,7 @@
 #include "Application.h"
 #include "GL_ERROR_FIND.h"
 #include "core.h"
+#include "framework/texture.h"
 #include <iostream>
 #include "tools/Logger/LogManager.h"
 
@@ -148,6 +149,7 @@ void GL_APPLICATION::Application::swapBuffers()
 }
 void GL_APPLICATION::Application::destroy()
 {
+	GLframework::Texture::releaseCache();
 	glfwTerminate();
 }
 

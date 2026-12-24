@@ -103,6 +103,15 @@ namespace GL_RHI
 		// ---- encode ----
 		EncodeMissingGeometry,
 		NotSupported,
+		// ---- executor (M5b real device owner) ----
+		WrongThread,        // device call from a thread other than the owner
+		OwnerShutdown,      // device call after shutdown()
+		NoContext,          // GlExecutor::create without a current GL context
+		InvalidConfig,      // GlExecutor::create configuration rejected
+		ExecutionFailed,    // owner command execution failed (injected or GL error)
+		DeviceIsolated,     // executor isolated after a failed submission; rollback required
+		GLError,            // OpenGL reported an error during an owner operation
+		AbortInvalid,       // abortSubmission/rollback target is not a live submission
 	};
 
 	const char* errorCodeName(ErrorCode code);
@@ -477,6 +486,12 @@ namespace GL_RHI
 		// free its page and promote its upload versions. Returns the assigned
 		// submission sequence (record.sequence == 0 -> allocated here).
 		Result<std::uint64_t> registerSubmission(SubmissionRecord record);
+		// Abort a registered submission that failed on the device (the executor's
+		// rollback path). Releases its leases, frees its upload page, moves its
+		// Uploading versions back to PendingUpload (no promotion to Ready, no
+		// initialized flag change) and removes the live submission. Returns
+		// AbortInvalid when |sequence| is not a live submission.
+		Status abortSubmission(std::uint64_t sequence);
 
 		// ---- read-only views ----
 		RegistryView view() const;

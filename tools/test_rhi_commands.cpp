@@ -922,6 +922,126 @@ static void testRegistryUploadStateMachine()
 	CHECK(tex2 != nullptr && tex2->state == VersionState::Ready && tex2->initialized);
 }
 
+// Registry-level coverage for ResourceRegistry::abortSubmission (the executor's
+// device-failure rollback path). T14 exercises it through GlExecutor::rollback;
+// these checks pin the pure-CPU state machine on its own.
+static void testRegistryAbortSubmission()
+{
+	g_test = "registry-abort-submission";
+	ResourceRegistry reg;
+	Handle a = mustCreate(reg.create(bufferDesc(64)), "create a");
+	Handle b = mustCreate(reg.create(bufferDesc(16)), "create b");
+	Handle c = mustCreate(reg.create(bufferDesc(8)), "create c");
+	Handle tex = mustCreate(reg.create(textureDesc(4, 4, PixelFormat::RGBA8, true, false), 0), "create tex");
+	CHECK(reg.newVersion(tex).value == 2);
+
+	// A live submission that owns one upload page (with an Uploading version), a
+	// leased buffer, a lease on the uploading version and a retiring resource
+	// whose last use is the submission's completion point.
+	const Result<PageTicket> page = reg.acquireUploadPage({ UploadRecord{ ref(tex, 2), 0, 64 } }, 0);
+	CHECK(page.ok);
+	CHECK(page.value.completion != 0);
+	CHECK(page.value.page < reg.pageCount());
+	const Completion point = page.value.completion;
+	CHECK(reg.beginVersionUpload(tex, 2, point).ok);
+	CHECK(reg.acquireLease(a, 1).ok);
+	CHECK(reg.acquireLease(tex, 2).ok);
+	CHECK(reg.acquireLease(c, 1).ok);
+	CHECK(reg.retire(c, point).ok);
+	// |c| is retiring, its lease is still held by the submission, and the
+	// completion point is not reached yet: it must stay alive until then.
+	CHECK(reg.view().find(c) != nullptr && reg.view().find(c)->retiring);
+	CHECK(reg.view().findVersion(c, 1)->leases == 1);
+
+	SubmissionRecord rec;
+	rec.completion = point;
+	rec.hasPage = true;
+	rec.page = page.value.page;
+	rec.leases = { VersionLease{ a, 1 }, VersionLease{ tex, 2 }, VersionLease{ c, 1 } };
+	rec.uploadVersions = { VersionLease{ tex, 2 } };
+	rec.writes = { ref(tex, 2) };
+	const Result<std::uint64_t> seq = reg.registerSubmission(rec);
+	CHECK(seq.ok);
+	CHECK(seq.value != 0);
+	CHECK(reg.stats().liveSubmissions == 1);
+	CHECK(reg.stats().pagesInUse == 1);
+	CHECK(reg.pageInfo(page.value.page).inUse);
+	CHECK(reg.view().findVersion(tex, 2)->state == VersionState::Uploading);
+	CHECK(reg.view().findVersion(tex, 2)->uploadCompletion == point);
+	CHECK(reg.view().findVersion(tex, 2)->leases == 1);
+	CHECK(reg.view().findVersion(a, 1)->leases == 1);
+	CHECK(reg.stats().leasesAcquired == 3);
+
+	// Aborting is not completing: no version is promoted to Ready, nothing becomes
+	// initialized, the logical clock does not advance, the page and leases are freed.
+	const Completion completedBefore = reg.completedPoint();
+	const std::uint64_t digestBefore = reg.stateDigest();
+	const RegistryStats statsBefore = reg.stats();
+	CHECK(reg.abortSubmission(seq.value).ok);
+	const RegistryStats statsAfter = reg.stats();
+	CHECK(statsAfter.liveSubmissions == 0);
+	CHECK(statsAfter.pagesInUse == 0);
+	CHECK(!reg.pageInfo(page.value.page).inUse);
+	CHECK(reg.pageInfo(page.value.page).uploads.empty());
+	CHECK(reg.view().findVersion(tex, 2)->state == VersionState::PendingUpload);
+	CHECK(reg.view().findVersion(tex, 2)->uploadCompletion == 0);
+	CHECK(!reg.view().findVersion(tex, 2)->initialized);
+	CHECK(reg.view().findVersion(tex, 2)->leases == 0);
+	CHECK(reg.view().findVersion(a, 1)->leases == 0);
+	CHECK(reg.view().findVersion(c, 1)->leases == 0);
+	CHECK(reg.completedPoint() == completedBefore); // logical clock untouched
+	CHECK(statsAfter.leasesReleased == 3);
+	CHECK(statsAfter.pagesReleasedTotal == statsBefore.pagesReleasedTotal + 1);
+	CHECK(statsAfter.submissionsStarted == 1);
+	CHECK(statsAfter.submissionsCompleted == 1); // an aborted submission is no longer live
+	// |c| is retired with lastUse == point, which is not complete yet: still alive.
+	CHECK(reg.view().find(c) != nullptr && reg.view().find(c)->retiring);
+
+	// The aborted sequence is gone: repeated / unknown aborts are AbortInvalid and
+	// leave the registry exactly as it was.
+	const std::uint64_t digestAfter = reg.stateDigest();
+	CHECK(digestAfter != digestBefore);
+	CHECK(reg.abortSubmission(seq.value).code == ErrorCode::AbortInvalid);
+	CHECK(reg.abortSubmission(0).code == ErrorCode::AbortInvalid);
+	CHECK(reg.abortSubmission(9999).code == ErrorCode::AbortInvalid);
+	CHECK(reg.stateDigest() == digestAfter);
+	CHECK(reg.stats().liveSubmissions == 0);
+
+	// Aborting one live submission leaves another live submission (and its leases)
+	// intact, and only releases the leases that submission owned.
+	CHECK(reg.acquireLease(b, 1).ok);
+	SubmissionRecord other;
+	other.completion = reg.allocateCompletion();
+	other.leases = { VersionLease{ b, 1 } };
+	const Result<std::uint64_t> seq2 = reg.registerSubmission(other);
+	CHECK(seq2.ok && seq2.value != 0 && seq2.value != seq.value);
+	CHECK(reg.stats().liveSubmissions == 1);
+	CHECK(reg.abortSubmission(seq2.value).ok);
+	CHECK(reg.view().findVersion(b, 1)->leases == 0);
+	CHECK(reg.stats().liveSubmissions == 0);
+	CHECK(reg.stats().submissionsCompleted == 2);
+	CHECK(reg.stats().leasesAcquired == 4 && reg.stats().leasesReleased == 4);
+
+	// Signaling the orphaned completion point afterwards only advances the clock:
+	// the Uploading version was already moved back to PendingUpload by the abort
+	// (no promotion to Ready, no initialized flag), and |c| is reclaimed once its
+	// last use is complete.
+	CHECK(reg.signalCompletion(point).ok);
+	CHECK(reg.completedPoint() == point);
+	CHECK(reg.view().findVersion(tex, 2)->state == VersionState::PendingUpload);
+	CHECK(!reg.view().findVersion(tex, 2)->initialized);
+	CHECK(reg.view().find(c) == nullptr);
+	CHECK(reg.stats().reclaimedTotal >= 1);
+
+	// A fresh submission on the same version can now upload again: back to Pending
+	// means the page can be re-acquired for version 2.
+	const Result<PageTicket> page2 = reg.acquireUploadPage({ UploadRecord{ ref(tex, 2), 0, 64 } }, 0);
+	CHECK(page2.ok);
+	CHECK(page2.value.completion != point);
+	CHECK(reg.beginVersionUpload(tex, 2, page2.value.completion).ok);
+	CHECK(reg.view().findVersion(tex, 2)->state == VersionState::Uploading);
+}
+
 // ---------------------------------------------------------------------------
 // 7. validate(): pass structure, attachments, access declarations, feedback loops
 // ---------------------------------------------------------------------------
@@ -2585,6 +2705,7 @@ int main()
 	testRegistryCompletion();
 	testRegistryUploadPages();
 	testRegistryUploadStateMachine();
+	testRegistryAbortSubmission();
 	testValidatePasses();
 	testValidateDraws();
 	testValidateUploads();
