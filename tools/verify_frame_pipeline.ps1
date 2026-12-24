@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-# Frame pipeline verification driver (M0 baseline + M1 trace + M2 time + M3 scene + M4 view + M5a/M5b rhi).
+# Frame pipeline verification driver (M0 baseline + M1 trace + M2 time + M3 scene + M4 view + M5a/M5b rhi + M6 ui/capture).
 #
 # Modes:   baseline (T01 manifest), trace (T02 CPU order trace, T03 late GPU trace),
 #          time (T04 clocks, T05 samples, T06 meteor presentation), scene (T07 freeze,
@@ -8,6 +8,12 @@
 #          rhi (T12 invalid command tables, T13 resource retirement, T14 real device owner;
 #          T12/T13 are pure CPU without GL context/window/frame loop, T14 opens a hidden GL
 #          window on the main thread; validates stdout through rhi_evidence.psm1).
+#          ui (T22 UI packet freeze/draw: 30 sub-assertions; opens a hidden GL window and draws
+#          frozen packets through the production RuntimeGuiHost/GlUiDraw path; validates stdout
+#          through ui_evidence.psm1. T24 "write-fail" subcase only: pure-CPU capture writer failure
+#          tokens (unwritable target, interrupted write, cancelled target) and capture-only frame-end
+#          delivery policy, 4 sub-assertions; run it with -Subcases T24/write-fail. T24 is not part of
+#          the automatic ui cases: the full T24 integration case lands in M8).
 # RHI:     T12/T13/T14 run "--verify-frame-pipeline=rhi --frame-rhi-case=<case>" in a single
 #          process and validate stdout through rhi_evidence.psm1: every required
 #          FrameRhiSubcheck exactly once and passing, one matching FrameCheck
@@ -44,31 +50,37 @@
 #          (T10 proxies=17 views=2 batches=10 visible=20; T11 proxies=5 views=5 batches=4
 #          visible=3000 baselineVisible=948; uploadAttempts=legacySyncViolations=0) and zero
 #          FrameViewLegacyCounters. T10/T11 execute no frame loop, capture or GL work.
-# Trace timing model (M1 keeps the legacy presentation order): iteration k runs
-#          Poll(k) -> Swap(k-1) -> World(k)..Receipt(k), and the stop branch runs Swap(N).
-#          Frame k's CSV block records Poll..Receipt, [Capture on the last frame], Swap; Swap(k)
-#          belongs to the displayed frame k (waitReason "presents-previous-frame", or
-#          "presents-final-frame" for the stop-branch swap) and starts after Poll(k+1) began.
+# Trace timing model (M6 frame-end order): every frame k owns its spans and ends with Swap(k):
+#          Poll(k) .. InputBatch(k) .. World(k) .. Extract(k) .. Publish(k) .. Prepare(k) .. UI(k) ..
+#          Receipt(k) [Capture(k)] Swap(k). Frame k's Swap presents frame k itself and starts after
+#          Receipt(k) (and after Capture(k) when frame k is captured). Captured frames: T02 captures
+#          frame 1 (waitReason "presents-first-frame") and the last frame (waitReason
+#          "presents-final-frame"); T03 captures the last frame only; other frames have no Capture
+#          span and swap with a non-empty waitReason ("presents-frame").
 #          Cross-frame rules: Poll(k+1).begin >= Receipt(k).end; the first non-Poll span of frame
-#          k+1 begins after Swap(k).end; Poll(k+1).begin <= Swap(k).begin; Swap(k).begin >=
-#          Receipt(k).end (last frame: >= Capture(N).end). Frame 1's first span is Poll and the
-#          earliest span of the run.
-# Cases:   T01, T02, T03, T04, T05, T06, T07, T08, T09, T10, T11, T12, T13, T14. Without -Cases every automatic case of the selected modes
-#          runs (baseline -> T01, trace -> T02, T03, time -> T04, T05, T06, scene -> T07, T08, T09, view -> T10, T11, rhi -> T12, T13, T14). Without -Modes
+#          k+1 begins after Swap(k).end; Poll(k+1).begin >= Swap(k).end (the next frame starts only
+#          after the previous swap returned); Swap(k).begin >= Receipt(k).end and >= Capture(k).end.
+#          Frame 1's first span is Poll and the earliest span of the run.
+# Cases:   T01, T02, T03, T04, T05, T06, T07, T08, T09, T10, T11, T12, T13, T14, T22, T24. Without -Cases every automatic case of the selected modes
+#          runs (baseline -> T01, trace -> T02, T03, time -> T04, T05, T06, scene -> T07, T08, T09, view -> T10, T11, rhi -> T12, T13, T14, ui -> T22). Without -Modes
 #          the modes are inferred from -Cases / -Subcases. Cases that do not belong to the selected modes are rejected.
-# Subcases: T02/last-back, T03/mixed-clock. A filtered case only requires and reports its
+#          T24 has no automatic run at M6 (only its write-fail subcase is executed early); select it as -Subcases T24/write-fail.
+# Subcases: T02/last-back, T02/first-back, T03/mixed-clock, T24/write-fail. A filtered case only requires and reports its
 #          subcheck (manifest.result becomes "Subcheck <case>/<sub>"); it never counts as the
-#          main case passing. Without -Subcases every applicable subcheck must pass.
+#          main case passing. Without -Subcases every applicable subcheck must pass. With -Subcases and no
+#          -Cases only the cases that own the selected subcases run (e.g. -Modes ui -Subcases T24/write-fail).
 # T02 also runs a trace=off baseline control (control-off/) with the same fixture and frame
 # limit. Events (frame-baseline-replay.csv) must be byte-identical between trace-on and
-# trace-off; the captured picture must be identical too, except for the T02/last-back frameId
-# badge that only the trace-on run draws in the top-left corner (badge-only pixel diff).
+# trace-off; the captured last-frame picture must be identical too, except for the T02/last-back
+# frameId badge that only the trace-on run draws in the top-left corner (badge-only pixel diff).
+# T02 and T01 additionally prove T02/first-back: the first produced frame is captured from the
+# back buffer before the swap that presents it (out/frame_baseline_first_verification.ppm).
 # -Frames: applies to baseline (T01) only. T02 always runs 120 frames and T03 always runs
 #          50 frames; T04/T05 run 3 frames, T06 runs 2600 frames per run, T07/T08/T09
 #          run 2/12/302 frames, T10/T11 run one CPU process with no frame loop and T14 runs one process with a hidden GL window;
 #          -Frames is ignored for trace/time/scene/view/rhi cases (recorded as framesArgument).
 # -Fixture: applies to baseline only. T02 always uses the editor fixture, T03 the
-#          pressure fixture and T04/T05/T06/T07/T08/T09/T10/T11/T12/T13/T14 the solar fixture. -BeltShadows is
+#          pressure fixture and T04/T05/T06/T07/T08/T09/T10/T11/T12/T13/T14/T22/T24 the solar fixture. -BeltShadows is
 #          baseline-only and rejected with trace/time/scene/view/rhi.
 # -Execution: only single is supported until M8; threaded/both exit 2.
 # Exit:    0 passed, 1 assertion/missing evidence, 2 usage/unsupported, 3 timeout.
@@ -150,15 +162,24 @@ if ($EvidenceOnly) {
         Write-Error "RHI evidence validator self-tests failed (exit $rhiTestExit)." -ErrorAction Continue
         exit 1
     }
+    $uiDir = Join-Path $run "$Configuration\single\ui"
+    New-Item -ItemType Directory -Path $uiDir -Force | Out-Null
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test_ui_evidence.ps1') *> (Join-Path $uiDir 'ui-evidence-tests.log')
+    $uiTestExit = $LASTEXITCODE
+    Get-Content (Join-Path $uiDir 'ui-evidence-tests.log')
+    if ($uiTestExit -ne 0) {
+        Write-Error "UI evidence validator self-tests failed (exit $uiTestExit)." -ErrorAction Continue
+        exit 1
+    }
     Write-Host 'Evidence validator self-tests passed. No engine case executed.'
     exit 0
 }
 
 # ---- Argument validation (usage errors exit 2) ----
-$knownCases = @('T01', 'T02', 'T03', 'T04', 'T05', 'T06', 'T07', 'T08', 'T09', 'T10', 'T11', 'T12', 'T13', 'T14')
-$caseMode = @{ T01 = 'baseline'; T02 = 'trace'; T03 = 'trace'; T04 = 'time'; T05 = 'time'; T06 = 'time'; T07 = 'scene'; T08 = 'scene'; T09 = 'scene'; T10 = 'view'; T11 = 'view'; T12 = 'rhi'; T13 = 'rhi'; T14 = 'rhi' }
-$autoCases = @{ baseline = @('T01'); trace = @('T02', 'T03'); time = @('T04', 'T05', 'T06'); scene = @('T07', 'T08', 'T09'); view = @('T10', 'T11'); rhi = @('T12', 'T13', 'T14') }
-$knownSubcases = @{ T02 = @('last-back'); T03 = @('mixed-clock') }
+$knownCases = @('T01', 'T02', 'T03', 'T04', 'T05', 'T06', 'T07', 'T08', 'T09', 'T10', 'T11', 'T12', 'T13', 'T14', 'T22', 'T24')
+$caseMode = @{ T01 = 'baseline'; T02 = 'trace'; T03 = 'trace'; T04 = 'time'; T05 = 'time'; T06 = 'time'; T07 = 'scene'; T08 = 'scene'; T09 = 'scene'; T10 = 'view'; T11 = 'view'; T12 = 'rhi'; T13 = 'rhi'; T14 = 'rhi'; T22 = 'ui'; T24 = 'ui' }
+$autoCases = @{ baseline = @('T01'); trace = @('T02', 'T03'); time = @('T04', 'T05', 'T06'); scene = @('T07', 'T08', 'T09'); view = @('T10', 'T11'); rhi = @('T12', 'T13', 'T14'); ui = @('T22') }
+$knownSubcases = @{ T02 = @('last-back', 'first-back'); T03 = @('mixed-clock'); T24 = @('write-fail') }
 
 if ($Execution -ne 'single') {
     Write-Error "Execution '$Execution' is not implemented until M8; only single is supported." -ErrorAction Continue
@@ -168,8 +189,8 @@ $modeList = @()
 if ($Modes) {
     foreach ($token in ($Modes -split ',')) {
         $mode = $token.Trim()
-        if ($mode -cne 'baseline' -and $mode -cne 'trace' -and $mode -cne 'time' -and $mode -cne 'scene' -and $mode -cne 'view' -and $mode -cne 'rhi') {
-            Write-Error "Unknown or unsupported mode '$mode'. Supported: baseline, trace, time, scene, view, rhi." -ErrorAction Continue
+        if ($mode -cne 'baseline' -and $mode -cne 'trace' -and $mode -cne 'time' -and $mode -cne 'scene' -and $mode -cne 'view' -and $mode -cne 'rhi' -and $mode -cne 'ui') {
+            Write-Error "Unknown or unsupported mode '$mode'. Supported: baseline, trace, time, scene, view, rhi, ui." -ErrorAction Continue
             exit 2
         }
         if ($modeList -contains $mode) {
@@ -184,7 +205,7 @@ if ($Cases) {
     foreach ($token in ($Cases -split ',')) {
         $case = $token.Trim()
         if ($knownCases -cnotcontains $case) {
-            Write-Error "Unknown case '$case'. Supported: T01, T02, T03, T04, T05, T06, T07, T08, T09, T10, T11, T12, T13, T14." -ErrorAction Continue
+            Write-Error "Unknown case '$case'. Supported: T01, T02, T03, T04, T05, T06, T07, T08, T09, T10, T11, T12, T13, T14, T22, T24 (T24 only as -Subcases T24/write-fail)." -ErrorAction Continue
             exit 2
         }
         if ($caseList -contains $case) {
@@ -199,13 +220,13 @@ if ($Subcases) {
     foreach ($token in ($Subcases -split ',')) {
         $sub = $token.Trim()
         if ($sub -cnotmatch '^(T[0-9]{2})/([a-z0-9-]+)$') {
-            Write-Error "Unknown subcase '$sub'. Supported: T02/last-back, T03/mixed-clock." -ErrorAction Continue
+            Write-Error "Unknown subcase '$sub'. Supported: T02/last-back, T02/first-back, T03/mixed-clock, T24/write-fail." -ErrorAction Continue
             exit 2
         }
         $subCase = $Matches[1]
         $subName = $Matches[2]
         if (!$knownSubcases.ContainsKey($subCase) -or ($knownSubcases[$subCase] -notcontains $subName)) {
-            Write-Error "Unknown subcase '$sub'. Supported: T02/last-back, T03/mixed-clock." -ErrorAction Continue
+            Write-Error "Unknown subcase '$sub'. Supported: T02/last-back, T02/first-back, T03/mixed-clock, T24/write-fail." -ErrorAction Continue
             exit 2
         }
         if (!$subMap.ContainsKey($subCase)) { $subMap[$subCase] = @() }
@@ -217,7 +238,7 @@ if ($Subcases) {
     }
 }
 if (!$Modes -and !$Cases -and !$Subcases) {
-    Write-Error 'All-mode verification is not yet implemented. Select -Modes baseline, trace, time, scene, view or rhi (or -Cases T01..T14).' -ErrorAction Continue
+    Write-Error 'All-mode verification is not yet implemented. Select -Modes baseline, trace, time, scene, view, rhi or ui (or -Cases T01..T14, T22, T24/write-fail).' -ErrorAction Continue
     exit 2
 }
 if ($modeList.Count -eq 0) {
@@ -227,7 +248,7 @@ if ($modeList.Count -eq 0) {
     $modeList = $inferred
 }
 if ($caseList.Count -eq 0) {
-    if ($Subcases -and !$Modes) {
+    if ($Subcases) {
         foreach ($subCase in @($subMap.Keys)) { if ($caseList -notcontains $subCase) { $caseList += $subCase } }
     } else {
         foreach ($mode in $modeList) {
@@ -247,7 +268,11 @@ foreach ($subCase in @($subMap.Keys)) {
         exit 2
     }
 }
-if ($BeltShadows -and (($modeList -contains 'trace') -or ($modeList -contains 'time') -or ($modeList -contains 'scene') -or ($modeList -contains 'view') -or ($modeList -contains 'rhi'))) {
+if (($caseList -contains 'T24') -and !$subMap.ContainsKey('T24')) {
+    Write-Error 'T24 full automated run is not implemented at M6; only its write-fail subcase runs early: use -Subcases T24/write-fail.' -ErrorAction Continue
+    exit 2
+}
+if ($BeltShadows -and (($modeList -contains 'trace') -or ($modeList -contains 'time') -or ($modeList -contains 'scene') -or ($modeList -contains 'view') -or ($modeList -contains 'rhi') -or ($modeList -contains 'ui'))) {
     Write-Error '-BeltShadows is only supported in baseline mode.' -ErrorAction Continue
     exit 2
 }
@@ -265,6 +290,10 @@ if (($modeList -contains 'view') -and $Fixture -ne 'solar') {
 }
 if (($modeList -contains 'rhi') -and $Fixture -ne 'solar') {
     Write-Error '-Fixture applies to baseline only; rhi cases always use the solar fixture.' -ErrorAction Continue
+    exit 2
+}
+if (($modeList -contains 'ui') -and $Fixture -ne 'solar') {
+    Write-Error '-Fixture applies to baseline only; ui cases always use the solar fixture.' -ErrorAction Continue
     exit 2
 }
 if (($modeList -contains 'trace') -and (($RunId + '-off').Length -gt 64)) {
@@ -301,6 +330,7 @@ Import-Module (Join-Path $PSScriptRoot 'frame_time_evidence.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'scene_evidence.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'view_evidence.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'rhi_evidence.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'ui_evidence.psm1') -Force
 
 $script:Repo = $repo
 $script:ExePath = $ExePath
@@ -315,6 +345,7 @@ $script:SceneChecks = @{ T07 = 'freeze'; T08 = 'delta'; T09 = 'idle' }
 $script:SceneExpectedFrames = @{ T07 = 2; T08 = 12; T09 = 302 }
 $script:ViewChecks = @{ T10 = 'view/prepare'; T11 = 'view/instances' }
 $script:RhiChecks = @{ T12 = 'rhi/invalid'; T13 = 'rhi/retire'; T14 = 'rhi/owner' }
+$script:UiChecks = @{ T22 = 'ui/T22'; T24 = 'capture/T24' }
 
 function Save-Manifest($Manifest, [string]$Path) {
     $Manifest | ConvertTo-Json -Depth 8 | Set-Content -Encoding UTF8 $Path
@@ -410,6 +441,21 @@ function Invoke-BaselineCase {
     $result = Test-FrameEvidence -RunId $CaseRunId -Execution single -StartedUtc $started -ExitCode $exitCode -Stdout $stdout -Stderr $stderr -Capture $capture -RequiredChecks @('T01/manifest')
     Write-Host "Evidence checked $($result.Code)"
     $manifest.exitCode = [int]$exitCode
+    # M6: baseline runs capture frame 1 before its own swap (first-back). The manifest records the
+    # first-frame capture so T01 proves capture-before-swap on the first produced frame too.
+    if ($result.Code -eq 'Ok') {
+        $firstCapture = Join-Path $Dir 'out\frame_baseline_first_verification.ppm'
+        if (!(Test-Path -LiteralPath $firstCapture)) {
+            $result = [pscustomobject]@{ Code = 'MissingFirstCapture'; Detail = 'out/frame_baseline_first_verification.ppm' }
+        } else {
+            $firstItem = Get-Item -LiteralPath $firstCapture
+            $manifest.captureFirstHash = (Get-FileHash -LiteralPath $firstCapture).Hash
+            $manifest.captureFirstBytes = [long]$firstItem.Length
+            if ($firstItem.Length -le 0) {
+                $result = [pscustomobject]@{ Code = 'EmptyFirstCapture'; Detail = "$($firstItem.Length)" }
+            }
+        }
+    }
     $manifest.result = @{ code = [string]$result.Code; detail = [string]$result.Detail }
     $manifest.completedUtc = [DateTime]::UtcNow.ToString('o')
     if (Test-Path -LiteralPath $capture) { $manifest.captureHash = (Get-FileHash -LiteralPath $capture).Hash }
@@ -668,6 +714,21 @@ function Invoke-TraceCase {
         }
     }
 
+    if ($result.Code -eq 'Ok' -and $CaseId -eq 'T02') {
+        # M6: T02/first-back - frame 1 is captured before the swap that presents it.
+        $firstCapture = Join-Path $Dir 'out\frame_baseline_first_verification.ppm'
+        if (!(Test-Path -LiteralPath $firstCapture)) {
+            $result = [pscustomobject]@{ Code = 'MissingFirstCapture'; Detail = 'out/frame_baseline_first_verification.ppm' }
+        } else {
+            $firstItem = Get-Item -LiteralPath $firstCapture
+            $manifest.firstCaptureHash = (Get-FileHash -LiteralPath $firstCapture).Hash
+            $manifest.firstCaptureBytes = [long]$firstItem.Length
+            if ($firstItem.Length -le 0) {
+                $result = [pscustomobject]@{ Code = 'EmptyFirstCapture'; Detail = "$($firstItem.Length)" }
+            }
+        }
+    }
+
     $finalCode = [string]$result.Code
     $finalDetail = [string]$result.Detail
     $passed = ($finalCode -eq 'Ok')
@@ -839,6 +900,72 @@ function Invoke-RhiCase {
     return [pscustomobject]@{ Code = [string]$result.Code; Detail = [string]$result.Detail; Passed = [bool]$result.Passed; ManifestPath = $manifestPath; Manifest = $manifest; ExitCode = $exitCode; Dir = $Dir; Stdout = $stdout }
 }
 
+function Invoke-UiCase {
+    param([string]$Dir, [string]$CaseRunId, [string]$CaseId, [string[]]$RequiredSubs = @(), [switch]$Filtered)
+    New-CaseDirectory $Dir
+    $argsList = @('--verify-frame-pipeline=ui', "--frame-ui-case=$CaseId", "--frame-run-id=$CaseRunId",
+        '--render-execution=single', '--frame-trace=off', '--project=.')
+    $manifest = New-CaseManifest -Dir $Dir -CaseRunId $CaseRunId -Arguments $argsList -FixtureName 'solar' -CaseFrames 0 -Mode 'ui' -CaseId $CaseId -TraceMode 'off'
+    $manifest.framesArgument = $script:Frames
+    if ($CaseId -ceq 'T24') {
+        $manifest.subcases = @($RequiredSubs)
+        $manifest.filtered = [bool]$Filtered
+    }
+    $manifestPath = Join-Path $Dir 'manifest.json'
+    $started = [DateTime]::UtcNow
+    $manifest.startedUtc = $started.ToString('o')
+    Save-Manifest $manifest $manifestPath
+    $stdout = Join-Path $Dir 'stdout.log'
+    $stderr = Join-Path $Dir 'stderr.log'
+    $exitCode = Invoke-EngineRun -Dir $Dir -Arguments $argsList -Stdout $stdout -Stderr $stderr
+    if ($exitCode -eq 'Timeout') {
+        $manifest.result = @{ code = 'Timeout'; detail = '' }
+        $manifest.completedUtc = [DateTime]::UtcNow.ToString('o')
+        Save-Manifest $manifest $manifestPath
+        return [pscustomobject]@{ Code = 'Timeout'; Detail = ''; Passed = $false; ManifestPath = $manifestPath; Manifest = $manifest; ExitCode = 'Timeout'; Dir = $Dir; Stdout = $stdout }
+    }
+    # Filtered subcases (e.g. T24/write-fail) still require every sub-assertion of the case;
+    # only the reported subcase token is narrowed.
+    $requiredChecks = @()
+    if ($CaseId -ceq 'T24') { $requiredChecks = @(Get-FrameUiRequiredSubchecks -CaseId $CaseId) }
+    $result = Test-FrameUiCase -CaseId $CaseId -RunId $CaseRunId -StartedUtc $started -ExitCode ([int]$exitCode) -Stdout $stdout -Stderr $stderr -Execution single -RequiredSubchecks $requiredChecks
+    Write-Host "Evidence checked $($result.Code)"
+    $manifest.exitCode = [int]$exitCode
+    if ($result.Subchecks) { $manifest.subcheckCount = @($result.Subchecks).Count }
+    if ($result.Stats -and $result.Stats.ContainsKey($CaseId)) { $manifest.stats = [ordered]@{ raw = $result.Stats[$CaseId].Raw; values = $result.Stats[$CaseId].Values } }
+    if ($CaseId -ceq 'T24') {
+        # The write-fail probe directory (out/t24-write-fail) holds the probe files;
+        # only the successfully written capture is evidence.
+        $captureOnly = Join-Path $Dir 'out\t24-write-fail\capture-only.ppm'
+        if (Test-Path -LiteralPath $captureOnly) {
+            $item = Get-Item -LiteralPath $captureOnly
+            $manifest.captures = @([ordered]@{ name = 'out/t24-write-fail/capture-only.ppm'; bytes = [long]$item.Length; sha256 = (Get-FileHash -LiteralPath $item.FullName).Hash })
+        }
+    } else {
+        $captures = @(Get-ChildItem -LiteralPath $Dir -Filter 'ui-t22-*.ppm' -File -ErrorAction SilentlyContinue)
+        if ($captures.Count -gt 0) {
+            $manifest.captures = @($captures | Sort-Object Name | ForEach-Object { [ordered]@{ name = $_.Name; bytes = [long]$_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName).Hash } })
+        }
+    }
+    $finalCode = [string]$result.Code
+    $finalDetail = [string]$result.Detail
+    $passed = [bool]$result.Passed
+    if ($Filtered -and $passed) {
+        $finalCode = "Subcheck $CaseId/$($RequiredSubs[0])"
+        $finalDetail = 'passed'
+        $manifest.subcheck = "$CaseId/$($RequiredSubs[0])"
+        $manifest.subcheckPassed = $true
+    }
+    $manifest.result = @{ code = $finalCode; detail = $finalDetail }
+    $manifest.check = $script:UiChecks[$CaseId]
+    $manifest.completedUtc = [DateTime]::UtcNow.ToString('o')
+    if (Test-Path -LiteralPath $stdout) {
+        $manifest.observations = @([IO.File]::ReadAllLines($stdout) | Where-Object { $_ -match '^(FrameConfig |FrameRun |FrameUiSubcheck |FrameUiStats |FrameCaptureSubcheck |FrameCaptureStats |FrameCheck )' })
+    }
+    Save-Manifest $manifest $manifestPath
+    return [pscustomobject]@{ Code = $finalCode; Detail = $finalDetail; Passed = $passed; ManifestPath = $manifestPath; Manifest = $manifest; ExitCode = $exitCode; Dir = $Dir; Stdout = $stdout }
+}
+
 function Invoke-TimeMeteorRun {
     param([string]$ParentDir, [string]$CaseRunId, [string]$Name, [string]$Sampling, [string]$Outcome)
     $dir = Join-Path $ParentDir $Name
@@ -964,6 +1091,18 @@ foreach ($case in $caseList) {
     } elseif ($case -eq 'T12' -or $case -eq 'T13' -or $case -eq 'T14') {
         $dir = Join-Path $run "$Configuration\single\rhi\$case"
         $caseResult = Invoke-RhiCase -Dir $dir -CaseRunId $RunId -CaseId $case
+    } elseif ($case -eq 'T22') {
+        $dir = Join-Path $run "$Configuration\single\ui\$case"
+        $caseResult = Invoke-UiCase -Dir $dir -CaseRunId $RunId -CaseId $case
+    } elseif ($case -eq 'T24') {
+        $dir = Join-Path $run "$Configuration\single\ui\$case"
+        $subs = @()
+        $filtered = $false
+        if ($subMap.ContainsKey($case)) {
+            $subs = @($subMap[$case])
+            $filtered = $true
+        }
+        $caseResult = Invoke-UiCase -Dir $dir -CaseRunId $RunId -CaseId $case -RequiredSubs $subs -Filtered:$filtered
     } elseif ($case -eq 'T04' -or $case -eq 'T05') {
         $dir = Join-Path $run "$Configuration\single\time\$case"
         $caseResult = Invoke-TimeSingleRun -Dir $dir -CaseRunId $RunId -CaseId $case

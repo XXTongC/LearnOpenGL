@@ -599,6 +599,11 @@ GL_RUNTIME::RuntimeApplicationShellConfig GL_RUNTIME::makeShellConfigFromArgumen
 			config.verification.maxFrames = 720;
 			config.verification.captureFrame = 720;
 		}
+		// M6: T01 (baseline, including the legacy solar fixture path above) and
+		// T02 (cpu trace) capture the first produced frame as well, to prove
+		// capture-before-swap on the first and the last frame.
+		config.verification.captureFirstFrame = frameRequest.mode == "baseline"
+			|| (frameRequest.mode == "trace" && frameRequest.traceMode == "cpu");
 		config.verification.framePipelineBaseline = true;
 		config.verification.framePipelineTrace =
 			frameRequest.traceMode == "cpu" || frameRequest.traceMode == "gpu";

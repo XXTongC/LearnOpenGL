@@ -65,7 +65,7 @@ namespace GL_RUNTIME
 	{
 		state.frameClock().reset();
 		state.resetRenderedFrameCount();
-		state.resetVerificationCaptureWritten();
+		state.verificationCaptureState() = {};
 	}
 
 	bool RuntimeFrameLifecycle::shouldContinue(
@@ -75,43 +75,27 @@ namespace GL_RUNTIME
 	{
 		if (RuntimeVerificationStopPolicy::shouldStopAfterFrames(config.verification, state.renderedFrameCount()))
 		{
-			if (config.verification.framePipelineBaseline)
-			{
-				// Keep the old loop: every normal swap displays the previous frame.
-				// Explicitly present the final captured frame before stopping.
-				const std::int64_t swapBeginNs = GL_FRAME::FrameTrace::nowNs();
-				GL_APP->swapBuffers();
-				const std::int64_t swapEndNs = GL_FRAME::FrameTrace::nowNs();
-				RuntimeFramePipelineVerification::onSwapSpan(
-					state.renderedFrameCount(), swapBeginNs, swapEndNs, "presents-final-frame");
-				RuntimeFramePipelineVerification::onSwap(state.renderedFrameCount());
-				if (!RuntimeFramePipelineVerification::finish(config.verification.maxFrames))
-					RuntimeVerificationOutcome::markFailed();
-			}
-			else if (config.verification.framePipelineTime)
-			{
-				if (!RuntimeFramePipelineVerification::finish(config.verification.maxFrames))
-					RuntimeVerificationOutcome::markFailed();
-			}
+			// M6: the last frame was already presented by runFrame(), which also
+			// called finish() on the owner thread; the loop just stops here.
 			return false;
 		}
 
-		// Old order (M1 keeps it): poll and swap are separate steps; the swap
-		// presents the frame that was drawn in the previous iteration.
 		const unsigned int nextFrameId = state.renderedFrameCount() + 1;
 		const std::int64_t pollBeginNs = GL_FRAME::FrameTrace::nowNs();
-		const bool continued = GL_APP->update();
-		const std::int64_t pollEndNs = GL_FRAME::FrameTrace::nowNs();
-		if (continued && config.verification.framePipelineBaseline)
+		if (config.verification.framePipelineBaseline)
 		{
+			// M6 frame-end presentation: each iteration polls, produces, captures
+			// and swaps its own frame in runFrame(); the loop only polls here.
+			if (GL_APP->shouldClose())
+				return false;
+			GL_APP->pollEvents();
+			const std::int64_t pollEndNs = GL_FRAME::FrameTrace::nowNs();
 			RuntimeFramePipelineVerification::onPoll(nextFrameId, pollBeginNs, pollEndNs);
-			const std::int64_t swapBeginNs = GL_FRAME::FrameTrace::nowNs();
-			GL_APP->swapBuffers();
-			const std::int64_t swapEndNs = GL_FRAME::FrameTrace::nowNs();
-			RuntimeFramePipelineVerification::onSwapSpan(
-				state.renderedFrameCount(), swapBeginNs, swapEndNs, "presents-previous-frame");
-			RuntimeFramePipelineVerification::onSwap(state.renderedFrameCount());
+			return true;
 		}
+		// Legacy verification modes and interactive runs keep the M1 loop order
+		// (update() = poll + swap of the previous frame).
+		const bool continued = GL_APP->update();
 		return continued;
 	}
 
@@ -190,6 +174,8 @@ namespace GL_RUNTIME
 		);
 		state.incrementRenderedFrameCount();
 
+		// M6: capture the produced frame from GL_BACK and then present that same
+		// frame at frame end. The capture span closes before the swap begins.
 		RuntimeVerificationFrameCaptureLifecycle::captureFrameIfNeeded(
 			context,
 			engine,
@@ -198,7 +184,28 @@ namespace GL_RUNTIME
 			framebufferWidth,
 			framebufferHeight,
 			state.renderedFrameCount(),
-			state.verificationCaptureWritten()
+			state.verificationCaptureState()
 		);
+		if (config.verification.framePipelineBaseline)
+		{
+			const int renderedFrames = state.renderedFrameCount();
+			const bool finalFrame = config.verification.enabled
+				&& renderedFrames >= config.verification.maxFrames;
+			const char* waitReason = finalFrame ? "presents-final-frame"
+				: (renderedFrames == 1 ? "presents-first-frame" : "presents-frame");
+			const std::int64_t swapBeginNs = GL_FRAME::FrameTrace::nowNs();
+			GL_APP->swapBuffers();
+			const std::int64_t swapEndNs = GL_FRAME::FrameTrace::nowNs();
+			RuntimeFramePipelineVerification::onSwapSpan(
+				static_cast<unsigned int>(renderedFrames), swapBeginNs, swapEndNs, waitReason);
+			RuntimeFramePipelineVerification::onSwap(static_cast<unsigned int>(renderedFrames));
+			if (RuntimeVerificationStopPolicy::shouldStopAfterFrames(config.verification, renderedFrames))
+			{
+				// Review and finish() happen on the owner thread after the final
+				// swap has returned; the poll loop exits on the next check.
+				if (!RuntimeFramePipelineVerification::finish(static_cast<unsigned int>(config.verification.maxFrames)))
+					RuntimeVerificationOutcome::markFailed();
+			}
+		}
 	}
 }

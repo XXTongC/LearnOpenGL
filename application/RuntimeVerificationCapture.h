@@ -1,13 +1,44 @@
 #pragma once
 
+// M6: capture writer with explicit failure reporting (T24 "write-fail" subcase
+// is exercised at M6 level, before the full capture pipeline lands in M8).
+
+#include <cstdint>
 #include <string>
+#include <vector>
 
 namespace GL_RUNTIME
 {
+	struct CaptureWriteResult
+	{
+		bool ok{ false };
+		// Stable tokens: "invalid-arguments", "create-dir-failed", "open-failed",
+		// "write-failed", "flush-failed", "close-failed", "size-mismatch",
+		// "gl-error".
+		std::string error;
+		std::uint64_t bytes{ 0 };
+
+		explicit operator bool() const { return ok; }
+	};
+
 	class RuntimeVerificationCapture
 	{
 	public:
-		static bool captureDefaultFramebuffer(
+		// CPU only: writes a binary PPM (P6) from top-down RGB pixels and verifies
+		// header, row length, flush, close and the final file size. Error tokens:
+		// "invalid-arguments", "create-dir-failed", "open-failed", "write-failed",
+		// "flush-failed", "close-failed", "size-mismatch".
+		static CaptureWriteResult writePpm(
+			const std::string& path,
+			unsigned int width,
+			unsigned int height,
+			const std::vector<unsigned char>& rgbTopDown
+		);
+
+		// Reads the default framebuffer's back buffer (GL_BACK) and writes it
+		// through writePpm. Returns the same structured result; the GL readback
+		// error token is "gl-error".
+		static CaptureWriteResult captureDefaultFramebuffer(
 			const std::string& path,
 			unsigned int width,
 			unsigned int height

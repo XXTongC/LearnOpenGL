@@ -156,6 +156,8 @@ Status resolvePick(const PickEvent& event, const PickRecord& displayed);
 
 这些是 GT 编排入口。resize 仅提交意图，等确认后放行。stage 可失败且不改在线世界。activate 消费一次性候选，先比较四字段与代次，再进入不可失败的交换段。abort 仅对未消费候选有效。UI 冻结与拾取按 09 执行。控制通道独立于帧槽，按序可确认，resize 可合并未处理请求。关闭、致命错误走独立停止标志，不需要队列空间。
 
+**M6 UI 冻结与所有者绘制（同步形态，2026-12-24）**　`application/RuntimeUiPacket.h` 定义纯 CPU 的 `freezeUi(const UiSourceView&, const UiFreezeOptions&) -> UiFreezeResult` 与 `validateUiPacket(const UiPacket&) -> std::string`：把当前 ImGui 绘制列表深拷贝为顶点/索引/命令/裁剪/纹理引用，字体图集仅在摘要变化时随包携带（`knownFontDigest`）；不支持的回调、多视口、未知纹理与畸形输入在分配前拒绝。`RuntimeGuiHost::freezeFrame` 不触 GL；`RuntimeGuiHost::drawFrozen` 由 `renderer/rhi/gl/GlUiDraw` 以自己的程序/VBO/IBO 与字体 LRU（≤4）在所有者线程绘制，保存并恢复全部触及的 GL 状态，错线程在进入 ImGui/GL 前被拒（`wrong-thread`）。`renderFrame` 为同一线程先冻结后绘制的同步便捷入口；M6 不拆平台/设备线程，threaded 仍被 `--render-execution=` 校验拒绝，平台半分离与设备执行器调度随 M8。验证：T22 30 子断言、T24/write-fail 4 子断言；T02 首尾捕获均先于 swap。
+
 ## C07　状态与诊断
 
 Result<T> 成功独占 T，失败含 code、stage、可选 ticket、资源键与短原因。Status 成功为 Ok。无失败值冒充空结果。

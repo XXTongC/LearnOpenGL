@@ -180,6 +180,10 @@ namespace GL_RUNTIME
 		int maxFrames{ 3 };
 		int captureFrame{ 2 };
 		std::string capturePath{ "out/pbr_verification.ppm" };
+		// M6: capture the first produced frame as well (T01/T02 first-back);
+		// the first capture is written before the first swap of that frame.
+		bool captureFirstFrame{ false };
+		std::string captureFirstPath{ "out/frame_baseline_first_verification.ppm" };
 		RuntimePBRVerificationConfig pbr{};
 		RuntimeEngineWorldVerificationConfig engineWorld{};
 		RuntimeRendererVerificationConfig renderer{};

@@ -2,6 +2,8 @@
 
 #include <memory>
 
+#include "RuntimeVerificationStopPolicy.h"
+
 namespace GL_RUNTIME
 {
 	class RuntimeFrameClock;
@@ -22,8 +24,8 @@ namespace GL_RUNTIME
 		void resetRenderedFrameCount();
 		void incrementRenderedFrameCount();
 
-		bool& verificationCaptureWritten();
-		void resetVerificationCaptureWritten();
+		// M6: first/last capture slots of the frame-end capture schedule.
+		RuntimeVerificationCaptureState& verificationCaptureState();
 
 	private:
 		struct Impl;

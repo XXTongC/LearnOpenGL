@@ -34,6 +34,8 @@ namespace GL_RUNTIME
         std::vector<FrameBoundary> boundaries;
         bool workloadOk = true;
         bool capturedOk = false;
+        bool firstCaptureOk = false;
+        bool firstCaptureExpected = false;
         bool finished = false;
         bool result = true;
         bool timeCaseOk = true;
@@ -58,12 +60,14 @@ namespace GL_RUNTIME
         FrameVerificationRequest result;
         unsigned int modes = 0, ids = 0, fixtures = 0, executions = 0, samplings = 0, traces = 0;
         unsigned int timeCases = 0, outcomes = 0, sceneCases = 0, viewCases = 0, rhiCases = 0;
+        unsigned int uiCases = 0;
         bool otherVerification = false;
         bool traceVerification = false;
         bool timeVerification = false;
         bool sceneVerification = false;
         bool viewVerification = false;
         bool rhiVerification = false;
+        bool uiVerification = false;
         for (int index = 1; index < argc; ++index)
         {
             const std::string_view arg(argv[index]);
@@ -72,7 +76,7 @@ namespace GL_RUNTIME
                 || arg == "--render-sampling" || arg == "--frame-trace"
                 || arg == "--frame-time-case" || arg == "--frame-time-outcome"
                 || arg == "--frame-scene-case" || arg == "--frame-view-case"
-                || arg == "--frame-rhi-case")
+                || arg == "--frame-rhi-case" || arg == "--frame-ui-case")
             {
                 result.error = "Frame option requires a value";
                 continue;
@@ -88,6 +92,7 @@ namespace GL_RUNTIME
                     sceneVerification = false;
                     viewVerification = false;
                     rhiVerification = false;
+                    uiVerification = false;
                     result.mode = "baseline";
                 }
                 else if (arg == "--verify-frame-pipeline=trace")
@@ -97,6 +102,7 @@ namespace GL_RUNTIME
                     sceneVerification = false;
                     viewVerification = false;
                     rhiVerification = false;
+                    uiVerification = false;
                     result.mode = "trace";
                 }
                 else if (arg == "--verify-frame-pipeline=time")
@@ -106,6 +112,7 @@ namespace GL_RUNTIME
                     sceneVerification = false;
                     viewVerification = false;
                     rhiVerification = false;
+                    uiVerification = false;
                     result.mode = "time";
                 }
                 else if (arg == "--verify-frame-pipeline=scene")
@@ -115,6 +122,7 @@ namespace GL_RUNTIME
                     sceneVerification = true;
                     viewVerification = false;
                     rhiVerification = false;
+                    uiVerification = false;
                     result.mode = "scene";
                 }
                 else if (arg == "--verify-frame-pipeline=view")
@@ -124,6 +132,7 @@ namespace GL_RUNTIME
                     sceneVerification = false;
                     viewVerification = true;
                     rhiVerification = false;
+                    uiVerification = false;
                     result.mode = "view";
                 }
                 else if (arg == "--verify-frame-pipeline=rhi")
@@ -133,7 +142,18 @@ namespace GL_RUNTIME
                     sceneVerification = false;
                     viewVerification = false;
                     rhiVerification = true;
+                    uiVerification = false;
                     result.mode = "rhi";
+                }
+                else if (arg == "--verify-frame-pipeline=ui")
+                {
+                    traceVerification = false;
+                    timeVerification = false;
+                    sceneVerification = false;
+                    viewVerification = false;
+                    rhiVerification = false;
+                    uiVerification = true;
+                    result.mode = "ui";
                 }
                 else
                     result.error = "Unsupported frame verification mode";
@@ -197,15 +217,20 @@ namespace GL_RUNTIME
                 ++rhiCases;
                 result.rhiCase = std::string(arg.substr(17));
             }
+            else if (arg.starts_with("--frame-ui-case="))
+            {
+                ++uiCases;
+                result.uiCase = std::string(arg.substr(16));
+            }
             else if (arg.starts_with("--verify-") && !arg.starts_with("--verify-frame-limit="))
             {
                 otherVerification = true;
             }
         }
         if (modes > 1 || ids > 1 || fixtures > 1 || executions > 1 || samplings > 1 || traces > 1
-            || timeCases > 1 || outcomes > 1 || sceneCases > 1 || viewCases > 1 || rhiCases > 1)
+            || timeCases > 1 || outcomes > 1 || sceneCases > 1 || viewCases > 1 || rhiCases > 1 || uiCases > 1)
             result.error = "Duplicate frame option";
-        if (!result.active && (ids || fixtures || (traces && result.traceMode != "off") || timeCases || outcomes || sceneCases || viewCases || rhiCases))
+        if (!result.active && (ids || fixtures || (traces && result.traceMode != "off") || timeCases || outcomes || sceneCases || viewCases || rhiCases || uiCases))
             result.error = "Frame identity, fixture and trace require a frame verification mode";
         if (result.active)
         {
@@ -231,6 +256,8 @@ namespace GL_RUNTIME
                     result.error = "Frame view case requires --verify-frame-pipeline=view";
                 if (rhiCases != 0)
                     result.error = "Frame RHI case requires --verify-frame-pipeline=rhi";
+                if (uiCases != 0)
+                    result.error = "Frame UI case requires --verify-frame-pipeline=ui";
                 if (timeCases != 1 || (result.timeCase != "T04" && result.timeCase != "T05" && result.timeCase != "T06"))
                     result.error = "Time verification requires --frame-time-case=T04, T05 or T06";
                 if (result.timeCase == "T06")
@@ -255,6 +282,8 @@ namespace GL_RUNTIME
                     result.error = "Frame view case requires --verify-frame-pipeline=view";
                 if (rhiCases != 0)
                     result.error = "Frame RHI case requires --verify-frame-pipeline=rhi";
+                if (uiCases != 0)
+                    result.error = "Frame UI case requires --verify-frame-pipeline=ui";
                 if (sceneCases != 1 || (result.sceneCase != "T07" && result.sceneCase != "T08" && result.sceneCase != "T09"))
                     result.error = "Scene verification requires --frame-scene-case=T07, T08 or T09";
             }
@@ -268,6 +297,8 @@ namespace GL_RUNTIME
                     result.error = "Frame scene case requires --verify-frame-pipeline=scene";
                 if (rhiCases != 0)
                     result.error = "Frame RHI case requires --verify-frame-pipeline=rhi";
+                if (uiCases != 0)
+                    result.error = "Frame UI case requires --verify-frame-pipeline=ui";
                 if (viewCases != 1 || (result.viewCase != "T10" && result.viewCase != "T11"))
                     result.error = "View verification requires --frame-view-case=T10 or T11";
             }
@@ -283,6 +314,24 @@ namespace GL_RUNTIME
                     result.error = "Frame view case requires --verify-frame-pipeline=view";
 		if (rhiCases != 1 || (result.rhiCase != "T12" && result.rhiCase != "T13" && result.rhiCase != "T14"))
 			result.error = "RHI verification requires --frame-rhi-case=T12, T13 or T14";
+                if (uiCases != 0)
+                    result.error = "Frame UI case requires --verify-frame-pipeline=ui";
+            }
+            else if (uiVerification)
+            {
+                if (result.traceMode != "off")
+                    result.error = "Frame trace requires --verify-frame-pipeline=trace";
+                if (timeCases != 0 || outcomes != 0)
+                    result.error = "Frame time case requires --verify-frame-pipeline=time";
+                if (sceneCases != 0)
+                    result.error = "Frame scene case requires --verify-frame-pipeline=scene";
+                if (viewCases != 0)
+                    result.error = "Frame view case requires --verify-frame-pipeline=view";
+                if (rhiCases != 0)
+                    result.error = "Frame RHI case requires --verify-frame-pipeline=rhi";
+                // M6: T22 (UI packet freeze/draw) and T24 (capture/write-fail).
+                if (uiCases != 1 || (result.uiCase != "T22" && result.uiCase != "T24"))
+                    result.error = "UI verification requires --frame-ui-case=T22 or T24";
             }
             else
             {
@@ -294,6 +343,8 @@ namespace GL_RUNTIME
                     result.error = "Frame view case requires --verify-frame-pipeline=view";
                 if (rhiCases != 0)
                     result.error = "Frame RHI case requires --verify-frame-pipeline=rhi";
+                if (uiCases != 0)
+                    result.error = "Frame UI case requires --verify-frame-pipeline=ui";
                 if (traceVerification)
                 {
                     if (!traceModeActive(result.traceMode))
@@ -313,7 +364,7 @@ namespace GL_RUNTIME
 
     const char* RuntimeFramePipelineVerification::legacyMode(const FrameVerificationRequest& request)
     {
-        if (!request.active || !request.valid || request.mode == "time" || request.mode == "scene" || request.mode == "view" || request.mode == "rhi")
+        if (!request.active || !request.valid || request.mode == "time" || request.mode == "scene" || request.mode == "view" || request.mode == "rhi" || request.mode == "ui")
             return nullptr;
         return !traceModeActive(request.traceMode)
             && (request.fixture == "solar" || request.fixture == "solar-follow")
@@ -326,12 +377,17 @@ namespace GL_RUNTIME
         boundaries.clear();
         workloadOk = true;
         capturedOk = false;
+        firstCaptureOk = false;
         finished = false;
         result = true;
         timeCaseOk = true;
         timeCaseReported = false;
         pendingPoll = {};
         hasPendingPoll = false;
+        // M6: only baseline (T01) and cpu trace (T02) capture the first
+        // produced frame; gpu trace (T03) and time cases never do.
+        firstCaptureExpected = request.mode == "baseline"
+            || (request.mode == "trace" && request.traceMode == "cpu");
         if (traceModeActive(request.traceMode))
         {
             GL_FRAME::FrameTrace& trace = GL_FRAME::FrameTrace::instance();
@@ -351,6 +407,11 @@ namespace GL_RUNTIME
     void RuntimeFramePipelineVerification::reportCapture(bool passed)
     {
         capturedOk = passed;
+    }
+
+    void RuntimeFramePipelineVerification::reportFirstCapture(bool passed)
+    {
+        firstCaptureOk = passed;
     }
 
     bool RuntimeFramePipelineVerification::smoothSampling()
@@ -522,7 +583,8 @@ namespace GL_RUNTIME
             result = timeOk && workloadOk;
             return result;
         }
-        workloadOk &= capturedOk && boundaries.size() == expectedFrames;
+        workloadOk &= capturedOk && (firstCaptureOk || !firstCaptureExpected)
+            && boundaries.size() == expectedFrames;
         std::ofstream csv("out/frame-boundaries.csv", std::ios::trunc);
         csv << "frameId,beginNs,drawDoneNs,swapReturnedNs,intervalNs\n";
         Ns previousSwap = 0;
@@ -631,8 +693,25 @@ namespace GL_RUNTIME
                 lastBackOk = hasCapture && hasSwap && swapReason == "presents-final-frame"
                     && captureEnd <= swapBegin && capturedOk;
             }
+            // T02/first-back (M6): the first produced frame is captured from
+            // the back buffer before the swap that presents that same frame.
+            bool firstBackOk = false;
+            if (const auto first = trace.find(1))
+            {
+                bool hasCapture = false, hasSwap = false;
+                Ns captureEnd = 0, swapBegin = 0;
+                std::string swapReason;
+                for (const auto& span : first->spans)
+                {
+                    if (span.stage == GL_FRAME::TraceStage::Capture) { hasCapture = true; captureEnd = span.endNs; }
+                    if (span.stage == GL_FRAME::TraceStage::Swap) { hasSwap = true; swapBegin = span.beginNs; swapReason = span.waitReason; }
+                }
+                firstBackOk = hasCapture && hasSwap && swapReason == "presents-first-frame"
+                    && captureEnd <= swapBegin && firstCaptureOk;
+            }
+            std::cout << "FrameSubcheck id=T02 sub=first-back passed=" << (firstBackOk ? "yes" : "no") << '\n';
             std::cout << "FrameSubcheck id=T02 sub=last-back passed=" << (lastBackOk ? "yes" : "no") << '\n';
-            subOk = lastBackOk;
+            subOk = firstBackOk && lastBackOk;
         }
         const bool passed = workloadOk && traceOk && subOk;
         std::cout << "FrameCheck id=" << (current.traceMode == "gpu" ? "T03" : "T02")

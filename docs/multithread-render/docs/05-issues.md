@@ -109,3 +109,14 @@
 | M5-18 | 构建报 `error C2672: 'GateInvoke<...>::call': no matching overloaded function found`（`glClearColor` 等） | 转发引用模板把 `NULL`/整数字面量推成 `int` 等非指针类型，而 glad 参数为 `const GLint*`/`GLfloat` | 生成器改为 `GateInvoke<R(*)(P...)>`，参数类型直接取自 glad 原型（`R = decltype(&glad_glX)`）；重建通过 |
 | M5-19 | 迁移后 `gl_disposition.csv` 仍显示 `audited 12 / sync-only 984` | B1–B3 未改写成 Commands，仅加了强制包含闸门 | 修订归属口径（D14）：`gl_disposition.ps1` 加 `-M5d` 开关，`audited 829 / sync-only 167 / 误报 0`；备份 M5c 结果；同步更新 06/08 与 M5d 记录 |
 | M5-20 | T14 原要求 18 子断言，新增 `owner-gate` 后证据自测计数不符 | `rhi_evidence.psm1` 必填列表与 `test_rhi_evidence.ps1` 计数未更新 | f56 更新必填列表（19）与自测（19）；重新 `-EvidenceOnly` 通过；`lead-m5d-rhi-release`/`-debug` T14 19 子项全 yes |
+
+## 本轮问题记录（M6）
+
+| 编号 | 现象 | 根因 | 处理与复核 |
+|---|---|---|---|
+| M6-1 | 首次 T02 跑 `TraceOffMismatch`：`outside-badge=1305`，差异落在图像下部 y 697–713 | `writePpm` 与 `captureDefaultFramebuffer` 各翻转一次（capture 已把 GL 自下而上像素翻成 top-down，`writePpm` 又倒序写并误称 PPM 底行在前）→ 两图整体上下颠倒、badge 落到下部 | `writePpm` 改为行 0..h-1 正序写（PPM 自上而下）；重跑 T02 `captureDiffPixels=1305`、`captureDiffBBox=[8,6,84,22]`、`badgeOnly=true`、`identical-except-badge` |
+| M6-2 | T03 trace gpu `ProcessFailure` exit 1（`T03/mixed-clock` 通过但 `FrameCheck id=T03 passed=no`） | `finish()` 无条件要求 `firstCaptureOk`；T03 为 gpu trace，不产生首帧捕获 | `RuntimeFramePipelineVerification` 增 `firstCaptureExpected`（baseline 或 trace+cpu 为 true；trace+gpu 为 false），`finish` 仅在该值下要求首帧捕获；T03 通过 |
+| M6-3 | T01 baseline exit 1：`Runtime verification capture failed: GL readback error for out/solar_system_belt_timing_verification.ppm`；首帧捕获文件缺失 | ① 旧 capture 不检查 `glGetError`，新校验读回撞到渲染路径残留 GL 错误；② solar 夹具走 legacy `--verify-solar-system-belt-timing` 分支，`captureFirstFrame` 只在非 legacy 分支设置 | ① 读回前 `while (glGetError() != GL_NO_ERROR) {}` drain，读回后仍检查并返回 `gl-error`；② `RuntimeVerificationArgs` 把 `captureFirstFrame = mode=="baseline" || (mode=="trace" && traceMode=="cpu")` 移到 legacy 分支之后统一设置；T01 通过并写出首/末帧两个捕获文件 |
+| M6-4 | T24 首次 `-Subcases T24/write-fail`：`Frame verification MissingSubcheck - MissingSubcheck: write-fail` | 驱动把 subcase 名 `write-fail` 当作必填 subcheck 名（应为 4 个 `write-fail-*`） | `Invoke-UiCase` 对 T24 用 `Get-FrameUiRequiredSubchecks -CaseId T24`；manifest.subcheck 仍记 `T24/write-fail`；完善 `-Subcases` 语义：不带 `-Cases` 只跑拥有该子例的 case，`-Modes ui` 下 T24 仅经 `-Subcases T24/write-fail` 运行，`-Cases T24` 明确拒绝，`T24/full` 为 Unknown subcase；负例日志 `driver_neg_full_t24.log`、`driver_neg_badsub.log`、`driver_neg_modes_sub.log` |
+| M6-5 | `RuntimeCaptureVerification.cpp` 构建警告 `C4005: 'APIENTRY': macro redefinition` | `GlOwnerGate.h` 强制包含先引入 glad（定义 `APIENTRY`），`<windows.h>`→`winnt.h` 重新定义 | 该文件在 `#include <windows.h>` 前 `#ifdef APIENTRY #undef APIENTRY #endif`；重建干净 |
+

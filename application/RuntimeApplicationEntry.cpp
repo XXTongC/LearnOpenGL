@@ -11,6 +11,8 @@
 #include "RuntimeFrameViewVerification.h"
 #include "RuntimeRhiVerification.h"
 #include "RuntimeRhiOwnerVerification.h"
+#include "RuntimeUiVerification.h"
+#include "RuntimeCaptureVerification.h"
 #include "../tools/Logger/LogManager.h"
 #include <iostream>
 
@@ -62,6 +64,17 @@ namespace GL_RUNTIME
 				}
 				const std::string rhiCase = frameVerification.rhiCase == "T12" ? "invalid" : "retire";
 				const bool passed = runFrameRhiVerification(rhiCase, frameVerification.runId);
+				return passed ? 0 : 1;
+			}
+			if (frameVerification.mode == "ui")
+			{
+				// M6 T22: UI packet freeze/draw verification (real GLFW window +
+				// ImGui + GlUiDraw on the owner thread). M6 T24 "write-fail"
+				// subcase: capture writer failure and capture schedule policy
+				// (pure CPU, no window, no GL).
+				const bool passed = frameVerification.uiCase == "T24"
+					? runFrameCaptureVerification("write-fail", frameVerification.runId)
+					: runFrameUiVerification(frameVerification.uiCase, frameVerification.runId);
 				return passed ? 0 : 1;
 			}
 			if ((frameVerification.fixture == "editor" || frameVerification.fixture == "pressure")

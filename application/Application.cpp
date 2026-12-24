@@ -4,6 +4,7 @@
 #include "framework/texture.h"
 #include <iostream>
 #include "tools/Logger/LogManager.h"
+#include "RuntimeGuiHost.h"
 
 //几个静态函数的实现
 //初始化静态函数的实现
@@ -151,6 +152,9 @@ void GL_APPLICATION::Application::swapBuffers()
 }
 void GL_APPLICATION::Application::destroy()
 {
+	// M6: release the owner-side UI drawer (program/buffers/font atlases) before
+	// the framework texture cache and the GL context go away.
+	GL_RUNTIME::RuntimeGuiHost::shutdown();
 	GLframework::Texture::releaseCache();
 	glfwTerminate();
 }

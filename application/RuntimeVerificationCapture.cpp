@@ -1,5 +1,6 @@
 #include "RuntimeVerificationCapture.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -17,36 +18,117 @@ namespace
 		LogInfo(message);
 	}
 
-	void writePpmRows(
-		std::ofstream& output,
-		const std::vector<unsigned char>& pixels,
-		unsigned int width,
-		unsigned int height
-	)
+	std::string ppmHeader(unsigned int width, unsigned int height)
 	{
-		const auto rowStride = static_cast<std::streamsize>(width * 3);
-		for (int row = static_cast<int>(height) - 1; row >= 0; --row)
-		{
-			const auto rowOffset = static_cast<std::streamoff>(row) * rowStride;
-			output.write(
-				reinterpret_cast<const char*>(pixels.data() + rowOffset),
-				rowStride
-			);
-		}
+		return "P6\n" + std::to_string(width) + ' ' + std::to_string(height) + "\n255\n";
 	}
 }
 
 namespace GL_RUNTIME
 {
-	bool RuntimeVerificationCapture::captureDefaultFramebuffer(
+	CaptureWriteResult RuntimeVerificationCapture::writePpm(
+		const std::string& path,
+		unsigned int width,
+		unsigned int height,
+		const std::vector<unsigned char>& rgbTopDown
+	)
+	{
+		CaptureWriteResult result{};
+		if (path.empty() || width == 0 || height == 0
+			|| rgbTopDown.size() != static_cast<std::size_t>(width) * height * 3)
+		{
+			result.error = "invalid-arguments";
+			reportLine("Runtime verification capture failed: invalid arguments for " + path);
+			return result;
+		}
+
+		const std::filesystem::path capturePath{ path };
+		const auto parentPath = capturePath.parent_path();
+		if (!parentPath.empty())
+		{
+			std::error_code error{};
+			std::filesystem::create_directories(parentPath, error);
+			if (error)
+			{
+				result.error = "create-dir-failed";
+				reportLine("Runtime verification capture failed: cannot create " + parentPath.string());
+				return result;
+			}
+		}
+
+		const std::string header = ppmHeader(width, height);
+		const std::uint64_t expectedSize =
+			static_cast<std::uint64_t>(header.size())
+			+ static_cast<std::uint64_t>(width) * height * 3;
+
+		std::ofstream output(path, std::ios::binary | std::ios::trunc);
+		if (!output.is_open())
+		{
+			result.error = "open-failed";
+			reportLine("Runtime verification capture failed: cannot write " + path);
+			return result;
+		}
+
+		output.write(header.data(), static_cast<std::streamsize>(header.size()));
+		const auto rowStride = static_cast<std::streamsize>(width * 3);
+		for (unsigned int row = 0; row < height; ++row)
+		{
+			// rgbTopDown row 0 is the top row and PPM stores rows top-down,
+			// so rows are written in order (captureDefaultFramebuffer already
+			// flipped the GL bottom-up readback into top-down order).
+			const auto rowOffset = static_cast<std::size_t>(row) * static_cast<std::size_t>(rowStride);
+			output.write(
+				reinterpret_cast<const char*>(rgbTopDown.data() + rowOffset),
+				rowStride
+			);
+		}
+		if (!output.good())
+		{
+			result.error = "write-failed";
+			reportLine("Runtime verification capture failed: write error for " + path);
+			return result;
+		}
+		output.flush();
+		if (!output.good())
+		{
+			result.error = "flush-failed";
+			reportLine("Runtime verification capture failed: flush error for " + path);
+			return result;
+		}
+		output.close();
+		if (output.fail())
+		{
+			result.error = "close-failed";
+			reportLine("Runtime verification capture failed: close error for " + path);
+			return result;
+		}
+
+		std::error_code sizeError{};
+		const auto actualSize = std::filesystem::file_size(capturePath, sizeError);
+		if (sizeError || static_cast<std::uint64_t>(actualSize) != expectedSize)
+		{
+			result.error = "size-mismatch";
+			reportLine("Runtime verification capture failed: size mismatch for " + path);
+			return result;
+		}
+
+		result.ok = true;
+		result.bytes = expectedSize;
+		reportLine("Runtime verification capture written: " + path);
+		return result;
+	}
+
+	CaptureWriteResult RuntimeVerificationCapture::captureDefaultFramebuffer(
 		const std::string& path,
 		unsigned int width,
 		unsigned int height
 	)
 	{
+		CaptureWriteResult result{};
 		if (width == 0 || height == 0 || path.empty())
 		{
-			return false;
+			result.error = "invalid-arguments";
+			return result;
 		}
 
 		std::vector<unsigned char> pixels(static_cast<std::size_t>(width) * height * 3);
@@ -61,34 +143,32 @@ namespace GL_RUNTIME
 					+ " / vendor: " + (vendorName ? vendorName : "?"));
 			}
 		}
+		// Only an error raised by the readback itself should fail the capture.
+		// Drain any error state left behind by earlier rendering (for example
+		// GPU timing queries) before issuing the readback calls.
+		while (glGetError() != GL_NO_ERROR)
+		{
+		}
 		GL_CALL(glBindFramebuffer(GL_FRAMEBUFFER, 0));
 		GL_CALL(glPixelStorei(GL_PACK_ALIGNMENT, 1));
 		GL_CALL(glReadBuffer(GL_BACK));
 		GL_CALL(glReadPixels(0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, pixels.data()));
-
-		const std::filesystem::path capturePath{ path };
-		const auto parentPath = capturePath.parent_path();
-		if (!parentPath.empty())
+		const GLenum glError = glGetError();
+		if (glError != GL_NO_ERROR)
 		{
-			std::error_code error{};
-			std::filesystem::create_directories(parentPath, error);
-			if (error)
-			{
-				reportLine("Runtime verification capture failed: cannot create " + parentPath.string());
-				return false;
-			}
+			result.error = "gl-error";
+			reportLine("Runtime verification capture failed: GL readback error for " + path);
+			return result;
 		}
 
-		std::ofstream output(path, std::ios::binary | std::ios::trunc);
-		if (!output)
+		// GL row 0 is the bottom row; writePpm expects top-down rows.
+		std::vector<unsigned char> topDown(pixels.size());
+		const std::size_t rowBytes = static_cast<std::size_t>(width) * 3;
+		for (unsigned int row = 0; row < height; ++row)
 		{
-			reportLine("Runtime verification capture failed: cannot write " + path);
-			return false;
+			const std::size_t sourceRow = static_cast<std::size_t>(height - 1 - row);
+			std::copy_n(pixels.data() + sourceRow * rowBytes, rowBytes, topDown.data() + static_cast<std::size_t>(row) * rowBytes);
 		}
-
-		output << "P6\n" << width << ' ' << height << "\n255\n";
-		writePpmRows(output, pixels, width, height);
-		reportLine("Runtime verification capture written: " + path);
-		return true;
+		return writePpm(path, width, height, topDown);
 	}
 }

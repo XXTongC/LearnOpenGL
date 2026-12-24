@@ -2,16 +2,16 @@
 # Every function is pure: it reads files/stdout and returns
 # [pscustomobject]@{ Code = 'Ok' | '<FailureCode>'; Detail = '...' }.
 #
-# M1 keeps the legacy presentation order: iteration k runs Poll(k) -> Swap(k-1) -> World(k)..Receipt(k),
-# and the stop branch runs Swap(N). Swap(k) belongs to the displayed frame k and is recorded in frame k's
-# CSV block (rows: Poll..Receipt, [Capture on the last frame], Swap) with waitReason
-# "presents-previous-frame" (or "presents-final-frame" for the stop-branch swap; non-empty is required).
-# Time may interleave across frames: Poll(k+1) starts before Swap(k) begins, while InputBatch(k+1)
-# starts after Swap(k) ends. The cross-frame rules enforced below are:
-#   Poll(k+1).begin >= Receipt(k).end
-#   first non-Poll span of frame k+1 .begin >= Swap(k).end
-#   Poll(k+1).begin <= Swap(k).begin   (Swap(k) presents the previous frame after the next poll)
-#   Swap(k).begin >= Receipt(k).end    (last frame: Swap(N).begin >= Capture(N).end)
+# M6 frame-end order: each frame k owns every span it produces and ends with its own Swap(k):
+#   Poll(k) .. InputBatch(k) .. World(k) .. Extract(k) .. Publish(k) .. Prepare(k) .. UI(k) .. Receipt(k)
+#   [Capture(k)] Swap(k)
+# Swap(k) happens at the end of frame k, after Receipt(k) and after Capture(k) when frame k is captured.
+# Captured frames: T02 captures frame 1 and the last frame; T03 captures the last frame only.
+# Every span of frame k+1 starts after Swap(k) returned. The cross-frame rules enforced below are:
+#   Poll(k).begin >= Receipt(k-1).end
+#   first non-Poll span of frame k .begin >= Swap(k-1).end
+#   Poll(k).begin >= Swap(k-1).end      (the next frame starts only after the previous swap returned)
+#   Swap(k).begin >= Receipt(k).end     (and >= Capture(k).end when frame k is captured)
 # Frame 1's first span is Poll and is the earliest span of the run.
 
 function ConvertTo-TraceTokenMap {
@@ -243,16 +243,18 @@ function Test-FrameTraceCsv {
         }
         $captureCount = 0
         if ($state.Stages.ContainsKey('Capture')) { $captureCount = $state.Stages['Capture'] }
-        if ($frame -eq $ExpectedFrames) {
+        # M6: T02 captures frame 1 and the last frame before swapping; T03 captures the last frame only.
+        $needsCapture = ($frame -eq $ExpectedFrames) -or ($CaseId -ceq 'T02' -and $frame -eq 1)
+        if ($needsCapture) {
             if ($captureCount -ne 1) { return (Result 'TraceCapture' "frame=$frame count=$captureCount") }
             if ($state.CaptureEnd -gt $state.SwapBegin) { return (Result 'TraceCaptureOrder' "frame=$frame") }
         } elseif ($captureCount -ne 0) {
             return (Result 'TraceCapture' "frame=$frame unexpected")
         }
-        # Swap(k) presents frame k and is recorded in frame k's block; it may only start after the
-        # frame's own work (and after the last frame's capture) has finished.
+        # Swap(k) is frame k's own frame-end swap; it starts after Receipt(k) (and after Capture(k)
+        # when frame k is captured).
         $swapFloor = $state.ReceiptEnd
-        if ($frame -eq $ExpectedFrames) { $swapFloor = $state.CaptureEnd }
+        if ($state.CaptureEnd -gt $swapFloor) { $swapFloor = $state.CaptureEnd }
         if ($state.SwapBegin -lt $swapFloor) { return (Result 'TraceSwapOrder' "frame=$frame") }
         if ($CaseId -ceq 'T03') {
             if (!$state.HasVfx) { return (Result 'TraceGpuPass' "frame=$frame missing VFX") }
@@ -260,11 +262,11 @@ function Test-FrameTraceCsv {
         }
         if ($frame -ge 2) {
             $previous = $frames["$($frame - 1)"]
-            # Poll(k) starts after Receipt(k-1) and before Swap(k-1) begins; the rest of frame k
-            # starts only after Swap(k-1) (presenting frame k-1) has finished.
+            # Frame k only starts after Swap(k-1) returned: Poll(k) and every other span begin at or
+            # after the previous swap end; Poll(k) also cannot precede Receipt(k-1).
             if ($state.PollBegin -lt $previous.ReceiptEnd) { return (Result 'TracePollOrder' "frame=$frame") }
             if ($state.FirstNonPollBegin -lt $previous.SwapEnd) { return (Result 'TraceFrameOverlap' "frame=$frame") }
-            if ($state.PollBegin -gt $previous.SwapBegin) { return (Result 'TraceSwapPollOrder' "frame=$frame") }
+            if ($state.PollBegin -lt $previous.SwapEnd) { return (Result 'TraceSwapPollOrder' "frame=$frame") }
         }
     }
 

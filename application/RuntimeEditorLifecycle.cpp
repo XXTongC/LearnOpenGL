@@ -20,6 +20,7 @@
 #include "../renderer/RendererFrameStats.h"
 #include "../renderer/renderer.h"
 #include "../tools/Logger/LogManager.h"
+#include "../engine/frame/FrameTrace.h"
 
 #include "../third_party/GLFW/glfw3.h"
 #include "../third_party/imgui/imgui.h"
@@ -565,6 +566,11 @@ namespace GL_RUNTIME
 				gpuSourceFrameId = static_cast<unsigned int>(
 					renderer->getLastFrameStats().rendererGpuSourceFrameId);
 			}
+			// M6: the UI frame is frozen into a UiPacket by the platform half
+			// and drawn through GlUiDraw by the owner half; the CPU frame id
+			// flows into the packet and the trace debug badge.
+			const std::uint64_t frameId = static_cast<std::uint64_t>(
+				GL_FRAME::FrameTrace::instance().currentFrameId());
 			RuntimeGuiHost::renderFrame({
 				config.window,
 				[&context, &state, config]()
@@ -665,7 +671,8 @@ namespace GL_RUNTIME
 					// the next frames picks against exactly these matrices.
 					captureDisplayedPickFrame(context, state, inputRouter, config.window);
 				},
-				gpuSourceFrameId
+				gpuSourceFrameId,
+				frameId
 			});
 		};
 		return callbacks;

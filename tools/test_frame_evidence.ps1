@@ -73,34 +73,31 @@ try {
     function New-TraceRows([string]$CaseId, [int]$Frames) {
         $rows = [System.Collections.Generic.List[string]]::new()
         $rows.Add($traceHeader)
-        # M1 keeps the legacy presentation order: iteration k runs Poll(k) -> Swap(k-1) -> World(k)..Receipt(k),
-        # and the stop branch runs Swap(N). Swap(k) belongs to the displayed frame k and is written in frame k's
-        # block, but its timestamps sit after Poll(k+1) began. Rows stay grouped by frameId.
+        # M6 frame-end order: every frame k ends with its own Swap(k), after Receipt(k) and after
+        # Capture(k) when frame k is captured. The next frame only starts after Swap(k) returned.
+        # T02 captures frame 1 and the last frame; T03 captures the last frame only.
         [long]$pollBegin = 1000000
         $spans = 0; $gpu = 0; $ready = 0; $missing = 0
         for ($frame = 1; $frame -le $Frames; ++$frame) {
             [long]$cursor = $pollBegin
             $stages = @('Poll', 'InputBatch', 'World', 'Extract', 'Publish', 'Prepare', 'UI', 'Receipt')
-            if ($frame -eq $Frames) { $stages += 'Capture' }
+            if ($frame -eq $Frames -or ($CaseId -eq 'T02' -and $frame -eq 1)) { $stages += 'Capture' }
             foreach ($stage in $stages) {
                 $begin = $cursor; $cursor += 100; $end = $cursor; $cursor += 10
                 $rows.Add((@($traceRun, $frame, 1, $stage, 'main', $begin, $end, '', '', '', '', '', '', '') -join ','))
                 $spans++
             }
-            [long]$nextPoll = 0
-            [long]$swapBegin = 0
-            [long]$swapEnd = 0
-            $swapReason = 'presents-previous-frame'
+            [long]$swapBegin = $cursor + 5
+            [long]$swapEnd = $swapBegin + 100
+            $swapReason = 'presents-frame'
             if ($frame -eq $Frames) {
-                $swapBegin = $cursor + 5; $swapEnd = $swapBegin + 100
                 $swapReason = 'presents-final-frame'
-            } else {
-                $nextPoll = $cursor + 10
-                $swapBegin = $nextPoll + 5; $swapEnd = $swapBegin + 100
+            } elseif ($CaseId -eq 'T02' -and $frame -eq 1) {
+                $swapReason = 'presents-first-frame'
             }
             $rows.Add((@($traceRun, $frame, 1, 'Swap', 'main', $swapBegin, $swapEnd, $swapReason, '', '', [string]$swapEnd, '', '', '') -join ','))
             $spans++
-            $pollBegin = $nextPoll
+            $pollBegin = $swapEnd + 10
             if ($CaseId -eq 'T03') {
                 $passes = @('BeginFrame', 'ShadowMaps', 'PBRShadowAtlas', 'PBRDepthPrepass', 'LegacyOpaqueScene', 'PBROpaqueScene', 'LegacyTransparentScene', 'PBRTransparentScene', 'VFX')
                 foreach ($pass in $passes) {
@@ -201,17 +198,16 @@ try {
     Set-TraceField $m $swapIndex 10 ([string]([long]$fields[6] + 1))
     Write-TraceCsv $m
     Check-TraceCsv 't02-display-time' 'T02' 4 'TraceDisplayTime'
-    # Cross-frame timing model: Poll(k+1) starts before Swap(k) begins, and the rest of frame k+1 only
-    # starts after Swap(k) finished. Swap(k) presents frame k and may not start before Receipt(k)/Capture(k).
+    # M6 frame-end order: Swap(k) is the last span of frame k, and frame k+1 only starts after Swap(k)
+    # returned. Swap(k) itself may not start before Receipt(k) (or Capture(k) on a captured frame).
     $m = Copy-TraceRows $t02.Lines
     $swapIndex = Find-TraceRow $m "$traceRun,1,1,Swap,*"
-    $receiptIndex = Find-TraceRow $m "$traceRun,1,1,Receipt,*"
-    $receiptFields = $m[$receiptIndex] -split ','
-    $oldSwap = $m[$swapIndex] -split ','
-    $earlyBegin = [long]$receiptFields[6] + 1
-    Set-TraceField $m $swapIndex 5 ([string]$earlyBegin)
-    Set-TraceField $m $swapIndex 6 ([string]($earlyBegin + 4))
-    Set-TraceField $m $swapIndex 10 ([string]($earlyBegin + 4))
+    $pollIndex = Find-TraceRow $m "$traceRun,2,1,Poll,*"
+    $pollFields = $m[$pollIndex] -split ','
+    $lateBegin = [long]$pollFields[5] - 5
+    Set-TraceField $m $swapIndex 5 ([string]$lateBegin)
+    Set-TraceField $m $swapIndex 6 ([string]($lateBegin + 10))
+    Set-TraceField $m $swapIndex 10 ([string]($lateBegin + 10))
     Write-TraceCsv $m
     Check-TraceCsv 't02-swap-before-poll' 'T02' 4 'TraceSwapPollOrder'
     $m = Copy-TraceRows $t02.Lines
@@ -219,18 +215,21 @@ try {
     $receiptIndex = Find-TraceRow $m "$traceRun,1,1,Receipt,*"
     $receiptFields = $m[$receiptIndex] -split ','
     Set-TraceField $m $pollIndex 5 ([string]([long]$receiptFields[6] - 5))
+    Set-TraceField $m $pollIndex 6 ([string]([long]$receiptFields[6] + 5))
     Write-TraceCsv $m
     Check-TraceCsv 't02-poll-before-receipt' 'T02' 4 'TracePollOrder'
     $m = Copy-TraceRows $t02.Lines
+    $pollIndex = Find-TraceRow $m "$traceRun,2,1,Poll,*"
     $inputIndex = Find-TraceRow $m "$traceRun,2,1,InputBatch,*"
     $swapIndex = Find-TraceRow $m "$traceRun,1,1,Swap,*"
     $swapFields = $m[$swapIndex] -split ','
-    Set-TraceField $m $inputIndex 5 ([string]([long]$swapFields[6] - 5))
+    Set-TraceField $m $pollIndex 5 ([string]([long]$swapFields[6] - 5))
+    Set-TraceField $m $inputIndex 5 ([string]([long]$swapFields[6] - 1))
     Write-TraceCsv $m
     Check-TraceCsv 't02-input-before-swap' 'T02' 4 'TraceFrameOverlap'
     $m = Copy-TraceRows $t02.Lines
-    $swapIndex = Find-TraceRow $m "$traceRun,1,1,Swap,*"
-    $receiptIndex = Find-TraceRow $m "$traceRun,1,1,Receipt,*"
+    $swapIndex = Find-TraceRow $m "$traceRun,2,1,Swap,*"
+    $receiptIndex = Find-TraceRow $m "$traceRun,2,1,Receipt,*"
     $receiptFields = $m[$receiptIndex] -split ','
     $lateBegin = [long]$receiptFields[6] - 10
     Set-TraceField $m $swapIndex 5 ([string]$lateBegin)
@@ -238,6 +237,21 @@ try {
     Set-TraceField $m $swapIndex 10 ([string]($lateBegin + 5))
     Write-TraceCsv $m
     Check-TraceCsv 't02-swap-before-receipt' 'T02' 4 'TraceSwapOrder'
+    # M6 first-frame capture: frame 1 is captured before its own swap and only frame 1 and the last frame
+    # carry a Capture span.
+    $m = Copy-TraceRows $t02.Lines
+    Write-TraceCsv (Remove-TraceRows $m "$traceRun,1,1,Capture,*")
+    Check-TraceCsv 't02-missing-first-capture' 'T02' 4 'TraceCapture'
+    $m = Copy-TraceRows $t02.Lines
+    $captureIndex = Find-TraceRow $m "$traceRun,1,1,Capture,*"
+    $swapIndex = Find-TraceRow $m "$traceRun,1,1,Swap,*"
+    $swapFields = $m[$swapIndex] -split ','
+    Set-TraceField $m $captureIndex 6 ([string]([long]$swapFields[5] + 10))
+    Write-TraceCsv $m
+    Check-TraceCsv 't02-first-capture-order' 'T02' 4 'TraceCaptureOrder'
+    $m = Copy-TraceRows $t02.Lines
+    Write-TraceCsv (Remove-TraceRows $m "$traceRun,4,1,Capture,*")
+    Check-TraceCsv 't02-missing-last-capture' 'T02' 4 'TraceCapture'
     $m = Copy-TraceRows $t02.Lines
     $swapIndex = Find-TraceRow $m "$traceRun,1,1,Swap,*"
     Set-TraceField $m $swapIndex 7 ''
@@ -332,6 +346,13 @@ try {
     Set-TraceField $m $readyIndex 12 'Pending'
     Write-TraceCsv $m
     Check-TraceCsv 't03-bad-status' 'T03' 4 'TraceGpuStatus'
+    $m = Copy-TraceRows $t03.Lines
+    $receiptIndex = Find-TraceRow $m "$traceRun,1,1,Receipt,*"
+    $receiptFields = $m[$receiptIndex] -split ','
+    $earlyCapture = @($traceRun, 1, 1, 'Capture', 'main', $receiptFields[6], ([long]$receiptFields[6] + 10), '', '', '', '', '', '', '') -join ','
+    $m.Insert($receiptIndex + 1, $earlyCapture)
+    Write-TraceCsv $m
+    Check-TraceCsv 't03-first-capture' 'T03' 4 'TraceCapture'
     Write-TraceCsv $t03.Lines
     Check-TraceCsv 't03-as-t02' 'T02' 4 'TraceUnexpectedGpu'
 

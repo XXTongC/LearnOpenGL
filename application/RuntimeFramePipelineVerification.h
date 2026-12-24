@@ -23,6 +23,8 @@ namespace GL_RUNTIME
         std::string viewCase;
 // M5 RHI verification: T12 | T13 | T14 (--frame-rhi-case=).
 std::string rhiCase;
+        // M6 UI verification: T22 | T24 (--frame-ui-case=).
+        std::string uiCase;
         // T06 outcome: impact | escape.
         std::string frameTimeOutcome{ "impact" };
         // C01: --frame-trace=off|cpu|gpu. "off" is the default; trace
@@ -66,5 +68,7 @@ std::string rhiCase;
         static void onSwap(unsigned int frameId);
         static bool finish(unsigned int expectedFrames);
         static void reportCapture(bool passed);
+        // M6: result of the first-frame capture slot (T01/T02 first-back).
+        static void reportFirstCapture(bool passed);
     };
 }

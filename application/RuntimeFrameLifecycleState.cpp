@@ -8,7 +8,7 @@ namespace GL_RUNTIME
 	{
 		RuntimeFrameClock frameClock{};
 		int renderedFrameCount{ 0 };
-		bool verificationCaptureWritten{ false };
+		RuntimeVerificationCaptureState verificationCaptureState{};
 	};
 
 	RuntimeFrameLifecycleState::RuntimeFrameLifecycleState()
@@ -43,13 +43,8 @@ namespace GL_RUNTIME
 		++mImpl->renderedFrameCount;
 	}
 
-	bool& RuntimeFrameLifecycleState::verificationCaptureWritten()
+	RuntimeVerificationCaptureState& RuntimeFrameLifecycleState::verificationCaptureState()
 	{
-		return mImpl->verificationCaptureWritten;
-	}
-
-	void RuntimeFrameLifecycleState::resetVerificationCaptureWritten()
-	{
-		mImpl->verificationCaptureWritten = false;
+		return mImpl->verificationCaptureState;
 	}
 }

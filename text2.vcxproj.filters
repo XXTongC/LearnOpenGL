@@ -630,6 +630,15 @@
     <ClCompile Include="application\RuntimeGuiHost.cpp">
       <Filter>cppfile\Application</Filter>
     </ClCompile>
+    <ClCompile Include="application\RuntimeUiPacket.cpp">
+      <Filter>cppfile\Application</Filter>
+    </ClCompile>
+    <ClCompile Include="application\RuntimeUiVerification.cpp">
+      <Filter>cppfile\Application</Filter>
+    </ClCompile>
+    <ClCompile Include="application\RuntimeCaptureVerification.cpp">
+      <Filter>cppfile\Application</Filter>
+    </ClCompile>
     <ClCompile Include="application\RuntimeInputController.cpp">
       <Filter>cppfile\Application</Filter>
     </ClCompile>
@@ -961,6 +970,9 @@
       <Filter>cppfile\GLframework\renderer</Filter>
     </ClCompile>
     <ClCompile Include="renderer\rhi\gl\GlExecutor.cpp">
+      <Filter>cppfile\GLframework\renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="renderer\rhi\gl\GlUiDraw.cpp">
       <Filter>cppfile\GLframework\renderer</Filter>
     </ClCompile>
     <ClCompile Include="renderer\RendererFramePassProfile.cpp">
@@ -1742,6 +1754,15 @@
     <ClInclude Include="application\RuntimeGuiHostTypes.h">
       <Filter>include\Application</Filter>
     </ClInclude>
+    <ClInclude Include="application\RuntimeUiPacket.h">
+      <Filter>include\Application</Filter>
+    </ClInclude>
+    <ClInclude Include="application\RuntimeUiVerification.h">
+      <Filter>include\Application</Filter>
+    </ClInclude>
+    <ClInclude Include="application\RuntimeCaptureVerification.h">
+      <Filter>include\Application</Filter>
+    </ClInclude>
     <ClInclude Include="application\RuntimeInputController.h">
       <Filter>include\Application</Filter>
     </ClInclude>
@@ -1971,6 +1992,9 @@
       <Filter>include\GLframework\renderer</Filter>
     </ClInclude>
     <ClInclude Include="renderer\rhi\gl\GlOwnerGate.h">
+      <Filter>include\GLframework\renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="renderer\rhi\gl\GlUiDraw.h">
       <Filter>include\GLframework\renderer</Filter>
     </ClInclude>
     <ClInclude Include="renderer\ShadowRenderStats.h">

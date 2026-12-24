@@ -14,6 +14,7 @@ namespace GLengine
 namespace GL_RUNTIME
 {
 	struct RuntimeVerificationConfig;
+	struct RuntimeVerificationCaptureState;
 
 	class RuntimeVerificationFrameCaptureLifecycle
 	{
@@ -26,7 +27,7 @@ namespace GL_RUNTIME
 			unsigned int framebufferWidth,
 			unsigned int framebufferHeight,
 			int renderedFrameCount,
-			bool& captureWritten
+			RuntimeVerificationCaptureState& captureState
 		);
 	};
 }
