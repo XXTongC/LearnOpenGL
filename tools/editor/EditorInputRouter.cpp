@@ -29,6 +29,13 @@ namespace GL_EDITOR
 		mInputQuarantined = false;
 		mInputQuarantineReason.clear();
 		mQuarantinedInputCount = 0;
+		// M9 (P1-01): clear every gesture field, including the counter.
+		mGestureFrame = {};
+		mGestureId = 0;
+		mGestureCounter = 0;
+		mGestureActive = false;
+		mGestureInvalidReason.clear();
+		mPendingEvents.clear();
 	}
 
 	void EditorInputRouter::setCaptureState(const EditorInputCaptureState& capture)
@@ -53,9 +60,13 @@ namespace GL_EDITOR
 
 	void EditorInputRouter::capturePickFrame(const PickFrame& frame)
 	{
-		const EditorRect& rect = mPickFrame.contentRect;
-		if (mBoxArmed && (!frame.valid || frame.documentGeneration != mPickFrame.documentGeneration
-			|| frame.contentKey != mPickFrame.contentKey || frame.dpiScale != mPickFrame.dpiScale
+		// M9 (P1-01): a gesture keeps the frame snapshot taken at press time.
+		// Layout changes are compared against that snapshot, never against a
+		// frame that arrived after the press.
+		const PickFrame& anchor = mGestureActive ? mGestureFrame : mPickFrame;
+		const EditorRect& rect = anchor.contentRect;
+		if (mBoxArmed && (!frame.valid || frame.documentGeneration != anchor.documentGeneration
+			|| frame.contentKey != anchor.contentKey || frame.dpiScale != anchor.dpiScale
 			|| frame.contentRect.x != rect.x || frame.contentRect.y != rect.y
 			|| frame.contentRect.width != rect.width || frame.contentRect.height != rect.height))
 		{
@@ -69,6 +80,12 @@ namespace GL_EDITOR
 	{
 		if (mState == EditorInputRouterState::PendingClick || mState == EditorInputRouterState::BoxDrag)
 			cancel(reason);
+		if (mGestureActive)
+		{
+			// The gesture snapshot itself stays untouched; only the reason is
+			// recorded (a camera drag keeps its snapshot ticket to the end).
+			mGestureInvalidReason = reason;
+		}
 		mPickFrame.valid = false;
 		mPickFrameInvalidReason = reason;
 	}
@@ -140,7 +157,8 @@ namespace GL_EDITOR
 	EditorRect EditorInputRouter::boxRect() const
 	{
 		if (mState != EditorInputRouterState::BoxDrag) return {};
-		const auto& content = mPickFrame.contentRect;
+		// M9 (P1-01): the drag rectangle is anchored on the press-time frame.
+		const auto& content = mGestureActive ? mGestureFrame.contentRect : mPickFrame.contentRect;
 		const double x = std::clamp(mLastX, content.x, content.x + content.width);
 		const double y = std::clamp(mLastY, content.y, content.y + content.height);
 		return { std::min(mPressX, x), std::min(mPressY, y), std::abs(x - mPressX), std::abs(y - mPressY) };
@@ -154,8 +172,10 @@ namespace GL_EDITOR
 
 	double EditorInputRouter::thresholdPixels() const
 	{
-		const double scale = mPickFrame.valid && mPickFrame.dpiScale > 0.0f
-			? static_cast<double>(mPickFrame.dpiScale)
+		// M9 (P1-01): the threshold uses the frame the gesture was frozen on.
+		const PickFrame& anchor = mGestureActive ? mGestureFrame : mPickFrame;
+		const double scale = anchor.valid && anchor.dpiScale > 0.0f
+			? static_cast<double>(anchor.dpiScale)
 			: 1.0;
 		return kClickThresholdLogicalPixels * scale;
 	}
@@ -176,6 +196,66 @@ namespace GL_EDITOR
 		mPressY = y;
 		mLastX = x;
 		mLastY = y;
+		startGestureSnapshot();
+	}
+
+	void EditorInputRouter::startGestureSnapshot()
+	{
+		// M9 (P1-01): freeze the whole displayed frame (matrices, content rect,
+		// frameId and the five ticket fields) at press time.
+		mGestureFrame = mPickFrame;
+		mGestureId = ++mGestureCounter;
+		mGestureActive = true;
+		mGestureInvalidReason.clear();
+	}
+
+	void EditorInputRouter::finishGesture()
+	{
+		// mGestureFrame stays as the most recent snapshot for diagnostics.
+		mGestureActive = false;
+		mGestureId = 0;
+	}
+
+	void EditorInputRouter::stampGesture(EditorPointerEvent& event) const
+	{
+		if (mGestureActive)
+		{
+			event.gestureId = mGestureId;
+			event.frameId = mGestureFrame.frameId;
+			event.sceneEpoch = mGestureFrame.sceneEpoch;
+			event.surfaceEpoch = mGestureFrame.surfaceEpoch;
+			event.publicationSeq = mGestureFrame.publicationSeq;
+			event.stateRevision = mGestureFrame.stateRevision;
+			event.operationSerial = mGestureFrame.operationSerial;
+		}
+		else
+		{
+			// Non-gesture event: old frameId behaviour, no gesture identity.
+			event.gestureId = 0;
+			event.frameId = mPickFrame.frameId;
+		}
+	}
+
+	void EditorInputRouter::queueCancelledEvent(const std::string& reason)
+	{
+		EditorPointerEvent event;
+		event.action = EditorPointerAction::Cancelled;
+		event.serial = nextSerial();
+		event.button = mButton;
+		event.x = mLastX;
+		event.y = mLastY;
+		event.startX = mPressX;
+		event.startY = mPressY;
+		event.reason = reason;
+		stampGesture(event);
+		mPendingEvents.push_back(std::move(event));
+	}
+
+	std::vector<EditorPointerEvent> EditorInputRouter::takePendingEvents()
+	{
+		std::vector<EditorPointerEvent> events;
+		events.swap(mPendingEvents);
+		return events;
 	}
 
 	EditorMouseRouting EditorInputRouter::onPointerDown(EditorPointerButton button, double x, double y, int mods)
@@ -220,7 +300,7 @@ namespace GL_EDITOR
 		event.y = y;
 		event.startX = x;
 		event.startY = y;
-		event.frameId = mPickFrame.frameId;
+		stampGesture(event);
 		routing.events.push_back(std::move(event));
 		return routing;
 	}
@@ -263,12 +343,13 @@ namespace GL_EDITOR
 			box.startY = mPressY;
 			box.x = x;
 			box.y = y;
-			box.frameId = mPickFrame.frameId;
 			box.mods = mods;
 			box.box = boxRect();
+			stampGesture(box);
 			routing.events.push_back(std::move(box));
 			mState = EditorInputRouterState::Idle;
 			mBoxArmed = false;
+			finishGesture();
 			return routing;
 		}
 		mBoxArmed = false;
@@ -289,7 +370,7 @@ namespace GL_EDITOR
 				start.y = mPressY;
 				start.startX = mPressX;
 				start.startY = mPressY;
-				start.frameId = mPickFrame.frameId;
+				stampGesture(start);
 				routing.events.push_back(std::move(start));
 				routing.forwardToCamera = true;
 			}
@@ -304,13 +385,14 @@ namespace GL_EDITOR
 				click.y = y;
 				click.startX = mPressX;
 				click.startY = mPressY;
-				click.frameId = mPickFrame.frameId;
 				click.mods = mods;
+				stampGesture(click);
 				routing.events.push_back(std::move(click));
 				routing.swallowed = false;
 				routing.forwardToCamera = false;
 			}
 			mState = EditorInputRouterState::Idle;
+			finishGesture();
 			return routing;
 		}
 
@@ -324,10 +406,11 @@ namespace GL_EDITOR
 			end.y = y;
 			end.startX = mPressX;
 			end.startY = mPressY;
-			end.frameId = mPickFrame.frameId;
+			stampGesture(end);
 			routing.events.push_back(std::move(end));
 			mState = EditorInputRouterState::Idle;
 			routing.forwardToCamera = true;
+			finishGesture();
 			return routing;
 		}
 
@@ -368,7 +451,7 @@ namespace GL_EDITOR
 				start.y = y;
 				start.startX = mPressX;
 				start.startY = mPressY;
-				start.frameId = mPickFrame.frameId;
+				stampGesture(start);
 				routing.events.push_back(std::move(start));
 				routing.forwardToCamera = true;
 				return routing;
@@ -386,7 +469,7 @@ namespace GL_EDITOR
 			moved.y = y;
 			moved.startX = mPressX;
 			moved.startY = mPressY;
-			moved.frameId = mPickFrame.frameId;
+			stampGesture(moved);
 			routing.events.push_back(std::move(moved));
 			routing.forwardToCamera = true;
 			return routing;
@@ -405,8 +488,20 @@ namespace GL_EDITOR
 			routing.swallowed = true;
 			return routing;
 		}
+		const std::size_t pendingBefore = mPendingEvents.size();
 		cancel("wheel");
 		routing.forwardToCamera = true;
+		// The Cancelled event caused by this wheel is delivered through the
+		// routing result (a gesture cancelled by an external reason stays in
+		// the pending queue instead; see takePendingEvents()).
+		for (std::size_t index = pendingBefore; index < mPendingEvents.size(); ++index)
+		{
+			routing.events.push_back(std::move(mPendingEvents[index]));
+		}
+		if (mPendingEvents.size() > pendingBefore)
+		{
+			mPendingEvents.resize(pendingBefore);
+		}
 		return routing;
 	}
 
@@ -432,8 +527,19 @@ namespace GL_EDITOR
 			// swallowed so the camera does not stay "pressed".
 			mSwallowNextRelease = true;
 		}
-		(void)reason;
-		(void)nextSerial();
+		if (mGestureActive)
+		{
+			// M9 (P1-01): one Cancelled event with the snapshot gestureId and
+			// ticket; the serial consumption of the old code is preserved by
+			// queueCancelledEvent() calling nextSerial().
+			mGestureInvalidReason = reason;
+			queueCancelledEvent(reason);
+			finishGesture();
+		}
+		else
+		{
+			(void)nextSerial();
+		}
 	}
 
 	bool EditorInputRouter::consumeSwallowedRelease()

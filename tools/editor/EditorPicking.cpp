@@ -1689,4 +1689,656 @@ namespace GL_EDITOR
 		}
 		return outcome;
 	}
+
+	// ---- M9 frozen picking (T18) -----------------------------------------
+	// The functions below evaluate the same ray/frustum/slab/nearest rules as
+	// pickNearest()/pickBox(), but only read the value-only candidates frozen
+	// for the displayed frame. They never touch live objects or the pick cache.
+
+	namespace
+	{
+		bool frozenBoundsValid(const FrozenPickCandidate& candidate)
+		{
+			for (int axis = 0; axis < 3; ++axis)
+			{
+				const float low = candidate.localBoundsMin[axis];
+				const float high = candidate.localBoundsMax[axis];
+				if (!std::isfinite(low) || !std::isfinite(high) || low > high)
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+
+		bool frozenMatrixUsable(const glm::mat4& worldMatrix)
+		{
+			// Same threshold as isSingular(): a finite 4x4 whose inverse exists.
+			glm::mat4 inverse{ 1.0f };
+			return isFiniteMatrix(worldMatrix) && !isSingular(worldMatrix, inverse);
+		}
+
+		// Host identity: the key without its instance extension. Two candidates
+		// of the same host (host-level + instances, or several instances) share
+		// this identity and collapse to one box-pick entry.
+		SelectionKey hostIdentityOf(const SelectionKey& key)
+		{
+			SelectionKey host = key;
+			host.hasInstance = false;
+			host.stableInstanceIndex = 0;
+			host.instanceSetEpoch = 0;
+			host.label.clear();
+			return host;
+		}
+
+		bool sameHostIdentity(const SelectionKey& left, const SelectionKey& right)
+		{
+			return sameSelectionIdentity(hostIdentityOf(left), hostIdentityOf(right));
+		}
+
+		// Identity comparison that ignores the document generation (everything
+		// else, including the instance extension and the persistent id).
+		bool sameIdentityIgnoringGeneration(const SelectionKey& left, const SelectionKey& right)
+		{
+			SelectionKey a = left;
+			SelectionKey b = right;
+			a.documentGeneration = 0;
+			b.documentGeneration = 0;
+			return sameSelectionIdentity(a, b);
+		}
+
+		// Weaker identity used only to tell "missing" from "degraded": a live
+		// key that still carries the pinned key's persistent id, or its
+		// namespace serial, but not its full identity (a renamed namespace, a
+		// dropped/added persistent id, a re-minted instance set epoch, ...).
+		bool frozenIdentityDegraded(const SelectionKey& pinned, const SelectionKey& live)
+		{
+			if (live.documentGeneration != pinned.documentGeneration)
+			{
+				return false;
+			}
+			if (live.domain != pinned.domain || live.kind != pinned.kind)
+			{
+				return false;
+			}
+			if (!pinned.persistentId.empty() && pinned.persistentId == live.persistentId)
+			{
+				return true;
+			}
+			if (pinned.serialId != 0 && pinned.serialId == live.serialId)
+			{
+				return true;
+			}
+			return false;
+		}
+	}
+
+	bool collectFrozenPickCandidates(
+		const std::shared_ptr<GLframework::Scene>& scene,
+		std::uint64_t documentGeneration,
+		std::vector<FrozenPickCandidate>& candidates,
+		std::string* error
+	)
+	{
+		candidates.clear();
+		std::string walkError;
+		bool ok = true;
+
+		const auto makeKey = [documentGeneration](const GLframework::Object& object)
+		{
+			SelectionKey key{};
+			key.domain = SelectionDomain::Scene;
+			key.kind = SelectionTargetKind::Object;
+			key.documentGeneration = documentGeneration;
+			key.nameSpace = "primary";
+			key.serialId = object.getSerialId();
+			return key;
+		};
+
+		// hostOrder: 0-based position of the pickable host (Mesh / InstancedMesh)
+		// in DFS pre-order. It is stable for a given scene topology and gives
+		// box de-duplication and ordering a pointer-free anchor.
+		std::uint64_t hostOrder = 0;
+		const auto walk = [&](const auto& self, const std::shared_ptr<GLframework::Object>& object) -> void
+		{
+			if (!object)
+			{
+				return;
+			}
+			if (object->getType() == GLframework::ObjectType::Mesh
+				|| object->getType() == GLframework::ObjectType::InstancedMesh)
+			{
+				auto mesh = std::static_pointer_cast<GLframework::Mesh>(object);
+				if (!mesh->getGeometry())
+				{
+					ok = false;
+					walkError = "mesh-without-geometry";
+				}
+				else
+				{
+					const glm::vec3 boundsMin = mesh->getGeometry()->getBoundsMin();
+					const glm::vec3 boundsMax = mesh->getGeometry()->getBoundsMax();
+					const SelectionKey baseKey = makeKey(*object);
+					const glm::mat4 hostWorld = object->getModelMatrix();
+					const std::uint64_t order = hostOrder++;
+					if (object->getType() == GLframework::ObjectType::InstancedMesh)
+					{
+						auto instanced = std::static_pointer_cast<GLframework::InstancedMesh>(object);
+						const std::vector<glm::mat4>& stable = instanced->getCpuInstanceMatrices();
+						const std::vector<std::uint32_t>& visible = instanced->getVisibleInstanceIndices();
+						const std::uint64_t epoch = instanced->getInstanceSetEpoch();
+						for (const std::uint32_t stableIndex : visible)
+						{
+							if (stableIndex >= stable.size())
+							{
+								ok = false;
+								walkError = "instance-index-out-of-range";
+								continue;
+							}
+							FrozenPickCandidate candidate{};
+							candidate.key = baseKey;
+							candidate.key.hasInstance = true;
+							candidate.key.stableInstanceIndex = stableIndex;
+							candidate.key.instanceSetEpoch = epoch;
+							candidate.hostOrder = order;
+							candidate.stableInstanceIndex = stableIndex;
+							candidate.hasInstance = true;
+							candidate.worldMatrix = hostWorld * stable[stableIndex];
+							candidate.localBoundsMin = boundsMin;
+							candidate.localBoundsMax = boundsMax;
+							candidates.push_back(candidate);
+						}
+					}
+					else
+					{
+						FrozenPickCandidate candidate{};
+						candidate.key = baseKey;
+						candidate.hostOrder = order;
+						candidate.stableInstanceIndex = 0;
+						candidate.hasInstance = false;
+						candidate.worldMatrix = hostWorld;
+						candidate.localBoundsMin = boundsMin;
+						candidate.localBoundsMax = boundsMax;
+						candidates.push_back(candidate);
+					}
+				}
+			}
+			for (const auto& child : object->getChildren())
+			{
+				self(self, child);
+			}
+		};
+
+		if (!scene)
+		{
+			if (error != nullptr)
+			{
+				*error = "scene-null";
+			}
+			return false;
+		}
+		walk(walk, std::static_pointer_cast<GLframework::Object>(scene));
+		if (!ok)
+		{
+			if (error != nullptr)
+			{
+				*error = walkError;
+			}
+			return false;
+		}
+		return true;
+	}
+
+	EditorPickResult pickNearestFrozen(
+		const PickFrame& frame,
+		const EditorPickRay& ray,
+		const std::vector<FrozenPickCandidate>& candidates,
+		const EditorPickQuery& query
+	)
+	{
+		EditorPickResult result{};
+		const auto started = std::chrono::steady_clock::now();
+		const auto finish = [&result, started]()
+		{
+			const auto elapsed = std::chrono::steady_clock::now() - started;
+			result.pickMicroseconds = std::chrono::duration<double, std::micro>(elapsed).count();
+			return result;
+		};
+
+		if (!ray.valid)
+		{
+			result.status = ResolveStatus::Invalid;
+			result.reason = ray.reason.empty() ? "ray-invalid" : ray.reason;
+			return finish();
+		}
+		if (!frame.valid)
+		{
+			result.status = ResolveStatus::Invalid;
+			result.reason = "frame-invalid";
+			return finish();
+		}
+		if (query.documentGeneration != frame.documentGeneration)
+		{
+			result.status = ResolveStatus::Stale;
+			result.reason = "generation-mismatch";
+			return finish();
+		}
+		// Whole-batch generation check: every frozen candidate must belong to
+		// the frame the query is anchored to. A single foreign key makes the
+		// whole query Stale instead of being silently skipped.
+		for (const FrozenPickCandidate& candidate : candidates)
+		{
+			if (candidate.key.documentGeneration != frame.documentGeneration)
+			{
+				result.status = ResolveStatus::Stale;
+				result.reason = "candidate-generation-mismatch";
+				return finish();
+			}
+		}
+
+		glm::mat4 view{ 1.0f };
+		glm::mat4 projection{ 1.0f };
+		for (int row = 0; row < 4; ++row)
+		{
+			for (int column = 0; column < 4; ++column)
+			{
+				view[column][row] = frame.viewMatrix[row * 4 + column];
+				projection[column][row] = frame.projectionMatrix[row * 4 + column];
+			}
+		}
+		const glm::mat4 viewProjection = projection * view;
+
+		// Same per-query frustum plane setup as pickNearest().
+		float planeCoefficients[6][4]{};
+		{
+			for (int column = 0; column < 4; ++column)
+			{
+				planeCoefficients[0][column] = viewProjection[column][3] + viewProjection[column][0];
+				planeCoefficients[1][column] = viewProjection[column][3] - viewProjection[column][0];
+				planeCoefficients[2][column] = viewProjection[column][3] + viewProjection[column][1];
+				planeCoefficients[3][column] = viewProjection[column][3] - viewProjection[column][1];
+				planeCoefficients[4][column] = viewProjection[column][3] + viewProjection[column][2];
+				planeCoefficients[5][column] = viewProjection[column][3] - viewProjection[column][2];
+			}
+			for (int index = 0; index < 6; ++index)
+			{
+				const float length = std::sqrt(
+					planeCoefficients[index][0] * planeCoefficients[index][0]
+					+ planeCoefficients[index][1] * planeCoefficients[index][1]
+					+ planeCoefficients[index][2] * planeCoefficients[index][2]);
+				if (length > 1e-12f)
+				{
+					const float inverseLength = 1.0f / length;
+					for (int column = 0; column < 4; ++column)
+					{
+						planeCoefficients[index][column] *= inverseLength;
+					}
+				}
+				else
+				{
+					planeCoefficients[index][0] = 0.0f;
+					planeCoefficients[index][1] = 0.0f;
+					planeCoefficients[index][2] = 0.0f;
+					planeCoefficients[index][3] = 1.0f;
+				}
+			}
+		}
+		const float rayOriginX = ray.origin.x;
+		const float rayOriginY = ray.origin.y;
+		const float rayOriginZ = ray.origin.z;
+		const float rayDeltaX = ray.delta.x;
+		const float rayDeltaY = ray.delta.y;
+		const float rayDeltaZ = ray.delta.z;
+
+		float bestT = std::numeric_limits<float>::infinity();
+		const FrozenPickCandidate* best = nullptr;
+		std::uint32_t invalidCandidates = 0;
+
+		for (const FrozenPickCandidate& candidate : candidates)
+		{
+			++result.candidateCount;
+			// Singular / non-finite matrix or malformed bounds: Invalid, never
+			// a silent Miss (and never a silent skip).
+			if (!frozenMatrixUsable(candidate.worldMatrix) || !frozenBoundsValid(candidate))
+			{
+				++invalidCandidates;
+				continue;
+			}
+			const float* matrix = &candidate.worldMatrix[0][0];
+			// Tight world AABB of the transformed local box (same math as live).
+			const float centerX = (candidate.localBoundsMin.x + candidate.localBoundsMax.x) * 0.5f;
+			const float centerY = (candidate.localBoundsMin.y + candidate.localBoundsMax.y) * 0.5f;
+			const float centerZ = (candidate.localBoundsMin.z + candidate.localBoundsMax.z) * 0.5f;
+			const float extentX = std::fabs(candidate.localBoundsMax.x - candidate.localBoundsMin.x) * 0.5f;
+			const float extentY = std::fabs(candidate.localBoundsMax.y - candidate.localBoundsMin.y) * 0.5f;
+			const float extentZ = std::fabs(candidate.localBoundsMax.z - candidate.localBoundsMin.z) * 0.5f;
+			const float worldCenterX = matrix[0] * centerX + matrix[4] * centerY + matrix[8] * centerZ + matrix[12];
+			const float worldCenterY = matrix[1] * centerX + matrix[5] * centerY + matrix[9] * centerZ + matrix[13];
+			const float worldCenterZ = matrix[2] * centerX + matrix[6] * centerY + matrix[10] * centerZ + matrix[14];
+			const float worldExtentX = std::fabs(matrix[0]) * extentX + std::fabs(matrix[4]) * extentY + std::fabs(matrix[8]) * extentZ;
+			const float worldExtentY = std::fabs(matrix[1]) * extentX + std::fabs(matrix[5]) * extentY + std::fabs(matrix[9]) * extentZ;
+			const float worldExtentZ = std::fabs(matrix[2]) * extentX + std::fabs(matrix[6]) * extentY + std::fabs(matrix[10]) * extentZ;
+			const float worldMinX = worldCenterX - worldExtentX;
+			const float worldMinY = worldCenterY - worldExtentY;
+			const float worldMinZ = worldCenterZ - worldExtentZ;
+			const float worldMaxX = worldCenterX + worldExtentX;
+			const float worldMaxY = worldCenterY + worldExtentY;
+			const float worldMaxZ = worldCenterZ + worldExtentZ;
+			bool insideFrustum = true;
+			for (int index = 0; index < 6; ++index)
+			{
+				const float* plane = planeCoefficients[index];
+				const float px = plane[0] >= 0.0f ? worldMaxX : worldMinX;
+				const float py = plane[1] >= 0.0f ? worldMaxY : worldMinY;
+				const float pz = plane[2] >= 0.0f ? worldMaxZ : worldMinZ;
+				if (plane[0] * px + plane[1] * py + plane[2] * pz + plane[3] < 0.0f)
+				{
+					insideFrustum = false;
+					break;
+				}
+			}
+			if (!insideFrustum)
+			{
+				++result.frustumCulledCount;
+				continue;
+			}
+
+			++result.testedCount;
+			// Conservative world-space segment / AABB slab pre-test.
+			bool slabHit = true;
+			{
+				float tMinWorld = 0.0f;
+				float tMaxWorld = 1.0f;
+				const float origins[3] = { rayOriginX, rayOriginY, rayOriginZ };
+				const float deltas[3] = { rayDeltaX, rayDeltaY, rayDeltaZ };
+				const float minimums[3] = { worldMinX, worldMinY, worldMinZ };
+				const float maximums[3] = { worldMaxX, worldMaxY, worldMaxZ };
+				for (int axis = 0; axis < 3; ++axis)
+				{
+					const float origin = origins[axis];
+					const float direction = deltas[axis];
+					if (std::fabs(direction) < kSlabEpsilon)
+					{
+						if (origin < minimums[axis] || origin > maximums[axis])
+						{
+							slabHit = false;
+							break;
+						}
+						continue;
+					}
+					const float inverseDirection = 1.0f / direction;
+					float axisMin = (minimums[axis] - origin) * inverseDirection;
+					float axisMax = (maximums[axis] - origin) * inverseDirection;
+					if (axisMin > axisMax)
+					{
+						const float swap = axisMin;
+						axisMin = axisMax;
+						axisMax = swap;
+					}
+					if (axisMin > tMinWorld)
+					{
+						tMinWorld = axisMin;
+					}
+					if (axisMax < tMaxWorld)
+					{
+						tMaxWorld = axisMax;
+					}
+					if (tMinWorld > tMaxWorld)
+					{
+						slabHit = false;
+						break;
+					}
+				}
+				if (tMaxWorld < 0.0f || tMinWorld > 1.0f)
+				{
+					slabHit = false;
+				}
+			}
+			if (!slabHit)
+			{
+				continue;
+			}
+
+			float t = 0.0f;
+			std::string intersectError;
+			if (!intersectPickSegmentModelAabb(
+				candidate.worldMatrix,
+				candidate.localBoundsMin,
+				candidate.localBoundsMax,
+				ray,
+				&t,
+				&intersectError))
+			{
+				if (!intersectError.empty())
+				{
+					++invalidCandidates;
+				}
+				continue;
+			}
+
+			const bool closer = t < bestT;
+			const float tolerance = kTieRelativeTolerance * std::max(1.0f, std::fmin(bestT, t));
+			const bool tied = best != nullptr && std::fabs(t - bestT) <= tolerance;
+			if (closer && !tied)
+			{
+				bestT = t;
+				best = &candidate;
+			}
+			else if (tied && canonicalLess(candidate.key, best->key))
+			{
+				// Deterministic tie-break, same as pickNearest(): canonical key order.
+				bestT = t;
+				best = &candidate;
+			}
+		}
+
+		if (invalidCandidates > 0 && best == nullptr)
+		{
+			result.status = ResolveStatus::Invalid;
+			result.reason = "no-valid-candidates";
+			return finish();
+		}
+		if (best == nullptr)
+		{
+			result.status = ResolveStatus::Miss;
+			result.reason = "no-hit";
+			return finish();
+		}
+
+		result.status = ResolveStatus::Hit;
+		result.hit = EditorPickHit{ best->key, bestT };
+		result.reason.clear();
+		return finish();
+	}
+
+	EditorFrozenBoxPickResult pickBoxFrozen(
+		const PickFrame& frame,
+		const EditorRect& rect,
+		const std::vector<FrozenPickCandidate>& candidates
+	)
+	{
+		EditorFrozenBoxPickResult result{};
+		result.generation = frame.documentGeneration;
+
+		const auto& viewport = frame.contentRect;
+		if (!frame.valid || frame.contentWidth <= 0 || frame.contentHeight <= 0
+			|| !(rect.width > 0 && rect.height > 0)
+			|| !viewport.contains(rect.x, rect.y)
+			|| !viewport.contains(rect.x + rect.width, rect.y + rect.height))
+		{
+			return result; // Invalid (default status)
+		}
+
+		// Same crop * projection * view clip-space frustum as pickBox().
+		glm::mat4 crop(1.0f);
+		crop[0][0] = static_cast<float>(viewport.width / rect.width);
+		crop[1][1] = static_cast<float>(viewport.height / rect.height);
+		crop[3][0] = static_cast<float>((viewport.width - 2 * (rect.x - viewport.x)) / rect.width - 1);
+		crop[3][1] = static_cast<float>(1 - (viewport.height - 2 * (rect.y - viewport.y)) / rect.height);
+		const glm::mat4 view = glm::transpose(glm::make_mat4(frame.viewMatrix.data()));
+		const glm::mat4 projection = glm::transpose(glm::make_mat4(frame.projectionMatrix.data()));
+		const glm::mat4 clip = crop * projection * view;
+		glm::mat4 inverse{};
+		if (!isFiniteMatrix(clip) || isSingular(clip, inverse))
+		{
+			return result; // Invalid
+		}
+
+		// Whole-batch generation check before any test: a single foreign key
+		// makes the box query Stale.
+		for (const FrozenPickCandidate& candidate : candidates)
+		{
+			if (candidate.key.documentGeneration != frame.documentGeneration)
+			{
+				result.status = ResolveStatus::Stale;
+				result.reason = "candidate-generation-mismatch";
+				return result;
+			}
+		}
+
+		// Traversal order: hostOrder ascending, ties (instances of one host) keep
+		// their candidate order. A host appears at most once, keyed by its first
+		// matching candidate in that order.
+		std::vector<std::size_t> order(candidates.size());
+		for (std::size_t index = 0; index < candidates.size(); ++index)
+		{
+			order[index] = index;
+		}
+		std::stable_sort(order.begin(), order.end(), [&candidates](std::size_t left, std::size_t right)
+		{
+			return candidates[left].hostOrder < candidates[right].hostOrder;
+		});
+
+		std::vector<SelectionKey> seenHosts;
+		seenHosts.reserve(candidates.size());
+		for (const std::size_t index : order)
+		{
+			const FrozenPickCandidate& candidate = candidates[index];
+			// Singular matrix or malformed bounds: the whole box query is
+			// Invalid (mirrors pickBox()).
+			if (!frozenMatrixUsable(candidate.worldMatrix) || !frozenBoundsValid(candidate))
+			{
+				return result;
+			}
+			const glm::mat4 localClip = clip * candidate.worldMatrix;
+			if (!isFiniteMatrix(localClip))
+			{
+				return result;
+			}
+			if (!worldAabbInsideFrustum(localClip, candidate.localBoundsMin, candidate.localBoundsMax))
+			{
+				continue;
+			}
+			bool alreadySeen = false;
+			for (const SelectionKey& host : seenHosts)
+			{
+				if (sameHostIdentity(host, candidate.key))
+				{
+					alreadySeen = true;
+					break;
+				}
+			}
+			if (!alreadySeen)
+			{
+				seenHosts.push_back(candidate.key);
+				result.keys.push_back(candidate.key);
+			}
+		}
+
+		result.status = result.keys.empty() ? ResolveStatus::Miss : ResolveStatus::Hit;
+		if (result.status == ResolveStatus::Hit)
+		{
+			result.reason.clear();
+		}
+		return result;
+	}
+
+	bool resolveFrozenKeysLive(
+		const std::vector<SelectionKey>& pinnedKeys,
+		const std::vector<EditorPickCandidate>& liveCandidates,
+		std::uint64_t currentGeneration,
+		std::vector<SelectionKey>& resolvedKeys,
+		std::string& reason
+	)
+	{
+		resolvedKeys.clear();
+		reason.clear();
+		for (const SelectionKey& pinned : pinnedKeys)
+		{
+			if (pinned.documentGeneration != currentGeneration)
+			{
+				reason = "old-generation";
+				resolvedKeys.clear();
+				return false;
+			}
+
+			// 1. Exact identity (sameSelectionIdentity: identity fields,
+			//    instance extension and document generation).
+			std::vector<const SelectionKey*> exact;
+			std::vector<const SelectionKey*> sameIdentityOtherGeneration;
+			for (const EditorPickCandidate& candidate : liveCandidates)
+			{
+				if (sameSelectionIdentity(pinned, candidate.key))
+				{
+					exact.push_back(&candidate.key);
+				}
+				else if (sameIdentityIgnoringGeneration(pinned, candidate.key))
+				{
+					sameIdentityOtherGeneration.push_back(&candidate.key);
+				}
+			}
+			if (exact.size() > 1)
+			{
+				reason = "ambiguous";
+				resolvedKeys.clear();
+				return false;
+			}
+			if (exact.size() == 1)
+			{
+				const SelectionKey& matched = *exact.front();
+				if (matched.documentGeneration != currentGeneration)
+				{
+					reason = "old-generation";
+					resolvedKeys.clear();
+					return false;
+				}
+				// Push the live key as-is (including its label / current
+				// attributes) so the selection model adopts live state.
+				resolvedKeys.push_back(matched);
+				continue;
+			}
+
+			// 2. No current-generation identity match.
+			if (!sameIdentityOtherGeneration.empty())
+			{
+				reason = "old-generation";
+				resolvedKeys.clear();
+				return false;
+			}
+
+			// 3. Weaker identity only: the object looks like the pinned one but
+			//    its identity/attributes degraded (namespace, persistent id,
+			//    instance-set epoch, ...).
+			bool degraded = false;
+			for (const EditorPickCandidate& candidate : liveCandidates)
+			{
+				if (frozenIdentityDegraded(pinned, candidate.key))
+				{
+					degraded = true;
+					break;
+				}
+			}
+			if (degraded)
+			{
+				reason = "degraded";
+				resolvedKeys.clear();
+				return false;
+			}
+
+			reason = "missing";
+			resolvedKeys.clear();
+			return false;
+		}
+		return true;
+	}
 }

@@ -274,6 +274,10 @@
     <ClCompile Include="application\RuntimeFrameExecution.cpp" />
     <ClCompile Include="application\RuntimeRuntimeLifecycleVerification.cpp" />
     <ClCompile Include="application\RuntimeRuntimeSurfaceVerification.cpp" />
+    <ClCompile Include="application\RuntimeDisplayHistory.cpp" />
+    <ClCompile Include="application\RuntimeEditorPickVerification.cpp" />
+    <ClCompile Include="application\RuntimeSceneHandoff.cpp" />
+    <ClCompile Include="application\RuntimeEditorTransactionVerification.cpp" />
     <ClCompile Include="application\RuntimeInputController.cpp" />
     <ClCompile Include="application\RuntimePBRLightCameraRigVerification.cpp" />
     <ClCompile Include="application\RuntimePBRPassProfileVerification.cpp" />
@@ -792,6 +796,10 @@
     <ClInclude Include="application\RuntimeFrameExecution.h" />
     <ClInclude Include="application\RuntimeRuntimeLifecycleVerification.h" />
     <ClInclude Include="application\RuntimeRuntimeSurfaceVerification.h" />
+    <ClInclude Include="application\RuntimeDisplayHistory.h" />
+    <ClInclude Include="application\RuntimeEditorPickVerification.h" />
+    <ClInclude Include="application\RuntimeSceneHandoff.h" />
+    <ClInclude Include="application\RuntimeEditorTransactionVerification.h" />
     <ClInclude Include="application\RuntimeInputController.h" />
     <ClInclude Include="application\RuntimePBRLightCameraRigVerification.h" />
     <ClInclude Include="application\RuntimePBRPassProfileVerification.h" />
@@ -1231,6 +1239,7 @@
     <ClInclude Include="tools\editor\EditGesture.h" />
     <ClInclude Include="tools\editor\EditorInputRouter.h" />
     <ClInclude Include="tools\editor\EditorPicking.h" />
+    <ClInclude Include="tools\editor\FrozenPick.h" />
     <ClInclude Include="tools\editor\EditorSelectionOverlay.h" />
     <ClInclude Include="tools\editor\EditorGizmo.h" />
     <ClInclude Include="tools\editor\EditorBatchPropertyCommands.h" />

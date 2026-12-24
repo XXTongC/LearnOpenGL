@@ -140,3 +140,15 @@
 | M8-5 | 首轮 T21 manifest `captures=0` | `Invoke-RuntimeCase` 未把 `out/rt-t21-*.ppm` 登进 manifest | 增加扫描 `out\rt-*.ppm` 写 `manifest.captures`（name/bytes/sha256）；重跑 `-v2` 四轮后 `captures=23` |
 | M8-6 | 首次 Release 构建失败（22:58，`build_release.log`） | `RuntimeRuntimeLifecycleVerification.cpp(1263,6): error C3861: “execution_finish_observations”: 找不到标识符`（e41 中间版本） | e41 修复后重建（23:01:24，`build_release2.log`）；旧 exe 不作通过证据 |
 | M8-7 | 首轮 runtime 运行（23:01–23:02）早于 manifest captures 登记；T24 未在 M8 复核 | 驱动捕获登记补丁未落盘；T24 需显式 `-Subcases T24/write-fail` | 补 `patch_driver_captures.py` 并重跑 4 轮（`-v2`）；另跑 `lead-m8-t24-{release,debug}` 通过 |
+
+## 本轮问题记录（M9）
+
+| 编号 | 问题 | 根因 | 处理 |
+|---|---|---|---|
+| M9-1 | g++ 下 T19+T20 threaded 约 1/10 概率挂死 | `FrameExchange` 消费者等待用 `cv_.wait(lock, token, pred)`，libstdc++ 的 `stop_callback` 注册/注销与 `requestStop`/`join` 的 `stop_source::request_stop` 互等 | `consumerLoop_` 改普通谓词等待 `fatal_ \|\| closing_ \|\| token.stop_requested() \|\| firstReadyIndexLocked_() != kNoSlot`；所有 stop 路径都先在锁内置 `closing_`/`fatal_` 再 `notify_all`；`decideWake` 仍按 `token.stop_requested()`；e41 复测 threaded 连续 10 次全 exit 0；MSVC 路径同语义（`test_frame_exchange` 1032 checks 通过） |
+| M9-2 | save-p1 g++ 语法检查 `EditorPicking.h` 报按值返回类型未声明 | 头文件缺 `PickFrame`/`EditorPickResult` 前置声明 | `EditorPicking.h` 增 `struct PickFrame; struct EditorPickResult;`（+2 行） |
+| M9-3 | save-p2 的 T18 harness MSVC 构建报 C2110 | `"acquire_" + const char*` 拼接 | 改为 `std::string("acquire_") + …` |
+| M9-4 | 首轮回归命令未带 `-Modes` 列表时 exit=2 | 驱动 `All-mode verification is not yet implemented`（需显式列模式） | 改用显式 `-Modes baseline,trace,time,scene,view,rhi,ui,queue,runtime,editor` 重跑（`m9-regress-release`，T01–T22 全 Ok） |
+| M9-5 | T20 `switch-100` threaded 偶发失败（旧代帧被取消） | harness 直接 `publish` 旧代帧被 `FrameExchange` 世代切换取消 | harness 用 `ExchangeDriver(ctx.mode,false)` 条件变量栅栏驱动进入/放行；single/threaded 观测同值 |
+| M9-6 | 02:27 复跑 `test_frame_exchange.ps1 -OutDir audit\run\m9` 时 exit=1（`Remove-Item` 无法删除 `test_frame_exchange.log`） | 调用方把 stdout 重定向到脚本自己要删除/重建的同名日志文件（文件被占用） | 不重定向到该文件、由脚本自己写日志；重跑 `FrameExchange test: checks=1032 passed=yes`、exit 0 |
+

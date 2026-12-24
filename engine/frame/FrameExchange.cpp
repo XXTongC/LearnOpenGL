@@ -816,9 +816,16 @@ namespace GL_FRAME
 				if (fatal_ || closing_ || token.stop_requested()) break;
 				if (firstReadyIndexLocked_() == kNoSlot)
 				{
-					// C09: token-aware predicate wait. Predicate true only means
-					// "re-evaluate"; stop always wins over runnable work.
-					cv_.wait(lock, token, [this] { return fatal_ || closing_ || firstReadyIndexLocked_() != kNoSlot; });
+					// C09: predicate wait. Predicate true only means "re-evaluate";
+					// stop always wins over runnable work (decideWake checks the
+					// token). Every place that requests the exchange stop first
+					// sets closing_/fatal_ under the mutex and follows with
+					// cv_.notify_all(), so the plain predicate sees every stop.
+					// M9: do NOT use condition_variable_any::wait(lock, token, pred):
+					// GCC 12 libstdc++ can deadlock between the stop callback
+					// registered by that wait and stop_source::request_stop()
+					// called from requestStop()/join() on another thread.
+					cv_.wait(lock, [this, &token] { return fatal_ || closing_ || token.stop_requested() || firstReadyIndexLocked_() != kNoSlot; });
 					const WakeDecision decision = decideWake(fatal_, token.stop_requested(), closing_, firstReadyIndexLocked_() != kNoSlot, false);
 					if (decision != WakeDecision::Work) break;
 					continue;

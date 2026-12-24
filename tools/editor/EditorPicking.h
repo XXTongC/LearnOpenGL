@@ -8,6 +8,7 @@
 
 #include "SelectionIdentity.h"
 #include "EditorInputRouter.h"
+#include "FrozenPick.h"
 #include "../../core.h"
 
 namespace GLframework
@@ -19,6 +20,9 @@ namespace GLframework
 namespace GL_EDITOR
 {
 	struct PickFrame;
+	// Defined below; forward-declared so pickNearestFrozen() can name it before
+	// the full struct (its by-value return type) is declared.
+	struct EditorPickResult;
 
 	// F5-4 (S3b of edit/selection-design.md v1.0): CPU approximate picking.
 	//
@@ -71,6 +75,68 @@ namespace GL_EDITOR
 
 	EditorBoxPickResult pickBox(const PickFrame& frame, const EditorRect& rect,
 		const std::vector<EditorPickCandidate>& candidates);
+
+	// ---- M9 frozen picking (T18) -----------------------------------------
+	// The pick path never resolves against live objects: it consumes the
+	// frame-frozen candidate values (FrozenPick.h). See 09 C for the binding
+	// rules: press-time frame, whole-batch version recheck, Invalid/Stale never
+	// clear the selection.
+
+	// Snapshots the CPU pick bounds of `scene` into pointer-free frozen
+	// candidates for `documentGeneration`. Same candidate ordering, instance
+	// expansion and bounds source as collectScenePickCandidates(), but no
+	// shared_ptr<Object> is retained.
+	bool collectFrozenPickCandidates(
+		const std::shared_ptr<GLframework::Scene>& scene,
+		std::uint64_t documentGeneration,
+		std::vector<FrozenPickCandidate>& candidates,
+		std::string* error = nullptr
+	);
+
+	// Same ray build, frustum cull, slab test, nearest-hit and tie rules as
+	// pickNearest(), evaluated only against `candidates`. `query.documentGeneration`
+	// must equal the generation the candidates were frozen for, otherwise the
+	// result is Stale. A complete query with no hit is Miss; missing/ambiguous
+	// bounds are never reported as Miss (Invalid/Stale instead).
+	EditorPickResult pickNearestFrozen(
+		const PickFrame& frame,
+		const EditorPickRay& ray,
+		const std::vector<FrozenPickCandidate>& candidates,
+		const EditorPickQuery& query
+	);
+
+	// Result of a frozen box query: stable keys instead of object pointers.
+	struct EditorFrozenBoxPickResult
+	{
+		ResolveStatus status{ ResolveStatus::Invalid };
+		std::string reason{};
+		std::uint64_t generation{ 0 };
+		std::vector<SelectionKey> keys{};      // one per host, scene traversal order
+	};
+
+	// Same rect/frustum/occlusion rules as pickBox(), evaluated against
+	// `candidates`: a host appears at most once, in stable traversal order,
+	// carrying the key of its first matching candidate (host key for a host
+	// candidate, instance-extended key for a visible instance slot).
+	EditorFrozenBoxPickResult pickBoxFrozen(
+		const PickFrame& frame,
+		const EditorRect& rect,
+		const std::vector<FrozenPickCandidate>& candidates
+	);
+
+	// M9 whole-batch live resolution: maps frozen keys to the live world in a
+	// single GT step after the pick query. Every pinned key must resolve to
+	// exactly one live candidate of the same generation and identity; any
+	// missing, degraded, ambiguous or old-generation key rejects the whole
+	// batch (returns false and sets `reason`; `resolvedKeys` is left empty).
+	// `liveCandidates` is collected from the live scene at `currentGeneration`.
+	bool resolveFrozenKeysLive(
+		const std::vector<SelectionKey>& pinnedKeys,
+		const std::vector<EditorPickCandidate>& liveCandidates,
+		std::uint64_t currentGeneration,
+		std::vector<SelectionKey>& resolvedKeys,
+		std::string& reason
+	);
 
 	struct EditorPickHit
 	{

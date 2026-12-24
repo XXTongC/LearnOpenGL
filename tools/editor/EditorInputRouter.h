@@ -58,6 +58,17 @@ namespace GL_EDITOR
 		// box captured against an older projection is rejected as stale even
 		// when the document generation and command state still match.
 		std::uint64_t projectionVersion{ 0 };
+		// M9 (P1-01): the complete frame ticket of the delivered frame this
+		// snapshot belongs to. The GT copies these values when it records the
+		// delivered frame; the router snapshots the whole PickFrame at press
+		// time and never re-reads the current pick frame at release.
+		std::uint64_t sceneEpoch{ 0 };
+		std::uint64_t surfaceEpoch{ 0 };
+		std::uint64_t publicationSeq{ 0 };
+		// World commit stamp fields (stateRevision / operationSerial) frozen
+		// with the displayed frame.
+		std::uint64_t stateRevision{ 0 };
+		std::uint64_t operationSerial{ 0 };
 	};
 
 	enum class EditorInputRouterState
@@ -98,6 +109,16 @@ namespace GL_EDITOR
 		double startX{ 0.0 };
 		double startY{ 0.0 };
 		std::uint64_t frameId{ 0 };
+		// M9 (P1-01): fixed gesture identity and the press-time frame ticket.
+		// Every event of one gesture (click, box, camera drag, cancel) carries
+		// the same gestureId and ticket fields, even when the displayed frame
+		// advances between the press and the release.
+		std::uint64_t gestureId{ 0 };
+		std::uint64_t sceneEpoch{ 0 };
+		std::uint64_t surfaceEpoch{ 0 };
+		std::uint64_t publicationSeq{ 0 };
+		std::uint64_t stateRevision{ 0 };
+		std::uint64_t operationSerial{ 0 };
 		// F5-4b: modifier keys held at the release that completed the click
 		// (GLFW_MOD_CONTROL decides replace vs toggle / clear vs keep).
 		int mods{ 0 };
@@ -145,6 +166,17 @@ namespace GL_EDITOR
 		void invalidatePickFrame(const std::string& reason);
 		const PickFrame& pickFrame() const;
 
+		// M9 (P1-01): press-time gesture snapshot. The gesture id and the
+		// gesture PickFrame are fixed when a press starts a gesture and stay
+		// unchanged while the displayed frame advances or is invalidated; the
+		// release-time events and the box/click geometry use that snapshot,
+		// never the current pickFrame().
+		std::uint64_t activeGestureId() const { return mGestureActive ? mGestureId : 0; }
+		bool gestureActive() const { return mGestureActive; }
+		const PickFrame& gestureFrame() const { return mGestureFrame; }
+		std::uint64_t gestureCount() const { return mGestureCounter; }
+		const std::string& gestureInvalidReason() const { return mGestureInvalidReason; }
+
 		// Document reloads mint a new generation; the previous pick frame must
 		// not survive it.
 		void setDocumentGeneration(std::uint64_t generation);
@@ -174,6 +206,16 @@ namespace GL_EDITOR
 		// changed, document swapped). Swallows the following release once.
 		void cancel(const std::string& reason);
 
+		// M9 (P1-01): a gesture cancelled from outside the pointer path (UI
+		// capture, wheel, layout/generation change, invalidated frame) still
+		// produces a Cancelled event carrying the snapshot gestureId/ticket.
+		// cancel() returns void and most callers have nothing to return events
+		// through, so such events are queued here. takePendingEvents() returns
+		// and clears them; onWheel() already moves the event it caused into
+		// its EditorMouseRouting.events instead of leaving it queued.
+		std::vector<EditorPointerEvent> takePendingEvents();
+		std::size_t pendingEventCount() const { return mPendingEvents.size(); }
+
 		// True once when the next button release must not turn into a click.
 		bool consumeSwallowedRelease();
 
@@ -191,11 +233,24 @@ namespace GL_EDITOR
 		[[nodiscard]] double thresholdPixels() const;
 		bool shouldIgnorePress() const;
 		void enterPendingClick(EditorPointerButton button, double x, double y);
+		// M9 (P1-01) gesture snapshot helpers.
+		void startGestureSnapshot();
+		void finishGesture();
+		void stampGesture(EditorPointerEvent& event) const;
+		void queueCancelledEvent(const std::string& reason);
 
 		EditorInputRouterState mState{ EditorInputRouterState::Idle };
 		EditorInputCaptureState mCapture{};
 		PickFrame mPickFrame{};
 		std::string mPickFrameInvalidReason;
+		// M9 (P1-01): press-time snapshot of the whole pick frame, including
+		// the ticket fields; mGestureId == 0 means no gesture is active.
+		PickFrame mGestureFrame{};
+		std::uint64_t mGestureId{ 0 };
+		std::uint64_t mGestureCounter{ 0 };
+		bool mGestureActive{ false };
+		std::string mGestureInvalidReason;
+		std::vector<EditorPointerEvent> mPendingEvents{};
 
 		EditorPointerButton mButton{ EditorPointerButton::Left };
 		double mPressX{ 0.0 };

@@ -15,6 +15,8 @@
 #include "RuntimeCaptureVerification.h"
 #include "RuntimeRuntimeLifecycleVerification.h"
 #include "RuntimeRuntimeSurfaceVerification.h"
+#include "RuntimeEditorPickVerification.h"
+#include "RuntimeEditorTransactionVerification.h"
 #include "FrameTestExecutor.h"
 #include "../tools/Logger/LogManager.h"
 #include <iostream>
@@ -96,6 +98,16 @@ namespace GL_RUNTIME
 				const bool passed = frameVerification.runtimeCase == "T21"
 					? runFrameRuntimeSurfaceVerification(frameVerification.runId, frameVerification.execution)
 					: runFrameRuntimeLifecycleVerification(frameVerification.runId, frameVerification.execution);
+				return passed ? 0 : 1;
+			}
+			if (frameVerification.mode == "editor")
+			{
+				// M9 T18/T19/T20: editor frozen picking, reload transactions and
+				// preview/clock policy. Pure CPU (no window, no GL), single or
+				// threaded execution; dispatched before the engine starts.
+				const bool passed = frameVerification.editorCase == "T18"
+					? runFrameEditorPickVerification(frameVerification.runId, frameVerification.execution)
+					: runFrameEditorTransactionVerification(frameVerification.editorCase, frameVerification.runId, frameVerification.execution);
 				return passed ? 0 : 1;
 			}
 			if ((frameVerification.fixture == "editor" || frameVerification.fixture == "pressure")
