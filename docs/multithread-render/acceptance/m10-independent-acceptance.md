@@ -141,4 +141,4 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\test_compare_frame
 - 日志/构建：`audit\run\m10\verify_both_{release,debug}.log`、`verify_t24_{release,debug}.log`、`evidence_only_{release,debug}.log`、`rebuild-{Release,Debug}.log`、`m10-*.log`、`regression_summary.txt`、`test_compare_frame_runs.log`、`compare\`。
 - 脚本：`audit\run\m10\rebuild.ps1`、`run_regressions.ps1`、`patch_driver_both.py`；`audit\run\m10\rollback\ROLLBACK.md`。
 - 回退：`audit\run\m10\rollback\`（ROLLBACK.md、build.log/.exit、rollback-run-single/threaded.log/.exit、manifests\）；桌面 `multithread-render\audit-m10-rollback.md` 及副本。
-- 提交：`M10_HASH`（`test(frame): 记录双线程独立验收与晋级结论`）。
+- 提交：`e075c6a`（`test(frame): 记录双线程独立验收与晋级结论`）。
