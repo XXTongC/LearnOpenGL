@@ -65,6 +65,15 @@ def check_run(work, case, mode):
     rows = [dict(re.findall(r"(\w+)=([^ ]+)", line)) for line in log.splitlines()
             if line.startswith("PresentedFrame ")]
     require(len(rows) == 721, f"{work}: wrong receipt count")
+    # Older executables lack presentation telemetry. Keep their logs readable
+    # for matched comparisons, but check the complete contract on new runs.
+    paced = "pendingFences=" in log or any("fenceChecked" in row for row in rows)
+    if paced:
+        require("pendingFences=0" in log, f"{work}: leaked presentation fence")
+    fixture_cast = re.search(r"^FrameFixture castShadow=([01]) meshes=(\d+)$", log, re.M)
+    if paced and case in ("editor", "pressure"):
+        require(fixture_cast and int(fixture_cast[2]) == (128 if case == "editor" else 4096),
+                f"{work}: missing mesh shadow workload")
     overlaps = []
     swap = []
     previous_scene = None
@@ -77,6 +86,13 @@ def check_run(work, case, mode):
         r0, r1 = map(int, row["sceneNs"].split(","))
         swap.append(int(row["swapNs"]))
         require(w0 <= w1 <= r0 < r1 <= swap[-1], f"{work}: invalid timestamps at {i}")
+        if paced:
+            wait, call = int(row["presentWaitNs"]), int(row["swapCallNs"])
+            require(int(row["fenceChecked"]) == int(i > 1) and min(wait, call) >= 0
+                    and wait + call <= swap[-1] - r1, f"{work}: invalid presentation at {i}")
+            if fixture_cast:
+                require((int(row["pointDraws"]) > 0) == (fixture_cast[1] == "1"),
+                        f"{work}: unexpected shadow draws at {i}")
         if 121 <= i <= 720:
             prev0, prev1 = previous_scene
             overlaps.append(max(0, min(prev1, w1) - max(prev0, w0)))
@@ -93,14 +109,14 @@ def paired(runs, case, metric):
     return st.median(changes), sum(x > 0 if metric == "fps" else x < 0 for x in changes)
 
 
-def analyze(directory):
+def analyze(directory, cases=CASES):
     order = (directory / "done.txt").read_text().splitlines()
-    expected = [f"{case}-{r}-{m}" for r in range(1, 7) for case in CASES
+    expected = [f"{case}-{r}-{m}" for r in range(1, 7) for case in cases
                 for m in (MODES if r % 2 else MODES[::-1])]
     require([x.split()[0] for x in order] == expected, "missing, repeated or unordered runs")
     runs, hashes, frames = {}, {}, {}
     resolutions = set()
-    for case in CASES:
+    for case in cases:
         for r in range(1, 7):
             for mode in MODES:
                 key = case, r, mode
@@ -114,8 +130,10 @@ def analyze(directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--cases", nargs="+", choices=CASES, default=CASES,
+                        help="Workloads in the same order as the measurement run")
     args = parser.parse_args()
-    runs, hashes, frames = analyze(args.directory)
+    runs, hashes, frames = analyze(args.directory, args.cases)
     print("Validated", len(runs), "runs", sum(map(len,frames.values())), "intervals",
           next(iter(hashes.values()))["firstSize"])
     for name, mapping in (("stats", runs), ("hashes", hashes)):
@@ -130,7 +148,7 @@ def main():
         writer.writerow(["case", "round", "mode", "id", "ms"])
         for key, seq in frames.items():
             writer.writerows([*key, i, v] for i, v in enumerate(seq, 121))
-    for case in CASES:
+    for case in args.cases:
         for mode in MODES:
             print(case, mode, *(f"{k}={st.median(runs[case,r,mode][k] for r in range(1,7)):.3f}"
                                 for k in METRICS + ("overlapFrames",)))

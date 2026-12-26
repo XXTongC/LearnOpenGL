@@ -675,6 +675,7 @@ namespace
 		hull.id = 5;
 		hull.className = "Mesh";
 		hull.name = "Hull";
+		hull.castShadow = false;
 		hull.parent = 4;
 		hull.geometry = 1;
 		hull.material = 2;
@@ -687,6 +688,7 @@ namespace
 		grassPatch.id = 6;
 		grassPatch.className = "Mesh";
 		grassPatch.name = "Grass Patch";
+		grassPatch.castShadow = false;
 		grassPatch.parent = 4;
 		grassPatch.geometry = 2;
 		grassPatch.material = 3;
@@ -920,6 +922,14 @@ namespace
 		// apply param.* through the field registry and capture the same values back
 		// from the built instances. The unbound third class is counted, not fatal, and
 		// its param.* must still be in the document after the build.
+		const auto shadowMatches = [&findActor](const char* name, bool expected)
+		{
+			const auto* actor = dynamic_cast<const GLengine::MeshActor*>(findActor(name));
+			const auto* component = actor ? actor->getMeshComponent() : nullptr;
+			return component && component->getMesh() && component->getMesh()->getCastShadow() == expected;
+		};
+		const bool meshCastShadowOk = shadowMatches("Root", true)
+			&& shadowMatches("Hull", false) && shadowMatches("Grass Patch", false);
 		const auto meshMaterialOf = [&findActor](const char* name) -> std::shared_ptr<GLframework::Material>
 		{
 			const GLengine::Actor* actor = findActor(name);
@@ -1366,6 +1376,7 @@ namespace
 
 		const bool passed = parseOk && textEqual && fileEqual && writeOk
 			&& statsOk && hierarchyOk && transformsOk && lightFieldsOk && cameraFieldsOk
+			&& meshCastShadowOk
 			&& materialDispatchOk
 			&& textureRoundTripOk
 			&& geometryRoundTripOk
@@ -1396,6 +1407,7 @@ namespace
 			+ ", materialFields=" + std::to_string(materialFields.size())
 			+ ", materialRoundTrip=" + (materialRoundTripOk ? "yes" : "no")
 			+ ", materialClasses=" + std::to_string(builtMaterialTypes.size())
+			+ ", meshCastShadow=" + (meshCastShadowOk ? "yes" : "no")
 			+ ", materialDispatchRoundTrip=" + (materialDispatchOk ? "yes" : "no")
 			+ ", textureSlots=" + std::to_string(stats.textureSlots)
 			+ ", textureRefs=" + std::to_string(stats.textureRefs)

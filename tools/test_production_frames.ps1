@@ -57,6 +57,9 @@ foreach ($scene in 'editor','solar','meteor') {
         $frames = @($lines | Where-Object { $_ -match '^PresentedFrame ' })
         if (!($lines -match "ProductionSummary published=$limit collected=$limit swapped=$limit outstanding=0 rejected=0")) { throw "$name retirement failed" }
         if ($frames.Count -ne $limit) { throw "$name missing receipts" }
+        if (!($lines -match '^ProductionSummary .* pendingFences=0$')) { throw "$name presentation fence lifetime" }
+        if ($frames[0] -notmatch ' fenceChecked=0 ' -or @($frames -match ' fenceChecked=1 ').Count -ne ($limit-1) -or
+            @($frames -match ' presentWaitNs=\d+ swapCallNs=\d+').Count -ne $limit) { throw "$name presentation timing" }
         $id = 0
         foreach ($line in $frames) {
             $id++

@@ -107,7 +107,7 @@ $checks = @(
     @{ Mode = "--verify-scene-geometry-source"; Expect = @("Scene geometry source stats:.*passed=yes", "Scene archive roundtrip stats:.*passed=yes", "Scene archive negative stats:.*passed=yes") },
     @{ Mode = "--verify-scene-path-layer"; Expect = @("Scene path layer stats:.*passed=yes") },
     @{ Mode = "--verify-scene-asset-roundtrip"; Expect = @("Scene asset round trip stats:.*passed=yes") },
-    @{ Mode = "--verify-scene-asset-build"; Expect = @("Scene asset build stats:.*passed=yes") },
+    @{ Mode = "--verify-scene-asset-build"; Expect = @("Scene asset build stats:.*meshCastShadow=yes.*passed=yes") },
     @{ Mode = "--verify-world-scene-builder"; Expect = @("World scene builder stats:.*passed=yes") },
     @{ Mode = "--verify-scene-project-root"; Expect = @("Scene project root stats:.*passed=yes") },
     @{ Mode = "--verify-scene-document"; Expect = @("Scene document stats:.*passed=yes") },

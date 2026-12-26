@@ -4,7 +4,7 @@ param(
     [int]$Rounds=6, [int]$Width=1920, [int]$Height=1080,
     [string]$Cases='editor,solar-follow,shadows,pressure',
     [string]$RunId=('paired-'+(Get-Date -Format 'yyyyMMdd-HHmmss')),
-    [string]$Root='', [string]$PreviousExe=''
+    [string]$Root='', [string]$PreviousExe='', [switch]$FixtureCastShadow
 )
 $ErrorActionPreference='Stop'
 $repo=Split-Path $PSScriptRoot
@@ -18,6 +18,8 @@ $exe=Join-Path $repo 'x64/Release/text2.exe'
 $hash=(Get-FileHash $exe).Hash
 $hash | Set-Content "$dir/SHA256.txt"
 $env:DSH_PROFILE_SNAPSHOT=$null
+$env:DSH_TEST_FIXTURE_CAST_SHADOW = if ($FixtureCastShadow) {'1'} else {'0'}
+$env:DSH_TEST_FIXTURE_CAST_SHADOW | Set-Content "$dir/fixture-cast.txt"
 if ($PreviousExe) {
     $PreviousExe=(Resolve-Path -LiteralPath $PreviousExe).Path
     $priorHash=(Get-FileHash $PreviousExe).Hash
@@ -61,6 +63,10 @@ foreach($round in 1..$Rounds) {
             if($p.ExitCode -or !($lines -match 'ProductionSummary published=721 collected=721 swapped=721 outstanding=0 rejected=0')) {throw "$id failed $($p.ExitCode) - $work"}
             if ($PreviousExe -and $variant -ne 'prior' -and !($lines -match "^FrameSurface .*actual=${Width}x${Height}$")) {
                 throw "$id actual framebuffer does not match request"
+            }
+            if ($variant -ne 'prior' -and $fixture -in 'editor','pressure' -and
+                !($lines -match "^FrameFixture castShadow=$env:DSH_TEST_FIXTURE_CAST_SHADOW meshes=")) {
+                throw "$id wrong mesh shadow flag"
             }
             $frames=@($lines -match '^PresentedFrame ')
             if($frames.Count -ne 721 -or $frames -match 'ownerRebinds=[1-9]' -or !($lines -match "effective=$mode .*fixture=$fixture")) {throw "$id identity"}

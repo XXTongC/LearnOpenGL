@@ -17,6 +17,7 @@
 #include "RuntimeVerificationCapture.h"
 #include "../engine/frame/FrameTrace.h"
 #include "../renderer/rhi/gl/GlOwnerGate.h"
+#include "../renderer/rhi/gl/GlPresentationFence.h"
 #include "../third_party/GLFW/glfw3.h"
 
 #include <algorithm>
@@ -298,7 +299,8 @@ namespace GL_RUNTIME
 			RuntimeGuiFrameResult ui;
 			std::function<void()> commitDisplay;
 			Ns worldBegin{}, worldEnd{}, sceneBegin{}, sceneEnd{};
-			Ns copyNs{}, extractNs{}, applyNs{}, uiNs{}, swapBegin{};
+			Ns copyNs{}, extractNs{}, applyNs{}, uiNs{}, presentWaitNs{}, swapBegin{};
+		bool fenceChecked{};
 			size_t copies{};
 			bool patched{};
 			std::uint64_t owner{}, revision{};
@@ -382,6 +384,7 @@ namespace GL_RUNTIME
 		RuntimeFrameExtraction extraction;
 		Projection projection;
 		RenderScene scene;
+		GL_RHI::GlPresentationFence presentation;
 		std::weak_ptr<GLframework::Scene> previousRoot;
 		Id epoch{ 1 };
 		Ns worldBegin{}, worldEnd{};
@@ -400,7 +403,10 @@ namespace GL_RUNTIME
 					started->set_value(ok);
 					return ok;
 				};
-				lifecycle.threadExit = releaseDevice;
+				lifecycle.threadExit = [this] {
+					presentation.reset();
+					releaseDevice();
+				};
 			}
 			try
 			{
@@ -434,12 +440,14 @@ namespace GL_RUNTIME
 			GLframework::InstancedMesh::deferVisibleUploads = false;
 			queue->requestStop();
 			queue->join();
+			if (!threaded) presentation.reset();
 			const auto stats = queue->stats();
 			const auto rejected = GL_RHI::glOwnerGateRejectedCalls() - rejectedAtStart;
 			std::cout << "ProductionSummary published=" << stats.published << " collected=" << stats.collected
 				<< " swapped=" << stats.swapped << " outstanding=" << stats.outstanding << " rejected=" << rejected
-				<< " peak=" << stats.maxOutstanding << " skipped=" << stats.skippedSurface << std::endl;
-			if (stats.outstanding || stats.published != stats.collected || rejected || stats.failed)
+				<< " peak=" << stats.maxOutstanding << " skipped=" << stats.skippedSurface
+				<< " pendingFences=" << presentation.pending() << std::endl;
+			if (presentation.pending() || stats.outstanding || stats.published != stats.collected || rejected || stats.failed)
 				RuntimeVerificationOutcome::markFailed();
 			if (threaded && !acquireDevice(window)) RuntimeVerificationOutcome::markFailed();
 		}
@@ -505,7 +513,21 @@ namespace GL_RUNTIME
 				result.captureError = capture.error;
 			}
 			if (stale()) return { FrameEnd::SkippedSurface, false, "surface-superseded" };
-			if (profileCosts) s.swapBegin = FrameTrace::nowNs();
+			const bool timed = profileCosts || s.limited || ticket.frameId == 1;
+			s.fenceChecked = presentation.pending();
+			const auto waitStart = timed ? FrameTrace::nowNs() : 0;
+			if (!presentation.beforeSwap()) return { FrameEnd::Failed, false, "presentation fence failed or timed out" };
+			if (stale())
+			{
+				// No swap will flush this marker. Never wait on it after a resize.
+				presentation.reset();
+				return { FrameEnd::SkippedSurface, false, "surface-superseded" };
+			}
+			if (timed)
+			{
+				s.swapBegin = FrameTrace::nowNs();
+				s.presentWaitNs = s.swapBegin - waitStart;
+			}
 			glfwSwapBuffers(window);
 			result.end = FrameEnd::Swapped;
 			result.statusOk = true;
@@ -541,7 +563,7 @@ namespace GL_RUNTIME
 				if (profileCosts)
 					std::cout << "FrameCost id=" << r.ticket.frameId << " copy=" << s.copyNs
 						<< " extract=" << s.extractNs << " apply=" << s.applyNs << " ui=" << s.uiNs
-						<< " swap=" << r.swapReturnedAtNs - s.swapBegin << " copies=" << s.copies
+						<< " presentWait=" << s.presentWaitNs << " swap=" << r.swapReturnedAtNs - s.swapBegin << " copies=" << s.copies
 						<< " patched=" << s.patched << " tested=" << s.stats.pointInstancesTested << " drawn=" << s.stats.pointInstancesDrawn
 						<< " gpu=" << s.stats.rendererGpuFrameTimeNs
 						<< " shadow=" << s.stats.rendererGpuShadowMapsTimeNs + s.stats.rendererGpuPbrShadowAtlasTimeNs
@@ -557,7 +579,10 @@ namespace GL_RUNTIME
 						<< " epoch=" << s.ticket.sceneEpoch << " surface=" << s.ticket.surfaceEpoch
 						<< " swapNs=" << r.swapReturnedAtNs
 						<< " opaque=" << s.stats.pbrSceneDrawCalls - s.stats.pbrTransparentDrawCalls
-						<< " effects=" << s.stats.vfxVisibleEffects << " vfxDraws=" << s.stats.vfxRibbonDrawCalls + s.stats.vfxSpriteDrawCalls << std::endl;
+						<< " effects=" << s.stats.vfxVisibleEffects << " vfxDraws=" << s.stats.vfxRibbonDrawCalls + s.stats.vfxSpriteDrawCalls
+						<< " pointDraws=" << s.stats.pbrShadowAtlasPointDrawCalls + s.stats.pointShadowDrawCalls
+						<< " fenceChecked=" << s.fenceChecked << " presentWaitNs=" << s.presentWaitNs
+						<< " swapCallNs=" << r.swapReturnedAtNs - s.swapBegin << std::endl;
 			}
 			return true;
 		}

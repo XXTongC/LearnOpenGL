@@ -162,7 +162,7 @@ namespace GL_RHI
 	};
 }
 
-// ---- generated wrappers (106 OpenGL entry points) ----
+// ---- generated wrappers (109 OpenGL entry points) ----
 
 
 #undef glActiveTexture
@@ -205,6 +205,8 @@ namespace GL_RHI
 #define glClearColor(...) ::GL_RHI::GateInvoke<decltype(glad_glClearColor)>::call("glClearColor", glad_glClearColor, __VA_ARGS__)
 #undef glClearDepth
 #define glClearDepth(...) ::GL_RHI::GateInvoke<decltype(glad_glClearDepth)>::call("glClearDepth", glad_glClearDepth, __VA_ARGS__)
+#undef glClientWaitSync
+#define glClientWaitSync(...) ::GL_RHI::GateInvoke<decltype(glad_glClientWaitSync)>::call("glClientWaitSync", glad_glClientWaitSync, __VA_ARGS__)
 #undef glColorMask
 #define glColorMask(...) ::GL_RHI::GateInvoke<decltype(glad_glColorMask)>::call("glColorMask", glad_glColorMask, __VA_ARGS__)
 #undef glCompileShader
@@ -227,6 +229,8 @@ namespace GL_RHI
 #define glDeleteRenderbuffers(...) ::GL_RHI::GateInvoke<decltype(glad_glDeleteRenderbuffers)>::call("glDeleteRenderbuffers", glad_glDeleteRenderbuffers, __VA_ARGS__)
 #undef glDeleteShader
 #define glDeleteShader(...) ::GL_RHI::GateInvoke<decltype(glad_glDeleteShader)>::call("glDeleteShader", glad_glDeleteShader, __VA_ARGS__)
+#undef glDeleteSync
+#define glDeleteSync(...) ::GL_RHI::GateInvoke<decltype(glad_glDeleteSync)>::call("glDeleteSync", glad_glDeleteSync, __VA_ARGS__)
 #undef glDeleteTextures
 #define glDeleteTextures(...) ::GL_RHI::GateInvoke<decltype(glad_glDeleteTextures)>::call("glDeleteTextures", glad_glDeleteTextures, __VA_ARGS__)
 #undef glDeleteVertexArrays
@@ -259,6 +263,8 @@ namespace GL_RHI
 #define glEnableVertexAttribArray(...) ::GL_RHI::GateInvoke<decltype(glad_glEnableVertexAttribArray)>::call("glEnableVertexAttribArray", glad_glEnableVertexAttribArray, __VA_ARGS__)
 #undef glEndQuery
 #define glEndQuery(...) ::GL_RHI::GateInvoke<decltype(glad_glEndQuery)>::call("glEndQuery", glad_glEndQuery, __VA_ARGS__)
+#undef glFenceSync
+#define glFenceSync(...) ::GL_RHI::GateInvoke<decltype(glad_glFenceSync)>::call("glFenceSync", glad_glFenceSync, __VA_ARGS__)
 #undef glFinish
 #define glFinish(...) ::GL_RHI::GateInvoke<decltype(glad_glFinish)>::call("glFinish", glad_glFinish, __VA_ARGS__)
 #undef glFramebufferRenderbuffer

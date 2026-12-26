@@ -28,6 +28,13 @@ foreach ($fixture in 'editor','solar-follow','pressure') {
         if ($fixture -ne 'solar-follow' -and !($rows -match "FrameReplay complete=$Frames ")) {throw "$id incomplete replay"}
         $receipts=@($rows -match '^PresentedFrame ')
         if ($receipts.Count -ne $Frames -or $receipts -match 'ownerRebinds=[1-9]') {throw "$id receipts"}
+        if ($fixture -ne 'solar-follow') {
+            $cast = [int]($env:DSH_TEST_FIXTURE_CAST_SHADOW -eq '1')
+            $pattern = if ($cast) { ' pointDraws=[1-9]\d* ' } else { ' pointDraws=0 ' }
+            if (!($rows -match "^FrameFixture castShadow=$cast ") -or @($receipts -match $pattern).Count -ne $Frames) {
+                throw "$id incorrect point shadow workload"
+            }
+        }
         if ($fixture -eq 'pressure' -and @($receipts -match 'opaque=4096 effects=4 ').Count -ne $Frames) {throw "$id pressure workload"}
         if ($fixture -eq 'editor' -and @($receipts -match 'opaque=128 effects=0 ').Count -ne $Frames) {throw "$id editor workload"}
         foreach ($place in 'first','last') {

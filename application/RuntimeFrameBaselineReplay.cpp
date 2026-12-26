@@ -2,6 +2,7 @@
 
 #include <bit>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -220,6 +221,16 @@ namespace GL_RUNTIME
         }
     }
 
+    // Reproduce the effective workload of pre-fix archives without changing
+    // the scene loader. Only the synthetic editor/pressure fixtures use this.
+    static bool fixtureCastsShadows()
+    {
+        char flag[4]{};
+        size_t size{};
+        return getenv_s(&size, flag, sizeof(flag), "DSH_TEST_FIXTURE_CAST_SHADOW") == 0
+            && size == 2 && flag[0] == '1';
+    }
+
     bool RuntimeFrameBaselineReplay::writeFixture(const std::string& fixture,
         const std::string& path)
     {
@@ -235,6 +246,7 @@ namespace GL_RUNTIME
 
         SceneAsset scene;
         scene.id = "frame-baseline-" + fixture;
+        const bool castShadow = fixtureCastsShadows();
         scene.name = pressure ? "Frame Pressure 4096" : "Frame Editor 128";
         SceneSettings settings;
         settings.background = "none";
@@ -260,7 +272,7 @@ namespace GL_RUNTIME
             node.name = "Frame mesh " + std::to_string(node.id);
             node.geometry = 1;
             node.material = 1;
-            node.castShadow = false;
+            node.castShadow = castShadow;
             node.position = basePosition(i, pressure);
             scene.objects.push_back(std::move(node));
         }
@@ -291,6 +303,7 @@ namespace GL_RUNTIME
         // Build a stable ID-indexed table once. No render object address is
         // part of the evidence: it must reproduce across independent runs.
         candidate->nodes.resize(count);
+        const bool castShadow = fixtureCastsShadows();
         std::vector<MeshComponent*> ordered;
         ordered.reserve(count);
         for (const auto& actor : level->getActors())
@@ -298,6 +311,8 @@ namespace GL_RUNTIME
             auto* mesh = actor ? dynamic_cast<MeshComponent*>(actor->getRootComponent()) : nullptr;
             if (!mesh || !mesh->getMesh())
                 return fail("non-drawable-node");
+            if (mesh->getMesh()->getCastShadow() != castShadow)
+                return fail("mesh-cast-shadow");
             ordered.push_back(mesh);
         }
         // SceneAssetWorldBuilder retains the document rows in spawn order.
@@ -333,6 +348,7 @@ namespace GL_RUNTIME
         for (const auto& node : candidate->nodes)
             hashTransform(candidate->poseDigest, node.base);
         state = std::move(candidate);
+        std::cout << "FrameFixture castShadow=" << int(castShadow) << " meshes=" << count << '\n';
         std::cout << "FrameReplay fixture=" << fixture << " nodes=" << count
             << " animated=" << (pressure ? kMotionNodes : 1)
             << " stableIds=1-" << count << " digest=" << state->identityDigest

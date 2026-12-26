@@ -422,6 +422,7 @@
     <ClCompile Include="renderer\rhi\ResourceRegistry.cpp" />
     <ClCompile Include="renderer\rhi\gl\GlExecutor.cpp" />
     <ClCompile Include="renderer\rhi\gl\GlUiDraw.cpp" />
+    <ClCompile Include="renderer\rhi\gl\GlPresentationFence.cpp" />
     <ClCompile Include="renderer\RendererFramePassProfile.cpp" />
     <ClCompile Include="renderer\RendererFramePassProfileConfig.cpp" />
     <ClCompile Include="renderer\RendererFramePassRegistry.cpp" />
@@ -697,6 +698,7 @@
     <ClInclude Include="renderer\rhi\gl\GlExecutor.h" />
     <ClInclude Include="renderer\rhi\gl\GlOwnerGate.h" />
     <ClInclude Include="renderer\rhi\gl\GlUiDraw.h" />
+    <ClInclude Include="renderer\rhi\gl\GlPresentationFence.h" />
     <ClInclude Include="renderer\ShadowResourceBinder.h" />
     <ClInclude Include="renderer\ShadowMeshDraw.h" />
     <ClInclude Include="renderer\ShadowRenderStats.h" />

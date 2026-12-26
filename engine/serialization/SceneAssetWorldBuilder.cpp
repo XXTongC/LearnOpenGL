@@ -633,6 +633,7 @@ namespace
 			return nullptr;
 		}
 		auto mesh = std::make_shared<GLframework::Mesh>(geometry, material);
+		mesh->setCastShadow(source.castShadow);
 		if (!source.name.empty())
 		{
 			mesh->setName(source.name);
