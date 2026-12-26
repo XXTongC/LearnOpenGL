@@ -146,6 +146,7 @@ M2/M3 可分别实现纯计算和代理。M5 的命令校验与 M7 的模拟调�
 **文件**　08 的 M10 和 [证据模板](../examples/report-template.md)。消费 C01–C07。产出可复核报告和默认模式建议。
 
 - [x] T23–T24 用缺轮次、程序散列不符、effective 错误及旧截图检查比较器会拒绝无效结论。先验证不完整样本会暴露问题。落地：`tools/test_compare_frame_runs.ps1` 61 用例/121 checks 全过（含缺轮次、程序散列不符、effective 错误、旧截图、样本不足、资源超限、耐久不合格等拒绝；`CLI` exit 0/1/2 符合）；合成 bundle 自测**不构成 T23 证据**（[M10 记录](../acceptance/m10-independent-acceptance.md) §2）。
-- [ ] 按 05 比较 A/B/C，分开顺序、追踪和交互测试。导出最慢帧的依赖和等待，验证确有跨帧重叠。记录不同场景的差异。**未执行（T23 未测）**：生产主循环仍 `single`（`threaded` 仅验证 harness），无真实 A/B/C 配对、最慢帧/重叠证据与 10 分钟耐久采集；按 05 性能晋级门第 6 条维持 `single` 默认、`threaded` 仅实验（[M10 记录](../acceptance/m10-independent-acceptance.md) §1/§5）。
+- [x] 按 05 执行 A/B/C 配对，分开测量墙钟、CPU、GPU、真实输入、资源与耐久。[T23 原生复验](../acceptance/t23-native-20261226.md) 记录 1080p 六轮、720p 单轮、逐帧重叠和暂停结果。**已执行，未通过晋级。**
+- [ ] 复核冻结版与新单线程阴影更新差异、P50 与压力 P95 回退，降低四组回调至交换的 P95 增量，验证 2 ms 事件等待上限与资源饱和保护。保持原门槛，T24 另行签验。
 - [x] 独立重建跑全部 24 组、原测试与人工清单，提交原始证据位置、分档结论、已知限制和回退演练。未测项保留未测。落地：清空重建 Release/Debug；T01–T22 全量 both × 两配置、T24/write-fail 自动子例双配置、8 步旧路径回归、EvidenceOnly、回退演练（`7c53f42` worktree）；T23 未测、T24 人工清单未签收保留未测；见 [验收报告](../acceptance/lead-m10-accept-release/report.md)、[M10 记录](../acceptance/m10-independent-acceptance.md)、[回退记录](../acceptance/m10-rollback.md)。
 - [x] 提交 `test(frame): 记录双线程独立验收与晋级结论`（`e075c6a`）。默认模式变更、合并原分支和第三线程实验另行决策（保持 `single` 默认）。

@@ -1610,6 +1610,14 @@
       <ExcludedFromBuild>true</ExcludedFromBuild>
     </Object>
   </ItemGroup>
+  <ItemGroup Condition="'$(T23Probe)'=='true'">
+    <ClCompile Include="tools\t23\Probe.cpp" />
+  </ItemGroup>
+  <ItemDefinitionGroup Condition="'$(T23Probe)'=='true'">
+    <ClCompile>
+      <PreprocessorDefinitions>DSH_T23_PROBE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets"></ImportGroup>
 </Project>

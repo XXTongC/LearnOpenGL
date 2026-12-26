@@ -1,6 +1,9 @@
 # 多线程渲染与帧时序 · 一期项目设计书
 
-**v1.1　2026-12-22　已完成二次设计审查，尚未实施**
+**设计 v1.1　2026-12-22　|　验收状态更新于 2026-12-26**
+
+正式入口已支持 GT/RT 跨帧执行。[T23 原生复验](acceptance/t23-native-20261226.md) 已完成本轮测量，未达到默认切换条件。保持 `single` 默认，`threaded` 仅供试用。T24 人工交互尚未签验。
+
 工程 `text2-refactor`　·　开发分支 `codex/multithread-render`　·　源分支 `codex/text2-refactor`　·　基线 `389ee34be5788afdad69c99f081dc174cc308b30`
 
 ## 完成时应该看到什么

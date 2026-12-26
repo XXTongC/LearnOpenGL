@@ -1,3 +1,6 @@
+#ifdef DSH_T23_PROBE
+#include "../tools/t23/Probe.h"
+#endif
 #include "Application.h"
 #include "GL_ERROR_FIND.h"
 #include "core.h"
@@ -60,6 +63,9 @@ void GL_APPLICATION::Application::cursorCallback(GLFWwindow* window, double xpos
 {
 	//std::cout << "cursorCallback" << std::endl;
 	Application* self = static_cast<Application*>(glfwGetWindowUserPointer(window));
+#ifdef DSH_T23_PROBE
+	T23::cursor(xpos, ypos);
+#endif
 	if (self->mCursorCallback != nullptr)
 		self->onInput([=] { self->mCursorCallback(xpos, ypos); });
 }

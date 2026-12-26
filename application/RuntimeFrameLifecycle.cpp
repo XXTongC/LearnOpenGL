@@ -1,3 +1,6 @@
+#ifdef DSH_T23_PROBE
+#include "../tools/t23/Probe.h"
+#endif
 #include "RuntimeFrameLifecycle.h"
 
 #include "Application.h"
@@ -59,6 +62,9 @@ namespace GL_RUNTIME
 			input.fallbackDeltaSeconds = static_cast<double>(config.frameClock.fixedDeltaSeconds);
 			input.originSeconds = 0.0;
 			input.originTick = 0;
+#ifdef DSH_T23_PROBE
+			if (config.production && T23::interactive()) input.hasVerificationFrame = false;
+#endif
 			return input;
 		}
 	}
@@ -80,6 +86,9 @@ namespace GL_RUNTIME
 			if (RuntimeVerificationOutcome::failed() || (config.productionFrameLimit > 0
 				&& state.renderedFrameCount() >= config.productionFrameLimit))
 				return false;
+#ifdef DSH_T23_PROBE
+			T23::beforePoll(GL_APP->getWindow(), static_cast<unsigned>(state.renderedFrameCount() + 1));
+#endif
 			if (state.renderedFrameCount() == 0) GL_APP->pollEvents();
 			else if (!state.pumpProduction())
 			{
@@ -178,6 +187,9 @@ namespace GL_RUNTIME
 			makeFrameClockConfig(config),
 			makeClockInput(config, frameId)
 		);
+#ifdef DSH_T23_PROBE
+		if (config.production) T23::sampled(frameId, frameTime.rawElapsed, frameTime.gameDt);
+#endif
 		const float deltaSeconds = static_cast<float>(frameTime.gameDt);
 		if (config.verification.framePipelineBaseline && !config.production)
 			RuntimeFramePipelineVerification::onFrameBegin(frameId);

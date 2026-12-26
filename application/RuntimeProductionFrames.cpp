@@ -1,3 +1,6 @@
+#ifdef DSH_T23_PROBE
+#include "../tools/t23/Probe.h"
+#endif
 #include "RuntimeProductionFrames.h"
 
 #include "Application.h"
@@ -392,6 +395,9 @@ namespace GL_RUNTIME
 
 		explicit Impl(bool async) : threaded(async)
 		{
+#ifdef DSH_T23_PROBE
+			T23::install();
+#endif
 			auto started = std::make_shared<std::promise<bool>>();
 			ConsumerLifecycle lifecycle;
 			if (threaded)
@@ -440,6 +446,9 @@ namespace GL_RUNTIME
 			GLframework::InstancedMesh::deferVisibleUploads = false;
 			queue->requestStop();
 			queue->join();
+#ifdef DSH_T23_PROBE
+			T23::finish();
+#endif
 			if (!threaded) presentation.reset();
 			const auto stats = queue->stats();
 			const auto rejected = GL_RHI::glOwnerGateRejectedCalls() - rejectedAtStart;
@@ -458,6 +467,10 @@ namespace GL_RUNTIME
 
 		ConsumerResult draw(const FramePacket& packet)
 		{
+#ifdef DSH_T23_PROBE
+			T23::Scope owner(T23::Render);
+			T23::source = static_cast<unsigned>(packet.header.ticket.frameId);
+#endif
 			const auto ticket = packet.header.ticket;
 			auto& s = slot(ticket.frameId);
 			if (s.ticket != ticket) return { FrameEnd::Failed, false, "slot identity" };
@@ -507,6 +520,9 @@ namespace GL_RUNTIME
 			if (profileCosts) s.uiNs = FrameTrace::nowNs() - s.sceneEnd;
 			if (packet.blocks && !packet.blocks->capturePath.empty())
 			{
+#ifdef DSH_T23_PROBE
+				T23::Scope readback(T23::Capture);
+#endif
 				const auto capture = RuntimeVerificationCapture::captureDefaultFramebuffer(
 					packet.blocks->capturePath, s.viewport.framebufferWidth, s.viewport.framebufferHeight);
 				result.captureWritten = capture.ok;
@@ -638,7 +654,13 @@ namespace GL_RUNTIME
 				const auto deadline = deadlineAfterMs(30000);
 				while (!pending.empty() && pending.front() == oldest)
 				{
+#ifdef DSH_T23_PROBE
+					const auto waitStart = FrameTrace::nowNs();
+#endif
 					const auto wait = queue->drainThrough(oldest, deadlineAfterMs(4));
+#ifdef DSH_T23_PROBE
+					T23::waited(FrameTrace::nowNs() - waitStart);
+#endif
 					if (!collect()) return false;
 					if (wait.ok) break;
 					if (wait.code != QueueCode::Timeout || std::chrono::steady_clock::now() >= deadline) return false;
@@ -694,6 +716,9 @@ namespace GL_RUNTIME
 		}
 		p.previousRoot = root;
 		const auto ticket = p.building.ticket();
+#ifdef DSH_T23_PROBE
+		T23::Scope freeze(ticket.frameId % 2 ? T23::Odd : T23::Even);
+#endif
 		auto& s = p.slot(ticket.frameId);
 		s.ticket = ticket;
 		s.worldBegin = p.worldBegin;
@@ -733,7 +758,11 @@ namespace GL_RUNTIME
 			s.copyNs = extractStart - copyStart;
 			s.extractNs = FrameTrace::nowNs() - extractStart;
 			s.copies = p.extraction.stats().baselineCopies;
+#ifdef DSH_T23_PROBE
+			s.profile.rendererGpuTimingEnabled = !T23::cpuOnly();
+#else
 			s.profile.rendererGpuTimingEnabled = true;
+#endif
 		}
 		const auto accepted = p.queue->publish(std::move(p.building), std::move(packet));
 		if (!accepted.ok)

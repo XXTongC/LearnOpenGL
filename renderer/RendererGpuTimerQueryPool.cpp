@@ -1,3 +1,6 @@
+#ifdef DSH_T23_PROBE
+#include "../tools/t23/Probe.h"
+#endif
 #include "RendererGpuTimerQueryPool.h"
 
 #include <algorithm>
@@ -132,6 +135,9 @@ void RendererGpuTimerQueryPool::beginFrame(bool enabled, RendererFrameStats& sta
 	mEnabled = true;
 	mCurrentFrameQueries.clear();
 	mCurrentFrameId = GL_FRAME::FrameTrace::instance().currentFrameId();
+#ifdef DSH_T23_PROBE
+	if (T23::source) mCurrentFrameId = T23::source;
+#endif
 	mCurrentViewId = GL_FRAME::kMainViewId;
 	stats.rendererGpuTimingEnabled = true;
 	stats.rendererGpuTimingDeferredReadback = true;
@@ -221,6 +227,9 @@ void RendererGpuTimerQueryPool::endFrame(RendererFrameStats& stats)
 
 	if (!mCurrentFrameQueries.empty())
 	{
+#ifdef DSH_T23_PROBE
+		T23::group(static_cast<unsigned>(mCurrentFrameQueries.size()), mPendingFrames.size() + 1);
+#endif
 		mPendingFrames.push_back(std::move(mCurrentFrameQueries));
 		mCurrentFrameQueries.clear();
 	}
@@ -300,6 +309,9 @@ void RendererGpuTimerQueryPool::collectAvailableFrames(RendererFrameStats& stats
 			GLuint64 elapsedNs = 0;
 			glGetQueryObjectui64v(queryIt->id, GL_QUERY_RESULT, &elapsedNs);
 			const std::uint64_t elapsed = static_cast<std::uint64_t>(elapsedNs);
+#ifdef DSH_T23_PROBE
+			T23::query(static_cast<unsigned>(queryIt->frameId), static_cast<unsigned>(queryIt->key), elapsed);
+#endif
 			accumulateGpuPassTime(stats, queryIt->key, elapsed);
 
 			if (traceGpuActive() && queryIt->frameId != 0)
