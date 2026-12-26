@@ -108,7 +108,7 @@ def run(work, v, case, width, height, n=721, diagnostic="wall"):
         "DSH_TEST_FRAME_BACKPRESSURE",
     ):
         env.pop(key, None)
-    if diagnostic in ("input", "pause"):
+    if diagnostic in ("input", "pause", "arrival"):
         env["DSH_T23_INPUT"] = "1"
     if diagnostic == "pause":
         env["DSH_T23_PAUSE"] = "1"
@@ -125,6 +125,7 @@ def run(work, v, case, width, height, n=721, diagnostic="wall"):
     meta = dict(
         program=sha(exe), mode=v, case=case, requested=[width, height], args=args, start=utc(), sizes=[]
     )
+    posts = []
     with (work / "out.log").open("wb") as out, (work / "err.log").open("wb") as err:
         p = subprocess.Popen(
             [str(exe), *args], cwd=work, env=env, stdout=out, stderr=err, startupinfo=info
@@ -155,11 +156,22 @@ def run(work, v, case, width, height, n=721, diagnostic="wall"):
                     next_sample = elapsed + 2
                 if elapsed > (1800 if soak else 420):
                     raise TimeoutError(work)
-                time.sleep(0.05 if h else 0.002)
+                if diagnostic == "arrival" and h and actual == (width, height):
+                    # A separate process with an unsynchronised cadence. Never move the OS cursor.
+                    seq = len(posts)
+                    xy = (620 + seq % 1000) | ((321 + seq // 1000) << 16)
+                    stamp = time.perf_counter_ns()
+                    if user.PostMessageW(h, 0x0200, 0, xy):
+                        posts.append(stamp)
+                    time.sleep((0.013, 0.017, 0.023, 0.029)[seq % 4])
+                else:
+                    time.sleep(0.05 if h else 0.002)
         finally:
             if p.poll() is None:
                 p.kill()
                 p.wait()
+    if diagnostic == "arrival":
+        meta["posts"] = posts
     meta.update(end=utc(), exit=p.returncode)
     (work / "run.json").write_text(json.dumps(meta, indent=2), encoding="utf8")
     print(work.name, meta["sizes"], p.returncode, meta["end"], flush=True)
@@ -177,7 +189,7 @@ def run(work, v, case, width, height, n=721, diagnostic="wall"):
 def series(group, w, h, workloads, rounds):
     for i in range(1, rounds + 1):
         for case in workloads:
-            for pair in ("AB", "BC") if group in ("wall", "small") else ("BC",):
+            for pair in ("BC",) if opts.candidate_only or group not in ("wall", "small") else ("AB", "BC"):
                 for v in pair if i % 2 else pair[::-1]:
                     work = opts.directory / group / f"{case}-{pair}-{i}-{v}"
                     n = {"pause": 120, "memory": 48, "cpu": 180, "gpu": 731}.get(group, 721)
@@ -188,14 +200,17 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="T23 Windows / Release x64 paired measurements")
     ap.add_argument("directory", type=Path)
     ap.add_argument(
-        "phase", choices=["control", "wall", "small", "input", "pause", "cpu", "gpu", "memory", "soak"]
+        "phase", choices=["control", "wall", "small", "input", "pause", "cpu", "gpu", "memory", "soak", "arrival"]
     )
     ap.add_argument("--a0", type=Path)
     ap.add_argument("--a", type=Path)
     ap.add_argument("--candidate", type=Path)
     ap.add_argument("--probe", type=Path)
     ap.add_argument("--cases", nargs="+", choices=cases, default=cases)
+    ap.add_argument("--candidate-only", action="store_true", help="Measure only the B/C wall-clock pair")
     opts = ap.parse_args()
+    if opts.candidate_only and opts.phase not in ("wall", "small"):
+        ap.error("--candidate-only applies only to wall and small")
     opts.directory = opts.directory.resolve()
     for attr in ("a0", "a", "candidate", "probe"):
         p = getattr(opts, attr)
@@ -207,6 +222,8 @@ if __name__ == "__main__":
         "small": ["a", "candidate"],
         "soak": ["candidate"],
     }
+    if opts.candidate_only:
+        needed[opts.phase] = ["candidate"]
     for name in needed.get(opts.phase, ["probe"]):
         if getattr(opts, name) is None:
             ap.error(f"--{name} is required by {opts.phase}")

@@ -29,7 +29,12 @@ namespace GLframework
 		const std::shared_ptr<Material>& getMaterialRef() const;
 		// Null means the base geometry cannot conservatively bound this draw.
 		const WorldBounds* worldBounds() const;
+		// Zero for live meshes. A frozen render proxy keeps this source
+		// identity across slots until the geometry or material is replaced.
+		void setFrozenCasterId(std::uint64_t id) { mFrozenCasterId = id; }
+		std::uint64_t frozenCasterId() const { return mFrozenCasterId; }
 	private:
+		std::uint64_t mFrozenCasterId{};
 		mutable glm::mat4 mBoundsModel{ 1.0f };
 		mutable WorldBounds mCachedBounds{};
 		mutable bool mBoundsValid{ false };

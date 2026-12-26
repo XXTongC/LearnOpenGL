@@ -71,6 +71,9 @@
 #include <cstdlib>
 #include <future>
 #include <semaphore>
+#include <atomic>
+#include <mutex>
+#include <windows.h>
 
 namespace GL_RUNTIME
 {
@@ -171,7 +174,7 @@ namespace GL_RUNTIME
 			struct Identity
 			{
 				std::weak_ptr<Object> source;
-				Id id{}, seen{};
+				Id id{}, seen{}, casterId{};
 				std::weak_ptr<Geometry> geometry;
 				std::weak_ptr<Material> material;
 				std::uint32_t meshVersion{}, materialVersion{};
@@ -181,7 +184,7 @@ namespace GL_RUNTIME
 			ExtractionInput input;
 			Id frame{};
 
-			Id add(const std::shared_ptr<Object>& src, Id parent)
+			Id add(const std::shared_ptr<Object>& src, Id parent, Object& frozen)
 			{
 				auto& key = keys[src.get()];
 				if (key.source.expired()) key = { src, ++nextId };
@@ -198,6 +201,13 @@ namespace GL_RUNTIME
 				{
 					const auto geometry = mesh->getGeometry();
 					auto mat = mesh->getMaterial();
+					// Never reuse a cache identity across a scene/session reset.
+					if (!key.casterId || geometry != key.geometry.lock() || mat != key.material.lock())
+					{
+						static std::atomic<Id> nextCaster{};
+						key.casterId = nextCaster.fetch_add(1, std::memory_order_relaxed) + 1;
+					}
+					static_cast<Mesh&>(frozen).setFrozenCasterId(key.casterId);
 					if (geometry != key.geometry.lock()) { key.geometry = geometry; ++key.meshVersion; }
 					if (mat != key.material.lock()) { key.material = mat; ++key.materialVersion; }
 					const auto handle = static_cast<std::uint32_t>(key.id);
@@ -282,9 +292,107 @@ namespace GL_RUNTIME
 						uploads.push_back(dst);
 					}
 				}
-				const Id key = projection ? projection->add(src, parentId) : 0;
+				const Id key = projection ? projection->add(src, parentId, *node) : 0;
 				for (const auto& child : src->childrenView()) copy(child, node, projection, key);
 				return node;
+			}
+		};
+
+		// The RT reports observations, never a permit. After publication GT
+		// can spend part of the predicted slack retiring N-1 and then wait
+		// for new input. No dependency on the completion of ticket N.
+		class FramePacer
+		{
+			std::mutex mutex;
+			Id last{};
+			Ns swap{}, cadence{}, service{}, preparation{};
+			bool overrun{};
+			HANDLE timer{};
+
+		public:
+			explicit FramePacer(bool threaded)
+			{
+				if (threaded)
+					timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+						TIMER_MODIFY_STATE | SYNCHRONIZE);
+			}
+			~FramePacer() { if (timer) CloseHandle(timer); }
+
+			// Only GT touches this timer. A pending window message ends the
+			// delay immediately, before the next normal poll and clock sample.
+			bool slice(Ns duration)
+			{
+				LARGE_INTEGER delay{};
+				delay.QuadPart = -(std::min)(duration, Ns{1'200'000}) / 100;
+				if (!timer) return false;
+				if (!SetWaitableTimer(timer, &delay, 0, nullptr, nullptr, FALSE))
+				{
+					CloseHandle(timer);
+					timer = nullptr;
+					return false;
+				}
+#ifdef DSH_T23_PROBE
+				const auto start = FrameTrace::nowNs();
+#endif
+				const auto status = MsgWaitForMultipleObjectsEx(1, &timer, 2,
+					QS_INPUT | QS_POSTMESSAGE | QS_SENDMESSAGE, MWMO_INPUTAVAILABLE);
+#ifdef DSH_T23_PROBE
+				T23::waited(FrameTrace::nowNs() - start);
+#endif
+				if (status == WAIT_FAILED)
+				{
+					CloseHandle(timer);
+					timer = nullptr;
+				}
+				return status == WAIT_OBJECT_0;
+			}
+
+			bool hasTimer() const { return timer != nullptr; }
+
+			Ns deadline(Id id, Ns gt, Ns published)
+			{
+				std::lock_guard guard(mutex);
+				if (!timer || !cadence || last >= id || id - last > 2 || gt > 2 * cadence) return 0;
+				// Comparable CPU stages: overlap the final third of the
+				// previous render with the next tick. A fast producer can
+				// instead get two swaps ahead, so pace it by swap cadence.
+				preparation = preparation ? (7 * preparation + gt) / 8 : gt;
+				if (preparation >= cadence * 2 / 5)
+					return published + (std::min)(service * 2 / 3, Ns{20'000'000});
+				// Don't extrapolate a late swap into another delay when the
+				// producer has fallen behind. Only the next ticket can catch up.
+				if (overrun && last + 1 == id) return 0;
+				const Ns predicted = swap + static_cast<Ns>(id - last) * cadence;
+				return (std::min)(predicted - 450'000, published + (std::min)(service, Ns{20'000'000}));
+			}
+
+			void pace(Ns until)
+			{
+				for (;;)
+				{
+					const Ns left = until - FrameTrace::nowNs();
+					if (left < 90'000 || !slice(left)) break;
+				}
+			}
+
+			void complete(Id id, Ns start, Ns end)
+			{
+				std::lock_guard guard(mutex);
+				const Ns dt = end - swap;
+				// A capture, surface skip, pause or discontinuity breaks the series.
+				if (id == last + 1 && dt > 100'000 && dt < 100'000'000)
+				{
+					overrun = cadence && dt > cadence * 7 / 5;
+					cadence = cadence ? (cadence * 7 + dt) / 8 : dt;
+					service = service ? (service * 7 + end - start) / 8 : end - start;
+				}
+				else
+				{
+					preparation = service = cadence = 0;
+					overrun = false;
+				}
+				last = id;
+				swap = end;
 			}
 		};
 
@@ -300,7 +408,6 @@ namespace GL_RUNTIME
 			RendererFrameStats stats{};
 			GLengine::RendererFrameResult result{};
 			RuntimeGuiFrameResult ui;
-			std::function<void()> commitDisplay;
 			Ns worldBegin{}, worldEnd{}, sceneBegin{}, sceneEnd{};
 			Ns copyNs{}, extractNs{}, applyNs{}, uiNs{}, presentWaitNs{}, swapBegin{};
 		bool fenceChecked{};
@@ -365,6 +472,7 @@ namespace GL_RUNTIME
 
 	struct RuntimeProductionFrames::Impl
 	{
+		FramePacer pacer;
 		const bool threaded;
 		const bool profileCosts = [] {
 			char value[8]{};
@@ -378,7 +486,14 @@ namespace GL_RUNTIME
 		std::array<RenderSlot, FrameExchange::kSlotCount> slots{};
 		std::unique_ptr<FrameExchange> queue;
 		Lease building;
-		std::deque<Ticket> pending;
+		// Receipt metadata never crosses into RT or occupies a published slot.
+		struct Pending
+		{
+			Ticket ticket;
+			std::function<void()> commit;
+			Ns indexBegin{}, indexEnd{};
+		};
+		std::deque<Pending> pending;
 		GLengine::RendererFrameResult delivered{};
 		Id surface{ GL_APP->surfaceVersion() };
 		std::binary_semaphore held{ 0 }, resume{ 0 };
@@ -393,7 +508,7 @@ namespace GL_RUNTIME
 		Ns worldBegin{}, worldEnd{};
 		Id worldCount{};
 
-		explicit Impl(bool async) : threaded(async)
+		explicit Impl(bool async) : pacer(async), threaded(async)
 		{
 #ifdef DSH_T23_PROBE
 			T23::install();
@@ -482,6 +597,7 @@ namespace GL_RUNTIME
 				if (!resume.try_acquire_for(std::chrono::seconds(5)))
 					return { FrameEnd::Failed, false, "production pressure timeout" };
 			}
+			if (s.limited && ticket.frameId == 1) std::cout << "OpenGL device=" << glGetString(GL_RENDERER) << std::endl;
 			s.sceneBegin = FrameTrace::nowNs();
 			// Apply even when presentation is skipped. The next delta
 			// depends on this sequence and must see its complete contents.
@@ -549,6 +665,7 @@ namespace GL_RUNTIME
 			result.statusOk = true;
 			result.hasSwapReturnedAtNs = true;
 			result.swapReturnedAtNs = FrameTrace::nowNs();
+			if (threaded && !s.capture) pacer.complete(ticket.frameId, s.sceneBegin, result.swapReturnedAtNs);
 			return result;
 		}
 
@@ -558,9 +675,9 @@ namespace GL_RUNTIME
 			for (auto& r : queue->takeCollected())
 			{
 				auto& s = slot(r.ticket.frameId);
-				if (pending.empty() || pending.front() != r.ticket || r.ticket != s.ticket) return false;
+				if (pending.empty() || pending.front().ticket != r.ticket || r.ticket != s.ticket) return false;
+				auto record = std::move(pending.front());
 				pending.pop_front();
-				auto commit = std::move(s.commitDisplay);
 				if (r.end == FrameEnd::SkippedSurface && !s.capture) continue;
 				const auto errors = GL_RHI::glOwnerGateRejectedCalls() - rejectedAtStart;
 				if (r.end != FrameEnd::Swapped || !r.statusOk || (s.capture && !r.captureWritten)
@@ -575,7 +692,7 @@ namespace GL_RUNTIME
 				s.render.renderResources.renderer()->acceptFrameStats(s.stats);
 				if (RuntimeFrameBaselineReplay::active() && !RuntimeFrameBaselineReplay::report(
 					s.render, static_cast<unsigned>(r.ticket.frameId))) return false;
-				if (commit && r.ticket.surfaceEpoch == GL_APP->surfaceVersion()) commit();
+				if (record.commit && r.ticket.surfaceEpoch == GL_APP->surfaceVersion()) record.commit();
 				if (profileCosts)
 					std::cout << "FrameCost id=" << r.ticket.frameId << " copy=" << s.copyNs
 						<< " extract=" << s.extractNs << " apply=" << s.applyNs << " ui=" << s.uiNs
@@ -592,6 +709,7 @@ namespace GL_RUNTIME
 						<< " ownerRebinds=" << GL_RHI::glOwnerGateBindCount() - ownerBinds
 						<< " worldNs=" << s.worldBegin << "," << s.worldEnd
 						<< " sceneNs=" << s.sceneBegin << "," << s.sceneEnd
+						<< " indexNs=" << record.indexBegin << "," << record.indexEnd
 						<< " epoch=" << s.ticket.sceneEpoch << " surface=" << s.ticket.surfaceEpoch
 						<< " swapNs=" << r.swapReturnedAtNs
 						<< " opaque=" << s.stats.pbrSceneDrawCalls - s.stats.pbrTransparentDrawCalls
@@ -606,7 +724,7 @@ namespace GL_RUNTIME
 		bool flush()
 		{
 			if (pending.empty()) return true;
-			const auto last = pending.back();
+			const auto last = pending.back().ticket;
 			return queue->drainThrough(last, deadlineAfterMs(30000)).ok && collect() && pending.empty();
 		}
 
@@ -646,24 +764,25 @@ namespace GL_RUNTIME
 				if (probe && id == 43)
 				{
 					if (!held.try_acquire_for(std::chrono::seconds(5))) return false;
-					std::cout << "FramePressure held=" << pending.front().frameId << " published=" << pending.back().frameId
+					std::cout << "FramePressure held=" << pending.front().ticket.frameId << " published=" << pending.back().ticket.frameId
 						<< " blocked=" << id << " worldCount=" << worldCount << " capacity=" << slots.size() << std::endl;
 					resume.release();
 				}
-				const auto oldest = pending.front();
+				const auto oldest = pending.front().ticket;
 				const auto deadline = deadlineAfterMs(30000);
-				while (!pending.empty() && pending.front() == oldest)
+				while (!pending.empty() && pending.front().ticket == oldest)
 				{
-#ifdef DSH_T23_PROBE
-					const auto waitStart = FrameTrace::nowNs();
-#endif
-					const auto wait = queue->drainThrough(oldest, deadlineAfterMs(4));
-#ifdef DSH_T23_PROBE
-					T23::waited(FrameTrace::nowNs() - waitStart);
-#endif
+					// A 1 ms condition timeout may sleep a full Windows tick.
+					// Keep the message pump responsive even under backpressure.
+					if (pacer.hasTimer()) pacer.slice(500'000);
+					else
+					{
+						const auto wait = queue->drainThrough(oldest, deadlineAfterMs(1));
+						if (!wait.ok && wait.code != QueueCode::Timeout) return false;
+					}
 					if (!collect()) return false;
-					if (wait.ok) break;
-					if (wait.code != QueueCode::Timeout || std::chrono::steady_clock::now() >= deadline) return false;
+					if (pending.empty() || pending.front().ticket != oldest) break;
+					if (std::chrono::steady_clock::now() >= deadline) return false;
 					if (!pump()) return false;
 				}
 				if (surface != GL_APP->surfaceVersion())
@@ -741,7 +860,16 @@ namespace GL_RUNTIME
 			s.ui = RuntimeGuiHost::finishFrame(config.frameId);
 			if (!s.ui.ok) return false;
 		}
-		if (callbacks.freezeDisplay) s.commitDisplay = callbacks.freezeDisplay(ticket.frameId);
+		auto display = callbacks.freezeDisplay ? callbacks.freezeDisplay(ticket.frameId) : RuntimeDisplayWork{};
+		Impl::Pending record{ ticket, std::move(display.commit) };
+		const auto buildIndex = [&](Impl::Pending& target) {
+			if (!display.build) return;
+			if (s.limited) target.indexBegin = FrameTrace::nowNs();
+			display.build();
+			if (s.limited) target.indexEnd = FrameTrace::nowNs();
+		};
+		// Single mode executes the whole draw inline in publish().
+		if (!p.threaded) buildIndex(record);
 		const auto copyStart = p.profileCosts ? FrameTrace::nowNs() : 0;
 		try { s.freeze(context, p.projection); }
 		catch (const std::exception& error)
@@ -771,8 +899,18 @@ namespace GL_RUNTIME
 			return false;
 		}
 		if (!p.extraction.markPublished(ticket.frameId)) return false;
-		p.pending.push_back(accepted.value);
+		const Ns published = FrameTrace::nowNs();
+		p.pending.push_back(std::move(record));
+		// RT now owns the frozen packet. Finish the GT-only lookup before
+		// collecting any receipt, pumping events or advancing the world.
+		if (p.threaded) buildIndex(p.pending.back());
 		if ((!p.threaded || last) && !p.flush()) return false;
+		if (p.threaded && !last)
+		{
+			const Ns until = p.pacer.deadline(ticket.frameId, FrameTrace::nowNs() - p.worldBegin, published);
+			if (p.pending.size() > 1 && !p.collect()) return false;
+			if (!s.capture) p.pacer.pace(until);
+		}
 		result = p.delivered;
 		return true;
 	}

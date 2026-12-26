@@ -70,6 +70,11 @@ namespace T23
 
     void cursor(double x, double y)
     {
+        if (target && x >= 620 && x < 1620 && y >= 321 && y < 400)
+        {
+            const auto seq = static_cast<unsigned>(x - 620) + static_cast<unsigned>(y - 321) * 1000;
+            std::printf("T23Arrival id=%u seq=%u callback=%lld\n", target, seq, GL_FRAME::FrameTrace::nowNs());
+        }
         if (target && !callback && x == pos(target) && y == 318)
         {
             callback = GL_FRAME::FrameTrace::nowNs();

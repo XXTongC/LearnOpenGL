@@ -313,6 +313,8 @@ namespace GL_RUNTIME
                 return fail("non-drawable-node");
             if (mesh->getMesh()->getCastShadow() != castShadow)
                 return fail("mesh-cast-shadow");
+            if (!ordered.empty() && mesh->getMesh()->getGeometry() != ordered.front()->getMesh()->getGeometry())
+                return fail("duplicate-fixture-geometry");
             ordered.push_back(mesh);
         }
         // SceneAssetWorldBuilder retains the document rows in spawn order.

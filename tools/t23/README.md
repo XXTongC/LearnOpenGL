@@ -42,3 +42,26 @@ python -B tools/t23/analyze.py $run
 ## 如何判定
 
 分析器成功退出仅表示指定组的原始证据通过结构检查。逐项检查 [项目验收门槛](../../docs/multithread-render/docs/05-issues.md) 和 [本次报告](../../docs/multithread-render/acceptance/t23-native-20261226.md)。历史 v1 比较器要求三种负载、与墙钟同次的完整输入数组及第 720 帧截图。冻结程序无输入回调数组，太阳系保留两种投影负载。禁止用帧起点代填回调时间、把第 721 帧标为第 720 帧，或给独立测量填入虚构的同轮字段。
+
+## PROD-16 同版复验
+
+此轮使用原生 Release 依赖。默认仓库仅有调试库，若 third_party/lib 缺少三个 Release 静态库，在仓库根目录用 PowerShell 运行以下命令。脚本从固定版本的上游源码构建 Assimp 5.4.3、随附的 zlib 和 GLFW 3.4。需要 Git、CMake、VS 2022 及空的新工作目录。它不会覆盖已有库。装好后再按本页开头编译两个程序，核实 Release 编译命令使用 /MD，链接行没有调试库。
+
+```powershell
+./tools/build_release_dependencies.ps1 -WorkDirectory D:/RenderEngineWork/release-deps
+```
+
+使用独立的新目录，以下步骤仅核对本轮 B/C，不补写 A 或 A0 记录。普通版本的 wall 与诊断版本的 input 各执行 48 次，避免并发运行其他图形负载。arrival 需要 Windows Python 3.13 或更高版本，使用进程间一致的性能计数器，注入只发往本次创建的窗口。
+
+```powershell
+python -B tools/t23/measure.py $run wall --candidate-only --candidate "$run/candidate.exe"
+foreach ($group in 'input','arrival','pause','memory') {
+    python -B tools/t23/measure.py $run $group --probe "$run/bin/text2.exe"
+    if ($LASTEXITCODE) { throw $group }
+}
+python -B tools/t23/analyze.py $run --groups wall input pause memory --candidate-only
+python -B tools/t23/check_prod16.py $run
+python -B tools/t23/arrival.py $run
+```
+
+check_prod16.py 检查各负载的配对增量、程序和回执，并按负载要求至少一次稳态场景绘制重叠。追加 `--every-round` 会额外要求每一轮都出现重叠。即使不指定该参数，也会逐项列出无交集的轮次。arrival.py 用独立投递的序号校验慢帧是否把时间转移到回调前。详见 [PROD-16 报告](../../docs/multithread-render/acceptance/prod16-latency-20261227.md)。

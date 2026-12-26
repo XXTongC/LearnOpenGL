@@ -561,11 +561,14 @@ namespace
 	// plain object and count the skip instead of dropping the node. P2-3: loaded
 	// geometries are imported once per resolved path and shared by every mesh that
 	// references the same file.
+	// Procedural geometry is immutable once uploaded. A different material
+	// shader can require a different VAO layout for the same document id.
+	using PrimitiveCache = std::map<int, std::map<const GLframework::Shader*, std::shared_ptr<GLframework::Geometry>>>;
 	std::shared_ptr<GLframework::Mesh> createMesh(
 		const SceneAsset& asset,
 		const SceneAssetObject& source,
 		const SceneAssetBuildContext& context,
-		SceneAssetBuildStats& stats,
+		SceneAssetBuildStats& stats, PrimitiveCache& primitives,
 		std::map<std::string, std::shared_ptr<GLframework::Geometry>>* geometryCache)
 	{
 		if (context.renderer == nullptr)
@@ -626,7 +629,9 @@ namespace
 		}
 		else
 		{
-			geometry = effectiveSource.rebuild(shader, &rebuildError);
+			auto& resource = primitives[source.geometry][shader.get()];
+			if (!resource) resource = effectiveSource.rebuild(shader, &rebuildError);
+			geometry = resource;
 		}
 		if (!geometry)
 		{
@@ -832,6 +837,7 @@ namespace GLengine
 			// P2-3: loaded geometries are imported once per resolved path and shared
 			// by every mesh that references the same file, matching the texture cache.
 			std::map<std::string, std::shared_ptr<GLframework::Geometry>> geometryCache;
+			PrimitiveCache primitives;
 
 			// P2-1: material sections are document-wide, so unbound classes are
 			// counted here even when no object references them; the document keeps
@@ -965,7 +971,7 @@ namespace GLengine
 				else if (source.className == "Mesh" || source.className == "MeshActor")
 				{
 					const std::shared_ptr<GLframework::Mesh> mesh =
-						createMesh(asset, source, context, local, &geometryCache);
+						createMesh(asset, source, context, local, primitives, &geometryCache);
 					if (mesh)
 					{
 						MeshActor& actor = level.spawnActor<MeshActor>(mesh, actorName);

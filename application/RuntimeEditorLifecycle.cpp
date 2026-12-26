@@ -52,7 +52,7 @@ namespace
 	// raced a command/undo is dropped instead of being applied to a new world.
 	GL_EDITOR::WorldIndex gDisplayedWorldIndex{};
 
-	std::function<void()> freezeDisplayedPickFrame(
+	GL_RUNTIME::RuntimeDisplayWork freezeDisplayedPickFrame(
 		GLframework::AppRuntimeContext& context,
 		GL_RUNTIME::RuntimeEditorLifecycleState& state,
 		GL_EDITOR::EditorInputRouter& router,
@@ -61,7 +61,7 @@ namespace
 	{
 		if (window == nullptr || context.cameraLights.camera == nullptr)
 		{
-			return [&router] { gDisplayedWorldIndex = {}; router.invalidatePickFrame("no-camera"); };
+			return { {}, [&router] { gDisplayedWorldIndex = {}; router.invalidatePickFrame("no-camera"); } };
 		}
 
 		int windowWidth = 0;
@@ -72,7 +72,7 @@ namespace
 		glfwGetFramebufferSize(window, &framebufferWidth, &framebufferHeight);
 		if (windowWidth <= 0 || windowHeight <= 0)
 		{
-			return [&router] { gDisplayedWorldIndex = {}; router.invalidatePickFrame("invalid-content-size"); };
+			return { {}, [&router] { gDisplayedWorldIndex = {}; router.invalidatePickFrame("invalid-content-size"); } };
 		}
 
 		GL_EDITOR::PickFrame frame;
@@ -118,22 +118,19 @@ namespace
 		frame.projectionVersion = displaySnapshot.valid
 			? displaySnapshot.projectionVersion
 			: GL_SCENE::worldProjectionVersion();
-		GL_EDITOR::WorldIndex index{};
+		GL_RUNTIME::RuntimeDisplayWork work;
+		auto index = std::make_shared<GL_EDITOR::WorldIndex>();
 		if (const GLengine::World* world = context.engineAttachments.engineWorld)
 		{
-			index = GL_EDITOR::WorldIndex::build(
-				*world,
-				GL_EDITOR::makeWorldCommitStamp(
-					frame.documentGeneration,
-					&state.editCommands(),
-					frame.projectionVersion
-				),
-				GL_EDITOR::makeWorldSessionAccess(
-					context.engineAttachments.engineWorldEditable,
-					GL_EDITOR::WorldSceneOrigin::Document,
-					true
-				)
-			);
+			const auto stamp = GL_EDITOR::makeWorldCommitStamp(
+				frame.documentGeneration, &state.editCommands(), frame.projectionVersion);
+			const auto access = GL_EDITOR::makeWorldSessionAccess(
+				context.engineAttachments.engineWorldEditable, GL_EDITOR::WorldSceneOrigin::Document, true);
+			// This pure CPU lookup is not a render dependency. Only the short-lived
+			// build closure borrows the live world, never the render packet.
+			work.build = [world, stamp, access, index] {
+				*index = GL_EDITOR::WorldIndex::build(*world, stamp, access);
+			};
 		}
 		// FIX-3 / selection-design §6.4: warm geometry bounds here on the frame
 		// path (resource-ready) instead of lazily inside a click. The first click
@@ -143,11 +140,12 @@ namespace
 		{
 			(void)GL_EDITOR::prewarmScenePickBounds(displayedScene);
 		}
-		return [&router, frame = std::move(frame), index = std::move(index)]() mutable
+		work.commit = [&router, frame = std::move(frame), index = std::move(index)]
 		{
-			gDisplayedWorldIndex = std::move(index);
+			gDisplayedWorldIndex = std::move(*index);
 			router.capturePickFrame(frame);
 		};
+		return work;
 	}
 
 	// F5-4b: a completed viewport click is resolved against the frame snapshot
@@ -676,7 +674,9 @@ namespace GL_RUNTIME
 		};
 		callbacks.recordDisplay = [&context, &state, window = config.window]()
 		{
-			freezeDisplayedPickFrame(context, state, state.editorInputRouter(), window, ImGui::GetFrameCount())();
+			auto work = freezeDisplayedPickFrame(context, state, state.editorInputRouter(), window, ImGui::GetFrameCount());
+			if (work.build) work.build();
+			work.commit();
 		};
 		callbacks.freezeDisplay = [&context, &state, window = config.window](std::uint64_t ticket)
 		{

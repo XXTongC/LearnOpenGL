@@ -26,15 +26,15 @@ using namespace GLframework;
 namespace
 {
 	// The camera and all other passes retain the original instance stream.
-	// One scratch VAO per point pass, allocated only on partial visibility.
+	// One scratch VAO for position-only shadow draws, allocated on demand.
 	// Orphaning the buffer lets the driver finish reading earlier faces.
-	struct PointFaceStream
+	struct ShadowStream
 	{
 		GLuint vao{}, buffer{};
 		GLint previousArray{};
 		std::vector<glm::mat4> visible;
 
-		~PointFaceStream()
+		~ShadowStream()
 		{
 			if (vao) glDeleteVertexArrays(1, &vao);
 			if (buffer) glDeleteBuffers(1, &buffer);
@@ -66,6 +66,47 @@ namespace
 			if (visible.empty()) return false;
 			if (visible.size() == matrices.size()) return ShadowMeshDraw::drawOpaque(mesh, shader);
 
+			submit(geometry, shader, model);
+			return true;
+		}
+
+		// Adjacent opaque meshes share the position/index streams. Keep
+		// original ordering and leave alpha and existing instances alone.
+		std::shared_ptr<Mesh> first;
+		int flush(Shader& shader)
+		{
+			if (!first) return 0;
+			if (visible.size() == 1) ShadowMeshDraw::drawOpaque(first, shader);
+			else submit(first->getGeometry(), shader, glm::mat4(1.f));
+			first.reset();
+			visible.clear();
+			return 1;
+		}
+
+		int append(const std::shared_ptr<Mesh>& mesh, Shader& shader,
+			const Frustum* face, PBRShadowAtlasStats& stats)
+		{
+			const auto geometry = mesh->getGeometry();
+			if (mesh->getType() != ObjectType::Mesh || !geometry ||
+				!geometry->getPositionBuffer() || !geometry->getIndexBuffer())
+			{
+				const int pending = flush(shader);
+				const bool drawn = face ? draw(mesh, shader, *face, stats)
+					: ShadowMeshDraw::drawOpaque(mesh, shader);
+				return pending + int(drawn);
+			}
+			const int pending = first && first->getGeometry() != geometry ? flush(shader) : 0;
+			if (!first)
+			{
+				first = mesh;
+				visible.clear();
+			}
+			visible.push_back(mesh->getModelMatrix());
+			return pending;
+		}
+
+		void submit(const std::shared_ptr<Geometry>& geometry, Shader& shader, const glm::mat4& model)
+		{
 			if (!vao)
 			{
 				glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &previousArray);
@@ -96,7 +137,6 @@ namespace
 				nullptr, static_cast<GLsizei>(visible.size()));
 			glBindVertexArray(0);
 			glBindBuffer(GL_ARRAY_BUFFER, previousArray);
-			return true;
 		}
 	};
 
@@ -144,11 +184,19 @@ namespace
 		return seed;
 	}
 
+	// Frozen meshes and material copies alternate physical addresses every
+	// frame. Their source id already includes resource replacement. Live
+	// meshes retain the original address-based invalidation.
+	std::uint64_t casterIdentity(const Mesh& mesh)
+	{
+		return mesh.frozenCasterId() ? mesh.frozenCasterId() : reinterpret_cast<std::uintptr_t>(&mesh);
+	}
+
 	// Identity and current transform of a caster, so that a face is only redrawn
 	// when one of the meshes visible from it actually changed.
 	std::uint64_t hashCaster(std::uint64_t seed, const std::shared_ptr<Mesh>& mesh)
 	{
-		const auto identity = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(mesh.get()));
+		const auto identity = casterIdentity(*mesh);
 		seed = hashCombine(seed, identity);
 		seed = hashMatrix(seed, mesh->getModelMatrix());
 		return hashCombine(seed, PBRAlphaShadowBinder::isAlphaMaskedPbrMesh(mesh) ? 1u : 0u);
@@ -175,13 +223,13 @@ namespace
 			}
 
 			++casterCount;
-			signature = hashCombine(signature, static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(mesh.get())));
+			signature = hashCombine(signature, casterIdentity(*mesh));
 			const auto geometry = mesh->getGeometry();
 			signature = hashCombine(signature, geometry
 				? static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(geometry.get()))
 				: 0u);
 			const auto& material = mesh->getMaterialRef();
-			signature = hashCombine(signature, material
+			signature = hashCombine(signature, material && !mesh->frozenCasterId()
 				? static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(material.get()))
 				: 0u);
 			if (material && material->getMaterialType() == MaterialType::PBRMaterial)
@@ -323,6 +371,7 @@ int PBRShadowAtlasRenderPass::renderDirectionalAtlas(
 
 	int drawCalls = 0;
 	glViewport(0, 0, stats.directionalResolution, stats.directionalResolution);
+	ShadowStream stream;
 	for (int layer = 0; layer < layerCount; ++layer)
 	{
 		glFramebufferTextureLayer(
@@ -359,11 +408,9 @@ int PBRShadowAtlasRenderPass::renderDirectionalAtlas(
 				continue;
 			}
 
-			if (ShadowMeshDraw::drawOpaque(mesh, *shadowShader))
-			{
-				++drawCalls;
-			}
+			drawCalls += stream.append(mesh, *shadowShader, nullptr, stats);
 		}
+		drawCalls += stream.flush(*shadowShader);
 		shadowShader->end();
 
 		if (alphaShadowShader)
@@ -465,7 +512,7 @@ int PBRShadowAtlasRenderPass::renderPointAtlas(
 
 	int drawCalls = 0;
 	int atlasPointIndex = 0;
-	PointFaceStream stream;
+	ShadowStream stream;
 	glViewport(0, 0, stats.pointResolution, stats.pointResolution);
 	for (const auto& pointLight : pointLights)
 	{
@@ -568,11 +615,9 @@ int PBRShadowAtlasRenderPass::renderPointAtlas(
 					continue;
 				}
 
-				if (stream.draw(mesh, *shadowDistanceShader, faceFrustum, stats))
-				{
-					++drawCalls;
-				}
+				drawCalls += stream.append(mesh, *shadowDistanceShader, &faceFrustum, stats);
 			}
+			drawCalls += stream.flush(*shadowDistanceShader);
 			shadowDistanceShader->end();
 
 			if (alphaPointShadowShader)

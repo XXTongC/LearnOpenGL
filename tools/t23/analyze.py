@@ -183,12 +183,12 @@ def replay(work, c, n):
     return digest(file)
 
 
-def wall(root, out, programs, group, cases):
+def wall(root, out, programs, group, cases, pairs=("AB", "BC")):
     results, slow, witness, intervals = [], [], [], []
     size = [1280, 720] if group == "small" else [1920, 1080]
     rounds = 1 if group == "small" else 6
     for c in cases:
-        for pair in ("AB", "BC"):
+        for pair in pairs:
             for i in range(1, rounds + 1):
                 previous = None
                 for v in pair if i % 2 else pair[::-1]:
@@ -313,7 +313,7 @@ def wall(root, out, programs, group, cases):
         return
     table = []
     for c in cases:
-        for pair in ("AB", "BC"):
+        for pair in pairs:
             for metric in ("fps", "p50", "p95", "p99"):
                 a, b = (
                     [x[metric] for x in results if (x["case"], x["pair"], x["variant"]) == (c, pair, v)]
@@ -680,6 +680,7 @@ def main():
         default=["control", "wall", "small", "input", "pause", "memory", "cpu", "gpu", "soak"],
     )
     parser.add_argument("--cases", nargs="+", choices=CASES, default=CASES)
+    parser.add_argument("--candidate-only", action="store_true", help="Analyze only B/C for wall and small")
     args = parser.parse_args()
     root = args.directory
     out = root / "results"
@@ -691,7 +692,7 @@ def main():
         elif group == "soak":
             durability(root, out, programs)
         elif group in ("wall", "small"):
-            wall(root, out, programs, group, args.cases)
+            wall(root, out, programs, group, args.cases, ("BC",) if args.candidate_only else ("AB", "BC"))
         elif group in ("input", "pause"):
             real_input(root, out, programs, args.cases, group)
         elif group == "memory":

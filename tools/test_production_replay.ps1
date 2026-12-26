@@ -1,5 +1,17 @@
 param([string]$Configuration = 'Release', [int]$Frames = 48)
 $ErrorActionPreference = 'Stop'
+# -WindowStyle Hidden applies to the console. GLFW creates a separate
+# visible window. A physical pointer on a panel edge changes ImGui's
+# hover highlight, so hide only the new test process's own GLFW window.
+if (-not ('ReplayWindow' -as [type])) {
+    Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class ReplayWindow {
+    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd, int cmd);
+}
+'@
+}
 $repo=Split-Path $PSScriptRoot
 $cwd=Join-Path $repo 'audit/run'
 $logs=Join-Path $cwd "production-$Configuration"
@@ -19,6 +31,15 @@ foreach ($fixture in 'editor','solar-follow','pressure') {
         $options += '--project="' + $repo + '"'
         $p=Start-Process -FilePath "$repo/x64/$Configuration/text2.exe" -WorkingDirectory $work -ArgumentList $options -PassThru -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err"
         $null=$p.Handle
+        $startup = [Diagnostics.Stopwatch]::StartNew()
+        while (!$p.HasExited -and $startup.ElapsedMilliseconds -lt 5000) {
+            $p.Refresh()
+            if ($p.MainWindowHandle -and $p.MainWindowTitle -eq 'MyFirstWindow') {
+                [void][ReplayWindow]::ShowWindowAsync($p.MainWindowHandle, 0)
+                break
+            }
+            Start-Sleep -Milliseconds 10
+        }
         if (!$p.WaitForExit(180000)) { $p.Kill(); throw "$id timeout" }
         $p.WaitForExit()
         if ($p.ExitCode) { throw "$id exit $($p.ExitCode) $(Get-Content "$log.err" -Tail 3)" }
@@ -34,8 +55,27 @@ foreach ($fixture in 'editor','solar-follow','pressure') {
             if (!($rows -match "^FrameFixture castShadow=$cast ") -or @($receipts -match $pattern).Count -ne $Frames) {
                 throw "$id incorrect point shadow workload"
             }
+            if ($cast -and $Frames -ge 4) {
+                # Fixed fixture rotates only a subset. Both physical slots must
+                # reuse unchanged faces, with other faces still redrawn.
+                $draws = @($receipts | ForEach-Object { [int]([regex]::Match($_,'pointDraws=(\d+)').Groups[1].Value) })
+                if ($fixture -eq 'pressure' -and $draws[0] -gt 12) { throw "$id repeated opaque geometry not batched per face" }
+                if ($draws[2] -ge $draws[0] -or $draws[3] -ge $draws[0]) {
+                    throw "$id shadow cache lost across slot rotation"
+                }
+            }
         }
         if ($fixture -eq 'pressure' -and @($receipts -match 'opaque=4096 effects=4 ').Count -ne $Frames) {throw "$id pressure workload"}
+        if ($fixture -eq 'pressure' -and $Frames -ge 8) {
+            $overlaps = 0
+            foreach ($row in $receipts) {
+                if ($row -notmatch 'sceneNs=(\d+),(\d+).*indexNs=(\d+),(\d+)') {throw "$id missing index interval"}
+                $start,$end,$a,$b = [long]$Matches[1],[long]$Matches[2],[long]$Matches[3],[long]$Matches[4]
+                if ($a -le 0 -or $b -le $a) {throw "$id invalid index interval"}
+                if ($a -lt $end -and $start -lt $b) {++$overlaps}
+            }
+            if (($mode -eq 'threaded') -ne ($overlaps -gt 0)) {throw "$id unexpected RT/index overlap $overlaps"}
+        }
         if ($fixture -eq 'editor' -and @($receipts -match 'opaque=128 effects=0 ').Count -ne $Frames) {throw "$id editor workload"}
         foreach ($place in 'first','last') {
             $out=Join-Path $logs "$id-$place.ppm"

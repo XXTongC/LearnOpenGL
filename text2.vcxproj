@@ -118,6 +118,10 @@
       <AdditionalLibraryDirectories>$(SolutionDir)third_party\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
   </ItemDefinitionGroup>
+  <PropertyGroup>
+    <ReleaseGlfw>glfw3.lib</ReleaseGlfw>
+    <ReleaseGlfw Condition="Exists('$(ProjectDir)third_party\lib\glfw3-release.lib')">glfw3-release.lib</ReleaseGlfw>
+  </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
@@ -139,7 +143,7 @@
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalLibraryDirectories>$(ProjectDir)third_party\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies Condition="Exists('$(ProjectDir)third_party\lib\assimp-vc143-mt.lib') And Exists('$(ProjectDir)third_party\lib\zlibstatic.lib')">zlibstatic.lib;assimp-vc143-mt.lib;glfw3.lib;opengl32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies Condition="Exists('$(ProjectDir)third_party\lib\assimp-vc143-mt.lib') And Exists('$(ProjectDir)third_party\lib\zlibstatic.lib')">zlibstatic.lib;assimp-vc143-mt.lib;$(ReleaseGlfw);opengl32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalDependencies Condition="!Exists('$(ProjectDir)third_party\lib\assimp-vc143-mt.lib') Or !Exists('$(ProjectDir)third_party\lib\zlibstatic.lib')">zlibstaticd.lib;assimp-vc143-mtd.lib;glfw3.lib;opengl32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
@@ -1596,8 +1600,12 @@
     <Natvis Include="third_party\imgui\imgui.natvis" />
   </ItemGroup>
   <ItemGroup>
-    <Library Include="third_party\lib\assimp-vc143-mtd.lib" />
-    <Library Include="third_party\lib\zlibstaticd.lib" />
+    <Library Include="third_party\lib\assimp-vc143-mtd.lib">
+      <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64' And Exists('$(ProjectDir)third_party\lib\assimp-vc143-mt.lib') And Exists('$(ProjectDir)third_party\lib\zlibstatic.lib')">true</ExcludedFromBuild>
+    </Library>
+    <Library Include="third_party\lib\zlibstaticd.lib">
+      <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64' And Exists('$(ProjectDir)third_party\lib\assimp-vc143-mt.lib') And Exists('$(ProjectDir)third_party\lib\zlibstatic.lib')">true</ExcludedFromBuild>
+    </Library>
   </ItemGroup>
   <ItemGroup>
     <Text Include="fbx\bag\source_attribution.txt" />
