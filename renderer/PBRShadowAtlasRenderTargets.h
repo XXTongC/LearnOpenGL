@@ -26,6 +26,7 @@ namespace GLframework
 		unsigned int framebuffer{ 0 };
 		unsigned int directionalDepthTexture{ 0 };
 		unsigned int pointDepthTexture{ 0 };
+		unsigned long long pointInstancesTested{}, pointInstancesDrawn{};
 	};
 
 	class PBRShadowAtlasRenderTargets

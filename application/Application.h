@@ -2,6 +2,9 @@
 #define GL_APP GL_APPLICATION::Application::getInstance()
 
 #include <cstdint>
+#include <functional>
+#include <vector>
+#include <atomic>
 
 struct GLFWwindow;
 
@@ -36,6 +39,10 @@ namespace GL_APPLICATION
 		bool init(const int& width = 800, const int& height = 600);
 		bool shouldClose() const;
 		void pollEvents();
+		void collectInput();
+		void dispatchInput();
+		void onInput(std::function<void()> event);
+		uint64_t surfaceVersion() const { return mSurfaceVersion.load(); }
 		bool update();
 		void swapBuffers();
 		void destroy();
@@ -44,6 +51,9 @@ namespace GL_APPLICATION
 
 	private:
 		static Application* mInstance;
+		std::atomic<uint64_t> mSurfaceVersion{ 1 };
+		bool mCollecting{ false };
+		std::vector<std::function<void()>> mPendingInput;
 		static void keyCallback(GLFWwindow* window, int key, int scancode, int action, int mods);
 		static void framebufferSizecallback(GLFWwindow* window, int width, int height);
 		static void mouseCallback(GLFWwindow* window, int button, int action, int mods);

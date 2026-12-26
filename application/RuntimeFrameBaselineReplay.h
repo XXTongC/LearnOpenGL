@@ -19,7 +19,7 @@ namespace GL_RUNTIME
         static bool prepare(GLframework::AppRuntimeContext& context,
             const std::string& fixture, RuntimeEditorLifecycleState* editorState);
         static bool active();
-        static bool advance(GLframework::AppRuntimeContext& context, unsigned int frameId);
+        static bool advance(GLframework::AppRuntimeContext& context, unsigned int frameId, bool pipelined = false);
         static const FrameExtras* extras(std::uint64_t renderFrameId);
         static bool report(GLframework::AppRuntimeContext& context, unsigned int frameId);
         static void reset();

@@ -266,26 +266,44 @@ namespace GL_RUNTIME
 		const bool full = forceFull || publishedSeq_ == 0 || publishedEpoch_ != src.sceneEpoch;
 		const std::uint64_t watermark = editSerial_;
 
-		// Candidate baseline: the published proxies for a delta, empty for a
-		// full packet (a new epoch resets the generation history).
+		// Stable identities at the same traversal positions prove uniqueness
+		// and rule out creates/removals. Keep the published maps read-only
+		// until the queue accepts the packet, including on abandonment.
+		bool patchOnly = !full && src.nodes.size() == published_.size();
+		for (std::size_t i = 0; patchOnly && i < src.nodes.size(); ++i)
+		{
+			const auto& node = src.nodes[i];
+			const auto it = published_.find(node.stableId);
+			patchOnly = it != published_.end() && it->second.traversalOrder == i
+				&& (!node.generation || node.generation == it->second.key.generation);
+		}
 		std::unordered_map<Id, RenderProxy> candidate;
 		std::unordered_map<Id, Id> maxGeneration;
-		if (!full)
+		if (!full && !patchOnly)
 		{
 			candidate = published_;
 			maxGeneration = publishedMaxGeneration_;
 		}
 
 		std::vector<ProxyChange> upserts;
-		upserts.reserve(src.nodes.size());
+		upserts.reserve(patchOnly ? stats_.lastChanges : src.nodes.size());
 		std::vector<std::pair<std::uint32_t, ProxyChange>> removals;
 		std::unordered_set<Id> present;
-		present.reserve(src.nodes.size());
+		if (!patchOnly) present.reserve(src.nodes.size());
 
 		for (std::size_t index = 0; index < src.nodes.size(); ++index)
 		{
 			const ProjectedNode& node = src.nodes[index];
 			const Id stableId = node.stableId;
+
+			if (patchOnly)
+			{
+				const auto& before = published_.at(stableId);
+				const auto proxy = buildProxy(node, src.sceneEpoch, before.key.generation, static_cast<std::uint32_t>(index));
+				const auto mask = changedFields(before, proxy);
+				if (mask) upserts.push_back(makeChange(ProxyChangeKind::Update, proxy.key, mask, proxy));
+				continue;
+			}
 
 			// Generation: 0 lets extraction assign/keep; an explicit value is
 			// kept unless it would collide with the generation history.
@@ -346,7 +364,7 @@ namespace GL_RUNTIME
 			maxGeneration[stableId] = std::max(previousMax, generation);
 		}
 
-		if (!full)
+		if (!full && !patchOnly)
 		{
 			for (const auto& entry : published_)
 			{
@@ -364,7 +382,8 @@ namespace GL_RUNTIME
 			[](const std::pair<std::uint32_t, ProxyChange>& a, const std::pair<std::uint32_t, ProxyChange>& b) { return a.first < b.first; });
 
 		std::vector<ProxyChange> changes;
-		changes.reserve(removals.size() + upserts.size());
+		if (removals.empty()) changes.swap(upserts);
+		else changes.reserve(removals.size() + upserts.size());
 		for (auto& removal : removals)
 			changes.push_back(std::move(removal.second));
 		for (auto& upsert : upserts)
@@ -424,6 +443,14 @@ namespace GL_RUNTIME
 		pending_.maxGeneration = std::move(maxGeneration);
 		pending_.frozenChanges = changeCount;
 		pending_.wasFull = full;
+		pending_.patchOnly = patchOnly;
+		pending_.updates.clear();
+		if (patchOnly)
+		{
+			pending_.updates.reserve(delta.changes.size());
+			for (const auto& change : delta.changes) pending_.updates.push_back(change.value);
+		}
+		stats_.baselineCopies = patchOnly ? pending_.updates.size() : src.nodes.size();
 
 		stats_.lastChanges = changeCount;
 		stats_.lastCreates = creates;
@@ -451,8 +478,16 @@ namespace GL_RUNTIME
 
 		// The frozen candidates become the diff baseline; the published epoch
 		// and sequence advance together.
-		published_ = std::move(pending_.proxies);
-		publishedMaxGeneration_ = std::move(pending_.maxGeneration);
+		if (pending_.patchOnly)
+		{
+			for (const auto& proxy : pending_.updates)
+				published_.at(proxy.key.stableId) = proxy;
+		}
+		else
+		{
+			published_ = std::move(pending_.proxies);
+			publishedMaxGeneration_ = std::move(pending_.maxGeneration);
+		}
 		publishedEpoch_ = pending_.epoch;
 		publishedSeq_ = pending_.nextSeq;
 

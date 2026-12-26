@@ -54,6 +54,14 @@ namespace GL_RUNTIME
             std::unique_ptr<RelativeTransformGesture> gesture;
             unsigned int frame{ 0 };
             unsigned int reportedFrame{ 0 };
+            struct Sample
+            {
+                unsigned int frame{}, drags{};
+                const char* action{};
+                std::uint64_t digest{};
+                Vector3 location{};
+            };
+            Sample samples[2]{};
             unsigned int committedDrags{ 0 };
             const char* action{ "none" };
             std::uint64_t identityDigest{ kDigestInitial };
@@ -335,12 +343,12 @@ namespace GL_RUNTIME
     bool RuntimeFrameBaselineReplay::active() { return state != nullptr; }
 
     bool RuntimeFrameBaselineReplay::advance(GLframework::AppRuntimeContext& context,
-        unsigned int frameId)
+        unsigned int frameId, bool pipelined)
     {
         if (!state) return true;
         auto& replay = *state;
         if (frameId != replay.frame + 1u ||
-            replay.reportedFrame != replay.frame || !setPose(context, replay.pressure))
+            (!pipelined && replay.reportedFrame != replay.frame) || !setPose(context, replay.pressure))
             return fail("replay-sequence");
         if (replay.pressure)
         {
@@ -360,6 +368,11 @@ namespace GL_RUNTIME
         }
         else if (!stepDrag(replay, frameId))
             return false;
+        if (frameId > replay.reportedFrame + 2u) return fail("replay-overflow");
+        auto& sample = replay.samples[frameId % 2];
+        sample = { frameId, replay.committedDrags, replay.action, replay.poseDigest };
+        if (!replay.pressure)
+            sample.location = replay.nodes[55].component->getRelativeTransform().location;
         replay.frame = frameId;
         return true;
     }
@@ -376,7 +389,8 @@ namespace GL_RUNTIME
     {
         if (!state) return true;
         auto& replay = *state;
-        if (frameId != replay.frame || frameId != replay.reportedFrame + 1u)
+        const auto& sample = replay.samples[frameId % 2];
+        if (frameId != sample.frame || frameId != replay.reportedFrame + 1u)
             return fail("replay-report-sequence");
         const auto& renderer = context.renderResources.renderer();
         if (!renderer) return fail("renderer-missing");
@@ -397,13 +411,13 @@ namespace GL_RUNTIME
             return fail("unexpected-editor-vfx");
         replay.csv << frameId << ',' << frameId - 1u << ',' << replay.nodes.size() << ','
             << (replay.pressure ? kMotionNodes : 1) << ",1," << replay.nodes.size() << ','
-            << replay.identityDigest << ',' << replay.poseDigest << ',' << replay.action << ','
-            << replay.committedDrags << ',';
+            << replay.identityDigest << ',' << sample.digest << ',' << sample.action << ','
+            << sample.drags << ',';
         if (replay.pressure)
             replay.csv << ",,,,";
         else
         {
-            const auto& picked = replay.nodes[55].component->getRelativeTransform().location;
+            const auto& picked = sample.location;
             replay.csv << "56," << picked.x << ',' << picked.y << ',' << picked.z << ',';
         }
         replay.csv << camera->mPosition.x << ',' << camera->mPosition.y << ',' << camera->mPosition.z << ','

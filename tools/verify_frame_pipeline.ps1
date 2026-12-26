@@ -70,7 +70,7 @@
 #          Frame 1's first span is Poll and the earliest span of the run.
 # Cases:   T01, T02, T03, T04, T05, T06, T07, T08, T09, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T21, T22, T24. Without -Cases every automatic case of the selected modes
 #          runs (baseline -> T01, trace -> T02, T03, time -> T04, T05, T06, scene -> T07, T08, T09, view -> T10, T11, rhi -> T12, T13, T14, queue -> T15, T16, runtime -> T17, T21, editor -> T18, T19, T20, ui -> T22). Without -Modes
-#          the modes are inferred from -Cases / -Subcases. Cases that do not belong to the selected modes are rejected.
+#          the modes are inferred from -Cases / -Subcases, or all automatic modes run when both are omitted. Cases that do not belong to the selected modes are rejected.
 #          T24 has no automatic run at M6 (only its write-fail subcase is executed early); select it as -Subcases T24/write-fail.
 # Subcases: T02/last-back, T02/first-back, T03/mixed-clock, T24/write-fail, T15/<sub>, T16/<sub>, T17/<sub>, T21/<sub>, T18/<sub>, T19/<sub>, T20/<sub>. A filtered case only requires and reports its
 #          subcheck (manifest.result becomes "Subcheck <case>/<sub>"); it never counts as the
@@ -93,7 +93,7 @@
 #          only (other modes are rejected with exit 2). both runs runtime and editor cases twice
 #          (single and threaded) and the remaining modes once (single); in the final summary those
 #          cases are labelled T17/single, T17/threaded, ..., others keep Txx=Code. The default
-#          execution remains single and the production application always runs single.
+#          execution remains single. For the production loop see test_production_frames.ps1.
 # Exit:    0 passed, 1 assertion/missing evidence, 2 usage/unsupported, 3 timeout.
 [CmdletBinding()]
 param(
@@ -276,8 +276,7 @@ if ($Subcases) {
     }
 }
 if (!$Modes -and !$Cases -and !$Subcases) {
-    Write-Error 'All-mode verification is not yet implemented. Select -Modes baseline, trace, time, scene, view, rhi, queue, runtime, editor or ui (or -Cases T01..T22, or -Subcases T24/write-fail).' -ErrorAction Continue
-    exit 2
+    $modeList = @('baseline', 'trace', 'time', 'scene', 'view', 'rhi', 'ui', 'queue', 'runtime', 'editor')
 }
 if ($modeList.Count -eq 0) {
     $inferred = @()

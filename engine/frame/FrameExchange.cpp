@@ -305,7 +305,7 @@ namespace GL_FRAME
 			lease.owner_ = nullptr;
 			// Epoch invalidation releases a Building slot eagerly, so such a
 			// lease no longer "matches" the slot; report the epoch first.
-			if (lease.ticket_.sceneEpoch != sceneEpoch_ || lease.ticket_.surfaceEpoch != surfaceEpoch_)
+			if (lease.ticket_.sceneEpoch != sceneEpoch_ || (!matches && lease.ticket_.surfaceEpoch != surfaceEpoch_))
 			{
 				if (matches) releaseBuildingSlotLocked_(lease.slot_);
 				cv_.notify_all();
@@ -361,7 +361,7 @@ namespace GL_FRAME
 		lease.reset();
 	}
 
-	QueueResult FrameExchange::beginSceneEpoch(Id sceneEpoch, std::string reason)
+	QueueResult FrameExchange::beginSceneEpoch(Id sceneEpoch, std::string reason, bool restartSequence)
 	{
 		bool changed = false;
 		{
@@ -371,6 +371,7 @@ namespace GL_FRAME
 			sceneEpoch_ = sceneEpoch;
 			changed = cancelQueuedForEpochLocked_(true, reason.empty() ? std::string("scene-epoch-change") : reason);
 			changed = invalidateBuildingForEpochLocked_(true) || changed;
+			if (restartSequence) nextPublicationSeq_ = config_.firstPublicationSeq;
 		}
 		if (changed) cv_.notify_all();
 		return QueueResult::success();
@@ -470,6 +471,10 @@ namespace GL_FRAME
 				return QueueResult::failure(QueueCode::ControlFull, "control channel is full");
 			}
 			control_.push_back(std::move(message));
+			// Resizes apply to future reservations. Already reserved frames must
+			// still deliver their scene deltas, even if presentation is skipped.
+			if (control_.back().kind == ControlMessage::Kind::Resize)
+				surfaceEpoch_ = control_.back().id;
 			++stats_.controlPosted;
 		}
 		cv_.notify_all();
@@ -655,6 +660,8 @@ namespace GL_FRAME
 		receipt.world = slot.packet.header.world;
 		receipt.end = validEnd ? result.end : FrameEnd::Failed;
 		receipt.statusOk = receipt.end == FrameEnd::Failed ? false : result.statusOk;
+		receipt.captureWritten = result.captureWritten;
+		receipt.captureError = result.captureError;
 		receipt.status = validEnd ? result.status : std::string("invalid consumer end");
 		receipt.completedAtNs = nowNs_();
 		if (receipt.end == FrameEnd::Swapped && result.hasSwapReturnedAtNs)
@@ -704,6 +711,12 @@ namespace GL_FRAME
 		auto it = tickets_.find(outReceipt.ticket.frameId);
 		if (it != tickets_.end()) it->second.collected = true;
 		lastCollected_ = outReceipt.ticket;
+		recentCollectedIds_.push_back(outReceipt.ticket.frameId);
+		if (recentCollectedIds_.size() > 3)
+		{
+			tickets_.erase(recentCollectedIds_.front());
+			recentCollectedIds_.pop_front();
+		}
 		++stats_.collected;
 		if (outstanding_ > 0) --outstanding_;
 		stats_.outstanding = outstanding_;
@@ -770,6 +783,21 @@ namespace GL_FRAME
 		}
 	}
 
+	bool FrameExchange::serviceOwner(void (*call)(void*), void* payload)
+	{
+		if (!call || config_.mode != ExchangeMode::Threaded) return false;
+		std::unique_lock lock(mutex_);
+		if (fatal_ || closing_ || service_) return false;
+		service_ = call;
+		serviceData_ = payload;
+		cv_.notify_all();
+		cv_.wait(lock, [this] { return !service_ || (!serviceRunning_ && (fatal_ || closing_)); });
+		const bool ran = !service_;
+		service_ = nullptr;
+		serviceData_ = nullptr;
+		return ran && !fatal_;
+	}
+
 	void FrameExchange::consumerLoop_(std::stop_token token) noexcept
 	{
 		// M8 device handoff: the consumer thread is the device owner thread.
@@ -816,6 +844,19 @@ namespace GL_FRAME
 				if (fatal_ || closing_ || token.stop_requested()) break;
 				if (firstReadyIndexLocked_() == kNoSlot)
 				{
+					if (service_)
+					{
+						serviceRunning_ = true;
+						lock.unlock();
+						bool failed = false;
+						try { service_(serviceData_); } catch (...) { failed = true; }
+						lock.lock();
+						serviceRunning_ = false;
+						service_ = nullptr;
+						if (failed) fatal_ = true;
+						cv_.notify_all();
+						continue;
+					}
 					// C09: predicate wait. Predicate true only means "re-evaluate";
 					// stop always wins over runnable work (decideWake checks the
 					// token). Every place that requests the exchange stop first
@@ -825,8 +866,8 @@ namespace GL_FRAME
 					// GCC 12 libstdc++ can deadlock between the stop callback
 					// registered by that wait and stop_source::request_stop()
 					// called from requestStop()/join() on another thread.
-					cv_.wait(lock, [this, &token] { return fatal_ || closing_ || token.stop_requested() || firstReadyIndexLocked_() != kNoSlot; });
-					const WakeDecision decision = decideWake(fatal_, token.stop_requested(), closing_, firstReadyIndexLocked_() != kNoSlot, false);
+					cv_.wait(lock, [this, &token] { return fatal_ || closing_ || token.stop_requested() || service_ || firstReadyIndexLocked_() != kNoSlot; });
+					const WakeDecision decision = decideWake(fatal_, token.stop_requested(), closing_, service_ || firstReadyIndexLocked_() != kNoSlot, false);
 					if (decision != WakeDecision::Work) break;
 					continue;
 				}

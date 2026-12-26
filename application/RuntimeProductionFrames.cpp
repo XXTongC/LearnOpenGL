@@ -1,0 +1,725 @@
+#include "RuntimeProductionFrames.h"
+
+#include "Application.h"
+#include "AppRuntimeContext.h"
+#include "RuntimeFrameRunnerTypes.h"
+#include "RuntimeFrameRunner.h"
+#include "RuntimeFrameCallbacks.h"
+#include "RuntimeRendererFrameBridgeAdapter.h"
+#include "RuntimeFramePipelineProfile.h"
+#include "VfxSession.h"
+#include "../renderer/PostProcessSettings.h"
+#include "../renderer/renderer.h"
+#include "../renderer/RendererFrameStats.h"
+#include "../camera/perspectivecamera.h"
+#include "../camera/orthographiccamera.h"
+#include "RuntimeGuiHost.h"
+#include "RuntimeVerificationCapture.h"
+#include "../engine/frame/FrameTrace.h"
+#include "../renderer/rhi/gl/GlOwnerGate.h"
+#include "../third_party/GLFW/glfw3.h"
+
+#include <algorithm>
+#include <iostream>
+#include <utility>
+#include <variant>
+
+#include "RuntimeVerificationOutcome.h"
+#include "RuntimeFrameExtraction.h"
+#include "RuntimeFrameBaselineReplay.h"
+#include "../renderer/scene/RenderScene.h"
+#include "../framework/RenderRevision.h"
+#include "../light/shadow/directionalLightShadow/directionalLightShadow.h"
+#include "../light/shadow/directionalLightCSMShadow/directionalLightCSMShadow.h"
+#include "../light/shadow/pointLightShadow/pointLightShadow.h"
+#include "../engine/frame/FrameExchange.h"
+#include "../engine/RendererBackendFrameTypes.h"
+#include "../framework/scene.h"
+#include "../mesh/instancedMesh.h"
+#include "../light/pointLight.h"
+#include "../light/spotLight.h"
+#include "../light/ambientLight.h"
+#include "../light/directionalLight.h"
+#include "../renderer/RendererFramePassProfile.h"
+#include "../renderer/FrameRenderTargets.h"
+#include "../materials/pbrMaterial/PBRCelestialMaterial.h"
+#include "../materials/pbrMaterial/PBRMaterial.h"
+#include "../materials/phongMaterial.h"
+#include "../materials/whiteMaterial.h"
+#include "../materials/depthMaterial.h"
+#include "../materials/opacityMaskMatetial.h"
+#include "../materials/screenMaterial.h"
+#include "../materials/cubeMaterial.h"
+#include "../materials/cubeSphereMaterial.h"
+#include "../materials/phongEnvMaterial.h"
+#include "../materials/phongEnvSphereMaterial.h"
+#include "../materials/phongInstanceMaterial.h"
+#include "../materials/phongNormalMaterial/phongNormalMaterial.h"
+#include "../materials/grassInstanceMaterial/grassInstanceMaterial.h"
+#include "../materials/phongParallaxMaterial/phongParallaxMaterial.h"
+#include "../materials/phongShadowMaterial/phongShadowMaterial.h"
+#include "../materials/phongCSMShadowMaterial/phongCSMShadowMaterial.h"
+#include "../materials/phongPointShadowMaterial/phongPointShadowMaterial.h"
+#include "../materials/unlitTexturedMaterial.h"
+#include "../materials/atmosphereMaterial.h"
+
+#include <array>
+#include <cstdlib>
+#include <future>
+#include <semaphore>
+
+namespace GL_RUNTIME
+{
+	using namespace GL_FRAME;
+
+	namespace
+	{
+		using namespace GLframework;
+		void releaseDevice()
+		{
+			glfwMakeContextCurrent(nullptr);
+			GL_RHI::unbindGlOwnerThread();
+		}
+
+		bool acquireDevice(GLFWwindow* window)
+		{
+			glfwMakeContextCurrent(window);
+			if (glfwGetCurrentContext() != window) return false;
+			GL_RHI::bindGlOwnerThread();
+			return GL_RHI::glOnOwnerThread();
+		}
+
+		// Copy scalar parameters, retain immutable texture versions. Never
+		// slice a derived material or follow a mutable GT material pointer.
+		template<class T>
+		std::shared_ptr<Material> copyMaterial(const std::shared_ptr<Material>& source,
+			const std::shared_ptr<Material>& cached)
+		{
+			const auto typed = std::dynamic_pointer_cast<T>(source);
+			if (!typed) throw std::runtime_error("wrong material type in render snapshot");
+			if (cached && typeid(*cached) == typeid(T))
+			{
+				*static_cast<T*>(cached.get()) = *typed;
+				return cached;
+			}
+			return std::make_shared<T>(*typed);
+		}
+
+		std::shared_ptr<Material> freezeMaterial(const std::shared_ptr<Material>& source,
+			const std::shared_ptr<Material>& cached)
+		{
+			if (!source) return {};
+			switch (source->getMaterialType())
+			{
+			case MaterialType::PBRInstancedMaterial: return copyMaterial<PBRMaterial>(source, cached);
+			case MaterialType::PBRCelestialMaterial: return copyMaterial<PBRCelestialMaterial>(source, cached);
+			case MaterialType::PBRMaterial: return copyMaterial<PBRMaterial>(source, cached);
+			case MaterialType::PhongMaterial: return copyMaterial<PhongMaterial>(source, cached);
+			case MaterialType::WhiteMaterial: return copyMaterial<WhiteMaterial>(source, cached);
+			case MaterialType::DepthMaterial: return copyMaterial<DepthMaterial>(source, cached);
+			case MaterialType::OpacityMaskMaterial: return copyMaterial<OpacityMaskMaterial>(source, cached);
+			case MaterialType::ScreenMaterial: return copyMaterial<ScreenMaterial>(source, cached);
+			case MaterialType::CubeMaterial: return copyMaterial<CubeMaterial>(source, cached);
+			case MaterialType::CubeSphereMaterial: return copyMaterial<CubeSphereMaterial>(source, cached);
+			case MaterialType::PhongEnvMaterial: return copyMaterial<PhongEnvMaterial>(source, cached);
+			case MaterialType::PhongEnvSphereMaterial: return copyMaterial<PhongEnvSphereMaterial>(source, cached);
+			case MaterialType::PhongInstanceMaterial: return copyMaterial<PhongInstanceMaterial>(source, cached);
+			case MaterialType::PhongNormalMaterial: return copyMaterial<PhongNormalMaterial>(source, cached);
+			case MaterialType::GrassInstanceMaterial: return copyMaterial<GrassInstanceMaterial>(source, cached);
+			case MaterialType::PhongParallaxMaterial: return copyMaterial<PhongParallaxMaterial>(source, cached);
+			case MaterialType::PhongShadowMaterial: return copyMaterial<PhongShadowMaterial>(source, cached);
+			case MaterialType::PhongCSMShadowMaterial: return copyMaterial<PhongCSMShadowMaterial>(source, cached);
+			case MaterialType::PhongPointShadowMaterial: return copyMaterial<PhongPointShadowMaterial>(source, cached);
+			case MaterialType::UnlitTexturedMaterial: return copyMaterial<UnlitTexturedMaterial>(source, cached);
+			case MaterialType::AtmosphereMaterial: return copyMaterial<AtmosphereMaterial>(source, cached);
+			}
+			throw std::runtime_error("unsupported production material");
+		}
+
+		template<class T>
+		void freezeLight(std::shared_ptr<T>& out, const std::shared_ptr<T>& source)
+		{
+			if (!source) { out.reset(); return; }
+			if (!out) out = std::make_shared<T>(*source);
+			else *out = *source;
+			out->copyRenderNode(*source, {});
+			auto shadow = source->getShadow();
+			if (!shadow) return;
+			std::shared_ptr<Shadow> frozen;
+			if (auto csm = std::dynamic_pointer_cast<DirectionalLightCSMShadow>(shadow))
+				frozen = std::make_shared<DirectionalLightCSMShadow>(*csm);
+			else if (auto dir = std::dynamic_pointer_cast<DirectionalLightShadow>(shadow))
+				frozen = std::make_shared<DirectionalLightShadow>(*dir);
+			else if (auto point = std::dynamic_pointer_cast<PointLightShadow>(shadow))
+				frozen = std::make_shared<PointLightShadow>(*point);
+			else throw std::runtime_error("unsupported shadow type");
+			if (auto p = std::dynamic_pointer_cast<PerspectiveCamera>(shadow->mCamera))
+				frozen->mCamera = std::make_shared<PerspectiveCamera>(*p);
+			else if (auto o = std::dynamic_pointer_cast<OrthographicCamera>(shadow->mCamera))
+				frozen->mCamera = std::make_shared<OrthographicCamera>(*o);
+			out->setShadow(std::move(frozen));
+		}
+
+		// GT identities are independent of archive ids (duplicates and zero
+		// are legal there). A recreated object cannot inherit a retired id.
+		struct Projection
+		{
+			struct Identity
+			{
+				std::weak_ptr<Object> source;
+				Id id{}, seen{};
+				std::weak_ptr<Geometry> geometry;
+				std::weak_ptr<Material> material;
+				std::uint32_t meshVersion{}, materialVersion{};
+			};
+			std::unordered_map<Object*, Identity> keys;
+			Id nextId{};
+			ExtractionInput input;
+			Id frame{};
+
+			Id add(const std::shared_ptr<Object>& src, Id parent)
+			{
+				auto& key = keys[src.get()];
+				if (key.source.expired()) key = { src, ++nextId };
+				key.seen = frame;
+				ProjectedNode node{};
+				node.stableId = key.id;
+				node.generation = 1;
+				node.parentStableId = parent;
+				node.parentGeneration = parent ? 1 : 0;
+				node.world = src->getModelMatrix();
+				if (glm::determinant(glm::mat3(node.world)) != 0.f) node.normal = src->getNormalMatrix();
+				node.castShadow = src->getCastShadow();
+				if (auto mesh = std::dynamic_pointer_cast<Mesh>(src))
+				{
+					const auto geometry = mesh->getGeometry();
+					auto mat = mesh->getMaterial();
+					if (geometry != key.geometry.lock()) { key.geometry = geometry; ++key.meshVersion; }
+					if (mat != key.material.lock()) { key.material = mat; ++key.materialVersion; }
+					const auto handle = static_cast<std::uint32_t>(key.id);
+					if (geometry)
+					{
+						node.mesh = { kProxyHandleMesh, handle, key.meshVersion };
+						node.meshVersion = key.meshVersion;
+					}
+					if (mat)
+					{
+						node.material = { kProxyHandleMaterial, handle, key.materialVersion };
+						node.materialVersion = key.materialVersion;
+						node.materialFlags = static_cast<std::uint32_t>(mat->getMaterialType());
+						node.blend = mat->getColorBlendState();
+					}
+					if (const auto* bounds = mesh->worldBounds())
+					{
+						node.boundsMin = bounds->minimum;
+						node.boundsMax = bounds->maximum;
+						node.boundsValid = true;
+					}
+				}
+				input.nodes.push_back(node);
+				return key.id;
+			}
+		};
+
+		// Full replacement in traversal order. Storage is reused only after
+		// the receipt retires. The owner of a shared VAO/VBO stays alive too.
+		struct ProxyTree
+		{
+			std::vector<std::shared_ptr<Object>> nodes;
+			std::vector<std::shared_ptr<InstancedMesh>> vboLeases;
+			std::vector<InstancedMesh*> uploads;
+			size_t used{};
+			struct MaterialEntry { std::shared_ptr<Material> frozen; Id refreshed{}; };
+			std::unordered_map<const Material*, MaterialEntry> materials;
+			Id frame{};
+
+			std::shared_ptr<Material> material(const std::shared_ptr<Material>& source)
+			{
+				if (!source) return {};
+				auto& entry = materials[source.get()];
+				// Mutable GT parameters have no global revision. Refresh once
+				// per distinct material per frame, never across active slots.
+				if (entry.refreshed != frame)
+				{
+					entry.frozen = freezeMaterial(source, entry.frozen);
+					entry.refreshed = frame;
+				}
+				return entry.frozen;
+			}
+
+			std::shared_ptr<Object> copy(const std::shared_ptr<Object>& src, const std::shared_ptr<Object>& parent = {},
+				Projection* projection = nullptr, Id parentId = 0)
+			{
+				if (!src) return {};
+				if (used == nodes.size()) nodes.emplace_back();
+				auto node = nodes[used];
+				if (!node || node->getType() != src->getType())
+				{
+					if (auto inst = std::dynamic_pointer_cast<InstancedMesh>(src))
+						node = std::make_shared<InstancedMesh>(InstancedMesh::ProxyTag{}, *inst);
+					else if (auto mesh = std::dynamic_pointer_cast<Mesh>(src))
+						node = std::make_shared<Mesh>(*mesh);
+					else if (src->getType() == ObjectType::Scene)
+						node = std::make_shared<Scene>(*std::static_pointer_cast<Scene>(src));
+					else node = std::make_shared<Object>(*src);
+				}
+				nodes[used++] = node;
+				node->copyRenderNode(*src, parent);
+				if (auto mesh = std::dynamic_pointer_cast<Mesh>(src))
+				{
+					auto proxy = std::static_pointer_cast<Mesh>(node);
+					proxy->setGeometry(mesh->getGeometry());
+					proxy->setMaterial(material(mesh->getMaterialRef()));
+					if (auto inst = std::dynamic_pointer_cast<InstancedMesh>(mesh))
+					{
+						auto* dst = static_cast<InstancedMesh*>(proxy.get());
+						dst->freezeInstances(*inst);
+						vboLeases.push_back(inst);
+						uploads.push_back(dst);
+					}
+				}
+				const Id key = projection ? projection->add(src, parentId) : 0;
+				for (const auto& child : src->childrenView()) copy(child, node, projection, key);
+				return node;
+			}
+		};
+
+		struct RenderSlot
+		{
+			Ticket ticket;
+			AppRuntimeContext render;
+			ProxyTree tree;
+			std::variant<std::monostate, PerspectiveCamera, OrthographicCamera> camera;
+			FrameExtras extras;
+			GLengine::RendererFrameIntent viewport{};
+			RendererFramePassProfile profile{};
+			RendererFrameStats stats{};
+			GLengine::RendererFrameResult result{};
+			RuntimeGuiFrameResult ui;
+			std::function<void()> commitDisplay;
+			Ns worldBegin{}, worldEnd{}, sceneBegin{}, sceneEnd{};
+			Ns copyNs{}, extractNs{}, applyNs{}, uiNs{}, swapBegin{};
+			size_t copies{};
+			bool patched{};
+			std::uint64_t owner{}, revision{};
+			size_t projected{};
+			bool withUi{}, limited{}, capture{};
+
+			void freeze(AppRuntimeContext& source, Projection& projection)
+			{
+				auto& lights = render.cameraLights;
+				const auto& original = source.cameraLights;
+				if (auto* perspective = dynamic_cast<PerspectiveCamera*>(original.camera))
+					lights.camera = &camera.emplace<PerspectiveCamera>(*perspective);
+				else if (auto* ortho = dynamic_cast<OrthographicCamera*>(original.camera))
+					lights.camera = &camera.emplace<OrthographicCamera>(*ortho);
+				else throw std::runtime_error("unsupported viewport camera");
+				freezeLight(lights.ambientLight, original.ambientLight);
+				freezeLight(lights.dirLight, original.dirLight);
+				freezeLight(lights.spotLight, original.spotLight);
+				lights.pointLights.resize(original.pointLights.size());
+				for (size_t i = 0; i < lights.pointLights.size(); ++i)
+					freezeLight(lights.pointLights[i], original.pointLights[i]);
+
+				render.profiles.framePipelineProfile() = source.profiles.framePipelineProfile();
+				render.profiles.postProcessSettings() = source.profiles.postProcessSettings();
+				auto& dst = render.renderResources;
+				auto& src = source.renderResources;
+				dst.renderer() = src.renderer();
+				dst.bloom() = src.bloom();
+				revision = Object::getTransformRevision();
+				dst.clearColor() = src.clearColor();
+				dst.frameRenderTargets() = src.frameRenderTargets();
+				profile = src.renderer()->getFramePassProfile();
+				tree.frame = ticket.frameId;
+				tree.used = 0;
+				tree.uploads.clear();
+				tree.vboLeases.clear();
+				dst.sceneOffScreen() = std::static_pointer_cast<Scene>(tree.copy(src.sceneOffScreen(), {}, &projection));
+				projected = tree.used;
+				dst.screenQuad() = std::static_pointer_cast<Mesh>(tree.copy(src.screenQuad()));
+				render.frameExtras = nullptr;
+				if (source.frameExtras)
+				{
+					extras = *source.frameExtras;
+					if (extras.snapshot && extras.snapshot != extras.snapshotOwner.get())
+					{
+						extras.snapshotOwner = std::make_shared<const GL_VFX::WorldSnapshot>(*extras.snapshot);
+						extras.snapshot = extras.snapshotOwner.get();
+					}
+					for (auto& mesh : extras.extraMeshes)
+						mesh = std::static_pointer_cast<Mesh>(tree.copy(mesh));
+					render.frameExtras = &extras;
+				}
+				else extras = {};
+				tree.nodes.resize(tree.used);
+				std::erase_if(tree.materials, [&](const auto& item) { return item.second.refreshed != tree.frame; });
+			}
+		};
+	}
+
+	struct RuntimeProductionFrames::Impl
+	{
+		const bool threaded;
+		const bool profileCosts = [] {
+			char value[8]{};
+			size_t length{};
+			return getenv_s(&length, value, sizeof(value), "DSH_PROFILE_SNAPSHOT") == 0
+				&& std::string_view(value) == "1";
+		}();
+		GLFWwindow* window{ GL_APP->getWindow() };
+		const std::uint64_t gt{ GL_RHI::glOwnerGateOwnerThreadHash() };
+		const std::uint64_t rejectedAtStart{ GL_RHI::glOwnerGateRejectedCalls() };
+		std::array<RenderSlot, FrameExchange::kSlotCount> slots{};
+		std::unique_ptr<FrameExchange> queue;
+		Lease building;
+		std::deque<Ticket> pending;
+		GLengine::RendererFrameResult delivered{};
+		Id surface{ GL_APP->surfaceVersion() };
+		std::binary_semaphore held{ 0 }, resume{ 0 };
+		bool probe{};
+		std::uint64_t ownerBinds{};
+		RuntimeFrameExtraction extraction;
+		Projection projection;
+		RenderScene scene;
+		std::weak_ptr<GLframework::Scene> previousRoot;
+		Id epoch{ 1 };
+		Ns worldBegin{}, worldEnd{};
+		Id worldCount{};
+
+		explicit Impl(bool async) : threaded(async)
+		{
+			auto started = std::make_shared<std::promise<bool>>();
+			ConsumerLifecycle lifecycle;
+			if (threaded)
+			{
+				releaseDevice();
+				lifecycle.threadStart = [this, started](std::string& error) {
+					const bool ok = acquireDevice(window);
+					if (!ok) error = "production GL handoff failed";
+					started->set_value(ok);
+					return ok;
+				};
+				lifecycle.threadExit = releaseDevice;
+			}
+			try
+			{
+				queue = std::make_unique<FrameExchange>(
+					ExchangeConfig{ threaded ? ExchangeMode::Threaded : ExchangeMode::Single, 1, surface, 4, 0, 1 },
+					[this](const FramePacket& packet, const Ticket&, std::stop_token) { return draw(packet); },
+					std::move(lifecycle));
+				if (threaded && !started->get_future().get()) throw std::runtime_error("GL owner unavailable");
+			}
+			catch (...)
+			{
+				queue.reset();
+				if (threaded) acquireDevice(window);
+				throw;
+			}
+			if (threaded)
+			{
+				GL_RHI::ownerService = { queue.get(), [](void* q, void (*fn)(void*), void* data) {
+					return static_cast<FrameExchange*>(q)->serviceOwner(fn, data);
+				} };
+				GLframework::InstancedMesh::deferVisibleUploads = true;
+			}
+			ownerBinds = GL_RHI::glOwnerGateBindCount();
+		}
+
+		~Impl()
+		{
+			queue->abandon(std::move(building));
+			if (!flush()) RuntimeVerificationOutcome::markFailed();
+			GL_RHI::ownerService = {};
+			GLframework::InstancedMesh::deferVisibleUploads = false;
+			queue->requestStop();
+			queue->join();
+			const auto stats = queue->stats();
+			const auto rejected = GL_RHI::glOwnerGateRejectedCalls() - rejectedAtStart;
+			std::cout << "ProductionSummary published=" << stats.published << " collected=" << stats.collected
+				<< " swapped=" << stats.swapped << " outstanding=" << stats.outstanding << " rejected=" << rejected
+				<< " peak=" << stats.maxOutstanding << " skipped=" << stats.skippedSurface << std::endl;
+			if (stats.outstanding || stats.published != stats.collected || rejected || stats.failed)
+				RuntimeVerificationOutcome::markFailed();
+			if (threaded && !acquireDevice(window)) RuntimeVerificationOutcome::markFailed();
+		}
+
+		// Normal publication is contiguous. Scene replacement drains both
+		// slots before abandoning an old lease and reserving the new epoch.
+		RenderSlot& slot(Id id) { return slots[id % slots.size()]; }
+
+		ConsumerResult draw(const FramePacket& packet)
+		{
+			const auto ticket = packet.header.ticket;
+			auto& s = slot(ticket.frameId);
+			if (s.ticket != ticket) return { FrameEnd::Failed, false, "slot identity" };
+			const auto stale = [&] { return ticket.surfaceEpoch != GL_APP->surfaceVersion(); };
+			s.owner = GL_RHI::glOwnerGateOwnerThreadHash();
+			if (threaded && probe && ticket.frameId == 41)
+			{
+				held.release();
+				if (!resume.try_acquire_for(std::chrono::seconds(5)))
+					return { FrameEnd::Failed, false, "production pressure timeout" };
+			}
+			s.sceneBegin = FrameTrace::nowNs();
+			// Apply even when presentation is skipped. The next delta
+			// depends on this sequence and must see its complete contents.
+			const auto applied = scene.apply(packet.scene);
+			s.patched = applied.patched;
+			if (profileCosts) s.applyNs = FrameTrace::nowNs() - s.sceneBegin;
+			if (!applied.ok) throw std::runtime_error(applied.reason + " " + applied.detail);
+			if (scene.list().size() != s.projected) throw std::runtime_error("proxy count mismatch");
+			if (stale()) return { FrameEnd::SkippedSurface, false, "surface-superseded" };
+			GLframework::submittedTransformRevision = &s.revision;
+			struct ResetRevision { ~ResetRevision() { GLframework::submittedTransformRevision = nullptr; } } revision;
+			for (const auto& proxy : scene.list())
+			{
+				auto& node = s.tree.nodes.at(proxy.traversalOrder);
+				node->setWorldMatrix(proxy.world);
+				node->setCastShadow(proxy.castShadow);
+			}
+			auto& resources = s.render.renderResources;
+			auto& renderer = *resources.renderer();
+			renderer.setClearColor(resources.clearColor());
+			for (auto* mesh : s.tree.uploads) mesh->uploadFrozenInstances();
+			renderer.setRenderSlot(&s.profile, &s.stats);
+			struct ResetSlot
+			{
+				GLframework::Renderer& renderer;
+				~ResetSlot() { renderer.setRenderSlot(nullptr, nullptr); }
+			} reset{renderer};
+			s.result = RuntimeRendererFrameBridgeAdapter::renderRuntimeFrame(s.render, s.viewport);
+			s.sceneEnd = FrameTrace::nowNs();
+			if (s.withUi)
+			{
+				const auto drawn = RuntimeGuiHost::drawFrozen(s.ui.packet);
+				if (!drawn.ok) return { FrameEnd::Failed, false, drawn.error };
+			}
+			ConsumerResult result;
+			if (profileCosts) s.uiNs = FrameTrace::nowNs() - s.sceneEnd;
+			if (packet.blocks && !packet.blocks->capturePath.empty())
+			{
+				const auto capture = RuntimeVerificationCapture::captureDefaultFramebuffer(
+					packet.blocks->capturePath, s.viewport.framebufferWidth, s.viewport.framebufferHeight);
+				result.captureWritten = capture.ok;
+				result.captureError = capture.error;
+			}
+			if (stale()) return { FrameEnd::SkippedSurface, false, "surface-superseded" };
+			if (profileCosts) s.swapBegin = FrameTrace::nowNs();
+			glfwSwapBuffers(window);
+			result.end = FrameEnd::Swapped;
+			result.statusOk = true;
+			result.hasSwapReturnedAtNs = true;
+			result.swapReturnedAtNs = FrameTrace::nowNs();
+			return result;
+		}
+
+		bool collect()
+		{
+			while (queue->pollReceipt()) {}
+			for (auto& r : queue->takeCollected())
+			{
+				auto& s = slot(r.ticket.frameId);
+				if (pending.empty() || pending.front() != r.ticket || r.ticket != s.ticket) return false;
+				pending.pop_front();
+				auto commit = std::move(s.commitDisplay);
+				if (r.end == FrameEnd::SkippedSurface && !s.capture) continue;
+				const auto errors = GL_RHI::glOwnerGateRejectedCalls() - rejectedAtStart;
+				if (r.end != FrameEnd::Swapped || !r.statusOk || (s.capture && !r.captureWritten)
+					|| errors || (gt != s.owner) != threaded)
+				{
+					std::cerr << "Frame failed: " << r.status << " capture=" << r.captureError
+						<< " rejected=" << errors << " last=" << (GL_RHI::glOwnerGateLastRejectedFunction()
+							? GL_RHI::glOwnerGateLastRejectedFunction() : "") << '\n';
+					return false;
+				}
+				delivered = s.result;
+				s.render.renderResources.renderer()->acceptFrameStats(s.stats);
+				if (RuntimeFrameBaselineReplay::active() && !RuntimeFrameBaselineReplay::report(
+					s.render, static_cast<unsigned>(r.ticket.frameId))) return false;
+				if (commit && r.ticket.surfaceEpoch == GL_APP->surfaceVersion()) commit();
+				if (profileCosts)
+					std::cout << "FrameCost id=" << r.ticket.frameId << " copy=" << s.copyNs
+						<< " extract=" << s.extractNs << " apply=" << s.applyNs << " ui=" << s.uiNs
+						<< " swap=" << r.swapReturnedAtNs - s.swapBegin << " copies=" << s.copies
+						<< " patched=" << s.patched << " tested=" << s.stats.pointInstancesTested << " drawn=" << s.stats.pointInstancesDrawn
+						<< " gpu=" << s.stats.rendererGpuFrameTimeNs
+						<< " shadow=" << s.stats.rendererGpuShadowMapsTimeNs + s.stats.rendererGpuPbrShadowAtlasTimeNs
+						<< " faces=" << s.stats.pbrShadowAtlasPointFacesRendered + s.stats.pointShadowFaceCount
+						<< " calls=" << s.stats.pbrShadowAtlasPointDrawCalls + s.stats.pointShadowDrawCalls << '\n';
+				if (s.limited || r.ticket.frameId == 1)
+					std::cout << "PresentedFrame id=" << r.ticket.frameId << " gt=" << gt
+						<< " owner=" << s.owner << " passes=" << s.result.executedPassCount << " ui=" << s.withUi
+						<< " rejected=" << errors << " capture=" << r.captureWritten
+						<< " ownerRebinds=" << GL_RHI::glOwnerGateBindCount() - ownerBinds
+						<< " worldNs=" << s.worldBegin << "," << s.worldEnd
+						<< " sceneNs=" << s.sceneBegin << "," << s.sceneEnd
+						<< " epoch=" << s.ticket.sceneEpoch << " surface=" << s.ticket.surfaceEpoch
+						<< " swapNs=" << r.swapReturnedAtNs
+						<< " opaque=" << s.stats.pbrSceneDrawCalls - s.stats.pbrTransparentDrawCalls
+						<< " effects=" << s.stats.vfxVisibleEffects << " vfxDraws=" << s.stats.vfxRibbonDrawCalls + s.stats.vfxSpriteDrawCalls << std::endl;
+			}
+			return true;
+		}
+
+		bool flush()
+		{
+			if (pending.empty()) return true;
+			const auto last = pending.back();
+			return queue->drainThrough(last, deadlineAfterMs(30000)).ok && collect() && pending.empty();
+		}
+
+		bool pump()
+		{
+			if (!collect()) return false;
+			// Pin this batch to the last collected swap before polling again.
+			GL_APP->collectInput();
+			if (surface != GL_APP->surfaceVersion() && !flush()) return false;
+			GL_APP->dispatchInput();
+			return true;
+		}
+
+		bool begin(unsigned id, bool limited)
+		{
+			if (id == 1 && limited)
+			{
+				int width{}, height{};
+				glfwGetFramebufferSize(window, &width, &height);
+				std::cout << "FrameSurface requested=" << GL_APP->getWidth() << 'x' << GL_APP->getHeight()
+					<< " actual=" << width << 'x' << height << '\n';
+			}
+			if (id == 1) probe = limited && [] {
+				char value[16]{};
+				size_t length{};
+				return getenv_s(&length, value, sizeof(value), "DSH_TEST_FRAME_BACKPRESSURE") == 0
+					&& std::string_view(value) == "41";
+			}();
+			if (!collect()) return false;
+			if (surface != GL_APP->surfaceVersion() && !flush()) return false;
+			surface = GL_APP->surfaceVersion();
+			if (!queue->beginSurfaceEpoch(surface).ok) return false;
+			auto next = queue->tryAcquire();
+			if (!next.ok && next.code == QueueCode::Busy)
+			{
+				if (pending.size() != slots.size()) return false;
+				if (probe && id == 43)
+				{
+					if (!held.try_acquire_for(std::chrono::seconds(5))) return false;
+					std::cout << "FramePressure held=" << pending.front().frameId << " published=" << pending.back().frameId
+						<< " blocked=" << id << " worldCount=" << worldCount << " capacity=" << slots.size() << std::endl;
+					resume.release();
+				}
+				const auto oldest = pending.front();
+				const auto deadline = deadlineAfterMs(30000);
+				while (!pending.empty() && pending.front() == oldest)
+				{
+					const auto wait = queue->drainThrough(oldest, deadlineAfterMs(4));
+					if (!collect()) return false;
+					if (wait.ok) break;
+					if (wait.code != QueueCode::Timeout || std::chrono::steady_clock::now() >= deadline) return false;
+					if (!pump()) return false;
+				}
+				if (surface != GL_APP->surfaceVersion())
+				{
+					surface = GL_APP->surfaceVersion();
+					if (!queue->beginSurfaceEpoch(surface).ok) return false;
+				}
+				next = queue->tryAcquire();
+			}
+			if (!next.ok) return false;
+			building = std::move(next.value);
+			return true;
+		}
+	};
+
+	RuntimeProductionFrames::RuntimeProductionFrames(bool threaded) : impl_(std::make_unique<Impl>(threaded)) {}
+	RuntimeProductionFrames::~RuntimeProductionFrames() = default;
+
+	bool RuntimeProductionFrames::pump()
+	{
+		return impl_->pump();
+	}
+
+	bool RuntimeProductionFrames::begin(unsigned id, bool limited)
+	{
+		return impl_->begin(id, limited);
+	}
+
+	void RuntimeProductionFrames::worldInterval(std::int64_t begin, std::int64_t end)
+	{
+		impl_->worldBegin = begin;
+		impl_->worldEnd = end;
+		++impl_->worldCount;
+	}
+
+	bool RuntimeProductionFrames::present(GLframework::AppRuntimeContext& context,
+		const RuntimeFrameConfig& config, const RuntimeFrameCallbacks& callbacks, GLengine::RendererFrameResult& result)
+	{
+		auto& p = *impl_;
+		const auto& root = context.renderResources.sceneOffScreen();
+		if (config.frameId > 1 && p.previousRoot.lock() != root)
+		{
+			if (!p.flush()) return false;
+			p.queue->abandon(std::move(p.building));
+			if (!p.queue->beginSceneEpoch(++p.epoch, "scene replacement", true).ok) return false;
+			auto fresh = p.queue->tryAcquire();
+			if (!fresh.ok) return false;
+			p.building = std::move(fresh.value);
+			p.projection = {};
+		}
+		p.previousRoot = root;
+		const auto ticket = p.building.ticket();
+		auto& s = p.slot(ticket.frameId);
+		s.ticket = ticket;
+		s.worldBegin = p.worldBegin;
+		s.worldEnd = p.worldEnd;
+		p.projection.frame = ticket.frameId;
+		auto& input = p.projection.input;
+		input.nodes.clear();
+		input.sceneEpoch = ticket.sceneEpoch;
+		input.surfaceEpoch = ticket.surfaceEpoch;
+		s.withUi = static_cast<bool>(callbacks.makeUi);
+		s.limited = config.productionFrameLimit > 0;
+		const bool last = s.limited && config.frameId == static_cast<unsigned>(config.productionFrameLimit);
+		s.capture = s.limited && (config.frameId == 1 || last || (p.probe && config.frameId == 41));
+		input.worldStamp.projectionVersion = RuntimeFrameDisplayRecorder::snapshot().projectionVersion;
+		input.blocks.capturePath.clear();
+		if (s.capture) input.blocks.capturePath = last ? "out/production-last.ppm"
+			: (config.frameId == 1 ? "out/production-first.ppm" : "out/production-held.ppm");
+		if (s.withUi)
+		{
+			s.ui = RuntimeGuiHost::finishFrame(config.frameId);
+			if (!s.ui.ok) return false;
+		}
+		if (callbacks.freezeDisplay) s.commitDisplay = callbacks.freezeDisplay(ticket.frameId);
+		const auto copyStart = p.profileCosts ? FrameTrace::nowNs() : 0;
+		try { s.freeze(context, p.projection); }
+		catch (const std::exception& error)
+		{
+			std::cerr << "Frame freeze failed: " << error.what() << '\n';
+			return false;
+		}
+		s.viewport = { config.framebufferWidth, config.framebufferHeight };
+		std::erase_if(p.projection.keys, [&](const auto& entry) { return entry.second.seen != ticket.frameId; });
+		const auto extractStart = p.profileCosts ? FrameTrace::nowNs() : 0;
+		auto packet = p.extraction.freeze(input, ticket);
+		if (p.profileCosts)
+		{
+			s.copyNs = extractStart - copyStart;
+			s.extractNs = FrameTrace::nowNs() - extractStart;
+			s.copies = p.extraction.stats().baselineCopies;
+			s.profile.rendererGpuTimingEnabled = true;
+		}
+		const auto accepted = p.queue->publish(std::move(p.building), std::move(packet));
+		if (!accepted.ok)
+		{
+			p.extraction.markAbandoned(ticket.frameId);
+			return false;
+		}
+		if (!p.extraction.markPublished(ticket.frameId)) return false;
+		p.pending.push_back(accepted.value);
+		if ((!p.threaded || last) && !p.flush()) return false;
+		result = p.delivered;
+		return true;
+	}
+}

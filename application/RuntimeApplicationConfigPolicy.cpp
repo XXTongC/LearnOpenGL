@@ -30,6 +30,9 @@ namespace GL_RUNTIME
 		config.enableGui = shellConfig.enableGui;
 		config.frameClock = shellConfig.frameClock;
 		config.verification = shellConfig.verification;
+		config.threaded = shellConfig.threaded;
+		config.productionFrameLimit = shellConfig.productionFrameLimit;
+		config.production = shellConfig.production;
 		return config;
 	}
 

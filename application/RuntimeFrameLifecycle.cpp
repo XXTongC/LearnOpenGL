@@ -2,6 +2,8 @@
 
 #include "Application.h"
 #include "RuntimeFrameCallbacks.h"
+#include "RuntimeProductionFrames.h"
+#include "../third_party/GLFW/glfw3.h"
 #include "RuntimeFrameClock.h"
 #include "RuntimeFrameLifecycleConfig.h"
 #include "RuntimeFrameLifecycleState.h"
@@ -46,7 +48,7 @@ namespace GL_RUNTIME
 			input.paused = VfxPreview::instance().active();
 			input.timeScale = static_cast<double>(RuntimeSolarSystemVerification::simulationTimeScale());
 			input.smoothSampling = config.verification.renderSampling == "smooth";
-			input.hasVerificationFrame = config.verification.enabled;
+			input.hasVerificationFrame = config.verification.enabled || config.productionFrameLimit > 0;
 			input.verificationFrame = static_cast<std::int64_t>(frameId);
 			// T04/T05 keep the historical 60 Hz verification step. T06 samples
 			// the meteor at 90 Hz so smooth presentation sees sub-tick u values
@@ -73,6 +75,21 @@ namespace GL_RUNTIME
 		const RuntimeFrameLifecycleState& state
 	)
 	{
+		if (config.production)
+		{
+			if (RuntimeVerificationOutcome::failed() || (config.productionFrameLimit > 0
+				&& state.renderedFrameCount() >= config.productionFrameLimit))
+				return false;
+			if (state.renderedFrameCount() == 0) GL_APP->pollEvents();
+			else if (!state.pumpProduction())
+			{
+				RuntimeVerificationOutcome::markFailed();
+				return false;
+			}
+			while (!GL_APP->shouldClose() && (!GL_APP->getWidth() || !GL_APP->getHeight()))
+				glfwWaitEvents();
+			return !GL_APP->shouldClose();
+		}
 		if (RuntimeVerificationStopPolicy::shouldStopAfterFrames(config.verification, state.renderedFrameCount()))
 		{
 			// M6: the last frame was already presented by runFrame(), which also
@@ -137,18 +154,32 @@ namespace GL_RUNTIME
 	)
 	{
 		RuntimeFrameCallbacks frameCallbacks{};
-		if (config.enableGui && callbacks.renderUi)
+		if (config.enableGui && callbacks.makeUi)
 		{
-			frameCallbacks.renderUi = callbacks.renderUi;
+			frameCallbacks = callbacks;
 		}
 
 		const unsigned int frameId = static_cast<unsigned int>(state.renderedFrameCount() + 1);
+		if (config.production && !state.productionFrames(config.threaded).begin(frameId, config.productionFrameLimit > 0))
+		{
+			RuntimeVerificationOutcome::markFailed();
+			return;
+		}
+		if (config.production)
+		{
+			// Backpressure may have pumped a resize after captureSnapshot().
+			while (!GL_APP->shouldClose() && (!GL_APP->getWidth() || !GL_APP->getHeight()))
+				glfwWaitEvents();
+			if (GL_APP->shouldClose()) return;
+			framebufferWidth = GL_APP->getWidth();
+			framebufferHeight = GL_APP->getHeight();
+		}
 		const GL_FRAME::FrameTime frameTime = state.frameClock().tickFrame(
 			makeFrameClockConfig(config),
 			makeClockInput(config, frameId)
 		);
 		const float deltaSeconds = static_cast<float>(frameTime.gameDt);
-		if (config.verification.framePipelineBaseline)
+		if (config.verification.framePipelineBaseline && !config.production)
 			RuntimeFramePipelineVerification::onFrameBegin(frameId);
 		RuntimeSolarSystemVerification::advanceFrame(
 			context,
@@ -168,11 +199,14 @@ namespace GL_RUNTIME
 				framebufferHeight,
 				deltaSeconds,
 				config.verification.framePipelineBaseline ? static_cast<unsigned int>(state.renderedFrameCount() + 1) : 0,
-				config.verification.framePipelineBaseline ? static_cast<unsigned int>(state.renderedFrameCount() + 1) : 0
+				config.verification.framePipelineBaseline || config.production ? frameId : 0,
+				config.production ? &state.productionFrames(config.threaded) : nullptr,
+				config.productionFrameLimit
 			},
 			frameCallbacks
 		);
 		state.incrementRenderedFrameCount();
+		if (config.production) return;
 
 		// M6: capture the produced frame from GL_BACK and then present that same
 		// frame at frame end. The capture span closes before the swap begins.

@@ -41,6 +41,7 @@ namespace GL_RUNTIME
 			// "dependencies" | "order" | "capacity".
 			std::string phase;
 			std::string detail;
+			bool patched{};
 		};
 
 		struct Summary

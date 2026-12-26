@@ -4,6 +4,11 @@
 #include <string>
 
 #include "AppRuntimeContext.h"
+#include "RuntimeFrameCallbacks.h"
+#include "RuntimeFrameRunnerTypes.h"
+#include "RuntimeProductionFrames.h"
+#include "../engine/Engine.h"
+#include "../engine/RendererSubsystem.h"
 #include "RuntimeFrameReadinessResourceAdapter.h"
 #include "RuntimeFramePassRegistry.h"
 #include "RuntimeFramePipeline.h"
@@ -87,12 +92,36 @@ namespace GL_RUNTIME
 		return true;
 	}
 
+	bool RuntimeRendererFrameBridgeAdapter::present(const RuntimeFrameConfig& config, const RuntimeFrameCallbacks& callbacks)
+	{
+		if (mSubmit || !config.engine || !config.rendererSubsystem || !config.production)
+			return false;
+
+		bool presented = false;
+		mSubmit = [&] {
+			GLengine::RendererFrameResult result{};
+			presented = config.production->present(mContext, config, callbacks, result);
+			return result;
+		};
+		// The bridge is synchronous on GT. Its adapter invokes the submitted
+		// operation exactly once, or skips it when resources are unavailable.
+		struct Reset
+		{
+			decltype(mSubmit)& submit;
+			~Reset() { submit = {}; }
+		} reset{ mSubmit };
+		config.rendererSubsystem->renderFrameBridge(config.engine->getContext(),
+			{ config.framebufferWidth, config.framebufferHeight });
+		return presented;
+	}
+
 	GLengine::RendererFrameResult RuntimeRendererFrameBridgeAdapter::renderFrame(
 		const GLengine::EngineContext& engineContext,
 		const GLengine::RendererFrameIntent& frameIntent
 	)
 	{
 		(void)engineContext;
+		if (mSubmit) return mSubmit();
 		return renderRuntimeFrame(mContext, frameIntent);
 	}
 

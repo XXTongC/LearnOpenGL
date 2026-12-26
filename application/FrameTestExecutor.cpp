@@ -846,6 +846,8 @@ namespace GL_RUNTIME
 				state = state * 1664525u + 1013904223u;
 				return state;
 			};
+			std::vector<Ticket> accepted;
+			accepted.reserve(target);
 			std::size_t publishedCount = 0;
 			std::uint64_t abandonedCount = 0;
 			std::string loopError;
@@ -899,6 +901,7 @@ namespace GL_RUNTIME
 					loopError = "publish-failed";
 					break;
 				}
+				accepted.push_back(published.value);
 				++publishedCount;
 				// 4. Sometimes drain through the ticket just published.
 				if ((next() % 5u) == 0u)
@@ -934,13 +937,13 @@ namespace GL_RUNTIME
 			if (timedOut) loopError = "timeout";
 
 			const ExchangeStats stats = exchange.stats();
-			const std::vector<Ticket> accepted = exchange.acceptedTickets();
 			const bool leftoverCollected = !exchange.takeCollected().empty();
 			std::string firstFailure = loopError;
 			auto require = [&firstFailure](bool condition, const char* tag) {
 				if (!condition && firstFailure.empty()) firstFailure = tag;
 				return condition;
 			};
+			require(exchange.acceptedTickets().size() <= 3, "unbounded-ticket-history");
 			require(accepted.size() == target, "accepted-count");
 			require(receipts.size() == target, "receipt-count");
 			require(!leftoverCollected, "leftover-collected");

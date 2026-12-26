@@ -117,6 +117,8 @@ namespace GLframework
 		void setShader(std::shared_ptr<GLframework::Shader> shader);
 		std::shared_ptr<Shader> getShader();
 		GLuint getVao() const { return mVao; }
+		GLuint getPositionBuffer() const { return mPosVbo; }
+		GLuint getIndexBuffer() const { return mEbo; }
 		GLuint getIndicesCount() const { return mIndicesCount; }
 		GLsizei getVertexCount() const { return mVertexCount; }
 

@@ -166,6 +166,8 @@ namespace GL_FRAME
 		std::string status;
 		bool hasSwapReturnedAtNs{ false };
 		Ns swapReturnedAtNs{ 0 };
+		bool captureWritten{ false };
+		std::string captureError{};
 	};
 
 	// Consumer callback: receives the frozen packet, its ticket and the
@@ -201,6 +203,8 @@ namespace GL_FRAME
 		Ns completedAtNs{ 0 };
 		bool hasSwapReturnedAtNs{ false };
 		Ns swapReturnedAtNs{ 0 };
+		bool captureWritten{ false };
+		std::string captureError{};
 	};
 
 	// Bounded control channel message (independent of the two frame slots and
@@ -340,7 +344,7 @@ namespace GL_FRAME
 		// is not interrupted, and a Building lease for the old epoch is
 		// invalidated (its slot is released; publish then fails with
 		// StaleEpoch).
-		QueueResult beginSceneEpoch(Id sceneEpoch, std::string reason = {});
+		QueueResult beginSceneEpoch(Id sceneEpoch, std::string reason = {}, bool restartSequence = false);
 		QueueResult beginSurfaceEpoch(Id surfaceEpoch, std::string reason = {});
 
 		// ---- Receipts (GT only) ----
@@ -360,6 +364,10 @@ namespace GL_FRAME
 		std::vector<FrameReceipt> takeCollected();
 
 		// ---- Control channel ----
+		// Synchronous, producer-only device maintenance. Runs after all
+		// accepted work on the owning thread. The payload is borrowed
+		// strictly until return, including concurrent shutdown.
+		bool serviceOwner(void (*call)(void*), void* payload);
 		QueueResult postControl(ControlMessage message);
 		std::optional<ControlMessage> pollControl();
 
@@ -377,6 +385,7 @@ namespace GL_FRAME
 
 		// ---- Introspection / tests ----
 		ExchangeStats stats() const;
+		// Live tickets and the three most recently collected receipts for diagnostics.
 		std::vector<Ticket> acceptedTickets() const;
 
 		// Verification hook: build a lease carrying an arbitrary slot/version
@@ -439,8 +448,12 @@ namespace GL_FRAME
 		std::deque<std::size_t> order_{};   // publication order of accepted slots
 		std::unordered_map<Id, TicketRecord> tickets_{};
 		std::deque<FrameReceipt> collected_{};
+		void (*service_)(void*){};
+		void* serviceData_{};
+		bool serviceRunning_{ false };
 		std::deque<ControlMessage> control_{};
 		std::optional<Ticket> lastCollected_{};
+		std::deque<Id> recentCollectedIds_{};
 		Id sceneEpoch_{ 1 };
 		Id surfaceEpoch_{ 1 };
 		Id nextFrameId_{ 0 };

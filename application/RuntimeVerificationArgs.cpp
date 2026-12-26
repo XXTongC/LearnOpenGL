@@ -436,8 +436,9 @@ scene.enableSceneWorldMatrix |= mode.sceneWorldMatrix;
 		}
 	}
 
-	void applyVerificationFrameLimit(GL_RUNTIME::RuntimeApplicationShellConfig& config, int argc, char** argv)
+	int applyVerificationFrameLimit(GL_RUNTIME::RuntimeApplicationShellConfig& config, int argc, char** argv)
 	{
+		int requested = 0;
 		const std::string prefix = "--verify-frame-limit=";
 		for (int index = 1; index < argc; ++index)
 		{
@@ -450,13 +451,15 @@ scene.enableSceneWorldMatrix |= mode.sceneWorldMatrix;
 			const long limit = std::strtol(argument.c_str() + prefix.size(), nullptr, 10);
 			if (limit > 0 && limit <= std::numeric_limits<int>::max())
 			{
-				config.verification.maxFrames = static_cast<int>(limit);
+				requested = static_cast<int>(limit);
+				config.verification.maxFrames = requested;
 				// Capture on the last frame so that profiling runs report GPU
 				// timings after the deferred readback has settled instead of the
 				// first, still cold, frames.
 				config.verification.captureFrame = static_cast<int>(limit);
 			}
 		}
+		return requested;
 	}
 
 	void applySolarSystemBeltArguments(GL_RUNTIME::RuntimeApplicationShellConfig& config, int argc, char** argv)
@@ -647,6 +650,20 @@ GL_RUNTIME::RuntimeApplicationShellConfig GL_RUNTIME::makeShellConfigFromArgumen
 	applySolarSystemBeltArguments(config, argc, argv);
 	applySceneAssetArguments(config, argc, argv);
 	applyEditorUiModuleArguments(config, argc, argv);
-	applyVerificationFrameLimit(config, argc, argv);
+	const int limit = applyVerificationFrameLimit(config, argc, argv);
+	if (frameRequest.active && frameRequest.mode == "production")
+	{
+		config.production = true;
+		config.enableGui = true;
+		config.threaded = frameRequest.execution == "threaded";
+		config.productionFrameLimit = limit > 0 ? limit : 720;
+	}
+	if (!frameRequest.active && (!config.verification.enabled || (config.enableGui && hasArgument(argc, argv, "--solar-system"))))
+	{
+		config.production = true;
+		config.threaded = frameRequest.execution == "threaded";
+		config.verification.renderSampling = frameRequest.sampling;
+		config.productionFrameLimit = limit;
+	}
 	return config;
 }

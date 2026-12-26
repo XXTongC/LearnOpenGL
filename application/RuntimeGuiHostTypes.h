@@ -26,6 +26,7 @@ namespace GL_RUNTIME
 		// M6: the CPU frame id being produced. Becomes UiPacket::frameId and the
 		// trace badge's frame id. 0 keeps the legacy FrameTrace::currentFrameId().
 		std::uint64_t frameId{ 0 };
+		bool fixedDelta{ false };
 	};
 
 	// M6 result of freezing one UI frame. On failure ok is false, error holds a

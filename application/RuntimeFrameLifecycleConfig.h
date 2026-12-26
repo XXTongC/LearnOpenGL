@@ -10,5 +10,8 @@ namespace GL_RUNTIME
 		bool enableGui{ true };
 		RuntimeFrameClockConfig frameClock{};
 		RuntimeVerificationConfig verification{};
+		bool threaded{ false };
+		int productionFrameLimit{ 0 };
+		bool production{ false };
 	};
 }

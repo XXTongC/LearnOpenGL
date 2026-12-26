@@ -117,7 +117,7 @@ namespace GL_RUNTIME
 			GL_FRAME::ExchangeConfig cfg;
 			cfg.mode = config.mode == ExecutionMode::Threaded ? GL_FRAME::ExchangeMode::Threaded : GL_FRAME::ExchangeMode::Single;
 			cfg.sceneEpoch = 1;
-			cfg.surfaceEpoch = 1;
+			cfg.surfaceEpoch = 0;
 			cfg.controlCapacity = config.controlCapacity;
 			cfg.firstFrameId = 0;
 			cfg.firstPublicationSeq = 0;
@@ -453,7 +453,7 @@ namespace GL_RUNTIME
 		// Frame execution (consumer thread / inline GT in Single mode).
 		// ---------------------------------------------------------------
 
-		void captureFrame(const std::string& path, int width, int height)
+		CaptureWriteResult captureFrame(const std::string& path, int width, int height)
 		{
 			while (glGetError() != GL_NO_ERROR)
 			{
@@ -506,6 +506,7 @@ namespace GL_RUNTIME
 				++facts.captureFailures;
 				facts.lastCaptureError = written.error.empty() ? "capture-failed" : written.error;
 			}
+			return written;
 		}
 
 		GL_FRAME::ConsumerResult consume(const GL_FRAME::FramePacket& packet, const GL_FRAME::Ticket& ticket, std::stop_token stop)
@@ -580,6 +581,11 @@ namespace GL_RUNTIME
 			{
 				std::lock_guard<std::mutex> lock(mutex);
 				facts.appliedState = appliedState;
+				if (surfaceReady && surface.epoch != ticket.surfaceEpoch)
+				{
+					++facts.suspendedReceipts;
+					return { GL_FRAME::FrameEnd::SkippedSurface, false, "surface-superseded", false, 0 };
+				}
 				if (!surfaceReady)
 				{
 					++facts.suspendedReceipts;
@@ -601,10 +607,14 @@ namespace GL_RUNTIME
 			glClearColor(red, green, blue, 1.0f);
 			glClear(GL_COLOR_BUFFER_BIT);
 			const std::string capturePath = packet.blocks ? packet.blocks->capturePath : std::string();
+			CaptureWriteResult capture{};
 			if (!capturePath.empty())
 			{
-				captureFrame(capturePath, width, height);
+				capture = captureFrame(capturePath, width, height);
 			}
+			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+			glBlitFramebuffer(0, 0, width, height, 0, 0, config.width, config.height,
+				GL_COLOR_BUFFER_BIT, GL_NEAREST);
 			glBindFramebuffer(GL_FRAMEBUFFER, 0);
 			// Present only after the optional capture completed inside the frame.
 			glfwSwapBuffers(config.window);
@@ -613,7 +623,7 @@ namespace GL_RUNTIME
 				std::lock_guard<std::mutex> lock(mutex);
 				++facts.swaps;
 			}
-			return GL_FRAME::ConsumerResult{ GL_FRAME::FrameEnd::Swapped, true, "swapped", true, swapAt };
+			return GL_FRAME::ConsumerResult{ GL_FRAME::FrameEnd::Swapped, true, "swapped", true, swapAt, capture.ok, capture.error };
 		}
 
 		// ---------------------------------------------------------------

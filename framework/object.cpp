@@ -1,15 +1,17 @@
 #include "object.h"
+#include "RenderRevision.h"
+#include <atomic>
 
 using namespace GLframework;
 
 namespace
 {
-	std::uint64_t gTransformRevision = 0;
+	std::atomic<std::uint64_t> gTransformRevision{ 0 };
 }
 
 std::uint64_t Object::getTransformRevision()
 {
-	return gTransformRevision;
+	return submittedTransformRevision ? *submittedTransformRevision : gTransformRevision.load();
 }
 
 glm::vec3 Object::getDirection() const
@@ -116,7 +118,7 @@ glm::mat4 Object::buildLocalMatrix() const
 
 void Object::markWorldDirty()
 {
-	++gTransformRevision;
+	if (!submittedTransformRevision) ++gTransformRevision;
 	mWorldDirty = true;
 	mNormalDirty = true;
 	for (const auto& child : mChildren)
@@ -198,7 +200,7 @@ std::uint64_t Object::getSerialId() const
 
 std::uint64_t Object::allocateSerialId()
 {
-	static std::uint64_t counter = 0;
+	static std::atomic<std::uint64_t> counter{ 0 };
 	return ++counter;
 }
 

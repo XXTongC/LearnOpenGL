@@ -91,7 +91,7 @@ namespace GL_RUNTIME
             {
                 result.active = true;
                 ++modes;
-                if (arg == "--verify-frame-pipeline=baseline")
+                if (arg == "--verify-frame-pipeline=baseline" || arg == "--verify-frame-pipeline=production")
                 {
                     traceVerification = false;
                     timeVerification = false;
@@ -102,7 +102,7 @@ namespace GL_RUNTIME
                     queueVerification = false;
                     runtimeVerification = false;
                     editorVerification = false;
-                    result.mode = "baseline";
+                    result.mode = arg == "--verify-frame-pipeline=production" ? "production" : "baseline";
                 }
                 else if (arg == "--verify-frame-pipeline=trace")
                 {
@@ -315,6 +315,8 @@ namespace GL_RUNTIME
             || timeCases > 1 || outcomes > 1 || sceneCases > 1 || viewCases > 1 || rhiCases > 1 || uiCases > 1
             || queueCases > 1 || runtimeCases > 1 || editorCases > 1)
             result.error = "Duplicate frame option";
+        if (!result.active && result.execution == "threaded" && otherVerification)
+            result.error = "Unsupported: legacy verification requires --render-execution=single";
         if (!result.active && (ids || fixtures || (traces && result.traceMode != "off") || timeCases || outcomes || sceneCases || viewCases || rhiCases || uiCases || queueCases || runtimeCases || editorCases))
             result.error = "Frame identity, fixture and trace require a frame verification mode";
         if (result.active)
@@ -337,8 +339,8 @@ namespace GL_RUNTIME
                 result.error = "Frame runtime case requires --verify-frame-pipeline=runtime";
             if (editorCases != 0 && !editorVerification)
                 result.error = "Frame editor case requires --verify-frame-pipeline=editor";
-            if (result.execution == "threaded" && !runtimeVerification && !editorVerification)
-                result.error = "Threaded execution is only supported by --verify-frame-pipeline=runtime or editor";
+            if (result.execution == "threaded" && !runtimeVerification && !editorVerification && result.mode != "production")
+                result.error = "Threaded execution is only supported by --verify-frame-pipeline=runtime, editor or production";
             if (timeVerification)
             {
                 if (result.traceMode != "off")

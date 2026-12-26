@@ -114,7 +114,7 @@ void RenderQueue::projectObject(const std::shared_ptr<Object>& object, const Vis
 		enqueue(std::static_pointer_cast<Mesh>(object), view);
 	}
 	// A mesh bound does not cover its children.
-	for (const auto& child : object->getChildren())
+	for (const auto& child : object->childrenView())
 	{
 		projectObject(child, view);
 	}

@@ -18,6 +18,9 @@ namespace GL_RUNTIME
 		int legacyGrassColumns{ 30 };
 		float editorOrbitAngle{ 0.0f };
 		bool enableGui{ true };
+		bool production{ false };
+		bool threaded{ false };
+		int productionFrameLimit{ 0 };
 		bool enableCoreEditorUiModule{ true };
 		bool enableSampleEditorUiModule{ true };
 		bool coreEditorUiModuleCommandLineOverride{ false };

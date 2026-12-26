@@ -8,6 +8,7 @@ namespace GLengine
 
 namespace GL_RUNTIME
 {
+	class RuntimeProductionFrames;
 	struct RuntimeFrameConfig
 	{
 		GLengine::Engine* engine{ nullptr };
@@ -19,5 +20,7 @@ namespace GL_RUNTIME
 		// C02: runtime frame id allocated before the tick for this frame. 0 means
 		// no trace identity (non-verification runs).
 		unsigned int frameId{ 0 };
+		RuntimeProductionFrames* production{ nullptr };
+		int productionFrameLimit{ 0 };
 	};
 }

@@ -108,6 +108,15 @@ namespace GL_RHI
 		owner_gate_detail::gLastRejectedFunction.store(nullptr, std::memory_order_relaxed);
 	}
 
+	// Only the platform producer of an active render session can route
+	// synchronous resource maintenance. All other wrong-thread calls fail.
+	struct OwnerService
+	{
+		void* session{};
+		bool (*invoke)(void*, void (*)(void*), void*){};
+	};
+	inline thread_local OwnerService ownerService{};
+
 	template <typename Fn>
 	struct GateInvoke;
 
@@ -119,6 +128,23 @@ namespace GL_RHI
 			const std::thread::id owner = owner_gate_detail::gOwnerThread.load(std::memory_order_acquire);
 			if (owner != std::thread::id{} && owner != std::this_thread::get_id())
 			{
+				if (ownerService.invoke)
+				{
+					// The caller waits until consumption. In particular upload
+					// data and readback destinations never outlive this call.
+					std::conditional_t<std::is_void_v<R>, bool, R> result{};
+					auto work = [=, &result] {
+						if constexpr (std::is_void_v<R>) fn(args...);
+						else result = fn(args...);
+					};
+					if (ownerService.invoke(ownerService.session,
+						[](void* ptr) { (*static_cast<decltype(work)*>(ptr))(); }, &work))
+					{
+						owner_gate_detail::gAllowedCalls.fetch_add(1, std::memory_order_relaxed);
+						if constexpr (!std::is_void_v<R>) return result;
+						else return;
+					}
+				}
 				owner_gate_detail::gRejectedCalls.fetch_add(1, std::memory_order_relaxed);
 				owner_gate_detail::gLastRejectedFunction.store(name, std::memory_order_relaxed);
 				if constexpr (!std::is_void_v<R>)

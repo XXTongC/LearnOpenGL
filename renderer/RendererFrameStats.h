@@ -47,6 +47,7 @@ namespace GLframework
 		int pbrShadowAtlasPointFacesRendered{ 0 };
 		int pbrShadowAtlasDirectionalDrawCalls{ 0 };
 		int pbrShadowAtlasPointDrawCalls{ 0 };
+		std::uint64_t pointInstancesTested{}, pointInstancesDrawn{};
 		int pbrShadowAtlasDirectionalAlphaMaskedDrawCalls{ 0 };
 		int pbrShadowAtlasPointAlphaMaskedDrawCalls{ 0 };
 		int pbrShadowAtlasDirectionalResolution{ 0 };

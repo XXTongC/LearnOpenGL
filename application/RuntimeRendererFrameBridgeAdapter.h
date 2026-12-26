@@ -1,6 +1,8 @@
 #pragma once
 
 #include "../engine/RendererBackend.h"
+#include "../engine/RendererBackendFrameTypes.h"
+#include <functional>
 
 namespace GLframework
 {
@@ -9,6 +11,9 @@ namespace GLframework
 
 namespace GL_RUNTIME
 {
+	struct RuntimeFrameConfig;
+	struct RuntimeFrameCallbacks;
+
 	class RuntimeRendererFrameBridgeAdapter : public GLengine::RendererBackend
 	{
 	public:
@@ -22,6 +27,10 @@ namespace GL_RUNTIME
 			const GLengine::RendererFrameIntent& frameIntent
 		) override;
 
+		// Enter via the subsystem so its readiness, begin/end and pass
+		// accounting also apply to the interactive execution modes.
+		bool present(const RuntimeFrameConfig& config, const RuntimeFrameCallbacks& callbacks);
+
 		static GLengine::RendererFrameResult renderRuntimeFrame(
 			GLframework::AppRuntimeContext& context,
 			const GLengine::RendererFrameIntent& frameIntent
@@ -29,5 +38,6 @@ namespace GL_RUNTIME
 
 	private:
 		GLframework::AppRuntimeContext& mContext;
+		std::function<GLengine::RendererFrameResult()> mSubmit;
 	};
 }

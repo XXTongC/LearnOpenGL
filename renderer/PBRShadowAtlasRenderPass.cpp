@@ -17,12 +17,89 @@
 #include "renderer/VisibilityView.h"
 #include "renderer/ShaderLibrary.h"
 #include "renderer/ShadowMeshDraw.h"
+#include "renderer/ShadowInstanceVisibility.h"
+#include "framework/profileCounters.h"
 #include "tools/tools.h"
 
 using namespace GLframework;
 
 namespace
 {
+	// The camera and all other passes retain the original instance stream.
+	// One scratch VAO per point pass, allocated only on partial visibility.
+	// Orphaning the buffer lets the driver finish reading earlier faces.
+	struct PointFaceStream
+	{
+		GLuint vao{}, buffer{};
+		GLint previousArray{};
+		std::vector<glm::mat4> visible;
+
+		~PointFaceStream()
+		{
+			if (vao) glDeleteVertexArrays(1, &vao);
+			if (buffer) glDeleteBuffers(1, &buffer);
+		}
+
+		bool draw(const std::shared_ptr<Mesh>& mesh, Shader& shader,
+			const Frustum& face, PBRShadowAtlasStats& stats)
+		{
+			if (mesh->getType() != ObjectType::InstancedMesh || !mesh->getMaterialRef()
+				|| mesh->getMaterialRef()->getMaterialType() != MaterialType::PBRInstancedMaterial)
+				return ShadowMeshDraw::drawOpaque(mesh, shader);
+			const auto& batch = static_cast<const InstancedMesh&>(*mesh);
+			const auto geometry = batch.getGeometry();
+			const auto& matrices = batch.getVisibleMatrices();
+			if (!geometry || !geometry->hasPositionBounds() || !geometry->getPositionBuffer()
+				|| !geometry->getIndexBuffer() || matrices.size() != batch.getInstanceCount())
+				return ShadowMeshDraw::drawOpaque(mesh, shader);
+
+			const auto model = batch.getModelMatrix();
+			const auto lo = geometry->getBoundsMin(), hi = geometry->getBoundsMax();
+			const auto center = (hi + lo) * .5f, half = (hi - lo) * .5f;
+			visible.clear();
+			visible.reserve(matrices.size());
+			for (const auto& m : matrices)
+				if (shadowInstanceVisible(face, model * m, center, half))
+					visible.push_back(m);
+			stats.pointInstancesTested += matrices.size();
+			stats.pointInstancesDrawn += visible.size();
+			if (visible.empty()) return false;
+			if (visible.size() == matrices.size()) return ShadowMeshDraw::drawOpaque(mesh, shader);
+
+			if (!vao)
+			{
+				glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &previousArray);
+				glGenVertexArrays(1, &vao);
+				glGenBuffers(1, &buffer);
+				glBindVertexArray(vao);
+				glEnableVertexAttribArray(0);
+				glBindBuffer(GL_ARRAY_BUFFER, buffer);
+				// shadowDistance.vert: position 0 and matrix columns 5..8.
+				for (GLuint i = 0; i < 4; ++i)
+				{
+					glEnableVertexAttribArray(5 + i);
+					glVertexAttribPointer(5 + i, 4, GL_FLOAT, GL_FALSE, sizeof(glm::mat4),
+						reinterpret_cast<void*>(sizeof(glm::vec4) * i));
+					glVertexAttribDivisor(5 + i, 1);
+				}
+			}
+			else glBindVertexArray(vao);
+			glBindBuffer(GL_ARRAY_BUFFER, geometry->getPositionBuffer());
+			glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
+			glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, geometry->getIndexBuffer());
+			glBindBuffer(GL_ARRAY_BUFFER, buffer);
+			glBufferData(GL_ARRAY_BUFFER, visible.size() * sizeof(glm::mat4), visible.data(), GL_STREAM_DRAW);
+			shader.setInt("useInstanceMatrix", 1);
+			shader.setMat4("modelMatrix", model);
+			ProfileCounters::addMeshDraws();
+			glDrawElementsInstanced(GL_TRIANGLES, geometry->getIndicesCount(), GL_UNSIGNED_INT,
+				nullptr, static_cast<GLsizei>(visible.size()));
+			glBindVertexArray(0);
+			glBindBuffer(GL_ARRAY_BUFFER, previousArray);
+			return true;
+		}
+	};
+
 	bool isShadowCacheable(const std::vector<std::shared_ptr<Mesh>>& meshes)
 	{
 		for (const auto& mesh : meshes)
@@ -388,6 +465,7 @@ int PBRShadowAtlasRenderPass::renderPointAtlas(
 
 	int drawCalls = 0;
 	int atlasPointIndex = 0;
+	PointFaceStream stream;
 	glViewport(0, 0, stats.pointResolution, stats.pointResolution);
 	for (const auto& pointLight : pointLights)
 	{
@@ -418,6 +496,7 @@ int PBRShadowAtlasRenderPass::renderPointAtlas(
 			const glm::mat4 shadowMatrix = shadowProj * shadowView;
 
 			const VisibilityView lightView(shadowMatrix);
+			const auto faceFrustum = Frustum::fromViewProjection(shadowMatrix);
 
 			// Content fingerprint of this face: light matrix plus identity and
 			// transform of every caster that passes the face frustum. A moving
@@ -489,7 +568,7 @@ int PBRShadowAtlasRenderPass::renderPointAtlas(
 					continue;
 				}
 
-				if (ShadowMeshDraw::drawOpaque(mesh, *shadowDistanceShader))
+				if (stream.draw(mesh, *shadowDistanceShader, faceFrustum, stats))
 				{
 					++drawCalls;
 				}

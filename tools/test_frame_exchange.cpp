@@ -1154,6 +1154,36 @@ namespace
 
 	// ---- threaded mode: FIFO order, both slots in flight, consumer thread ----
 
+	void testOwnerService()
+	{
+		beginTest("threaded/owner-service");
+		ExchangeConfig config;
+		config.mode = ExchangeMode::Threaded;
+		config.firstPublicationSeq = 1;
+		std::thread::id owner;
+		FrameExchange ex(config, [&](const FramePacket&, const Ticket& ticket, std::stop_token) {
+			owner = std::this_thread::get_id();
+			return consumerResultFor(ticket.frameId);
+		});
+		auto a = ex.tryAcquire();
+		FramePacket packet;
+		packet.header.ticket = a.value.ticket();
+		const auto accepted = ex.publish(std::move(a.value), std::move(packet));
+		CHECK(accepted.ok);
+		std::thread::id executed{};
+		auto record = [](void* id) { *static_cast<std::thread::id*>(id) = std::this_thread::get_id(); };
+		CHECK(ex.serviceOwner(record, &executed));
+		CHECK(executed != std::this_thread::get_id());
+		CHECK(owner == executed);
+		CHECK(ex.pollReceipt().has_value());
+		CHECK(ex.beginSceneEpoch(2, "new projection", true).ok);
+		auto b = ex.tryAcquire();
+		CHECK(b.value.ticket().publicationSeq == 1 && b.value.ticket().frameId == 2);
+		ex.requestStop();
+		CHECK(!ex.serviceOwner(record, &executed));
+		ex.join();
+	}
+
 	void testThreadedBasicFifo()
 	{
 		beginTest("threaded/basic-fifo");
@@ -1228,6 +1258,7 @@ namespace
 		}
 		CHECK(!ex.pollReceipt().has_value());
 		CHECK(polled.size() == 6);
+		CHECK(ex.acceptedTickets().size() <= 3);
 		for (std::size_t i = 0; i < polled.size() && i < 6; ++i)
 		{
 			const FrameReceipt& r = polled[i];
@@ -2187,6 +2218,7 @@ namespace
 		testStaleLeaseProtectsReacquiredSlot();
 		testEpochBuildingLease();
 		testEpochQueuedThreaded();
+		testOwnerService();
 		testThreadedBasicFifo();
 		testThreadedStopWhileExecuting();
 		testThreadedConsumerThrow();

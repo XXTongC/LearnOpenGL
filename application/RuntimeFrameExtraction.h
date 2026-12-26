@@ -168,6 +168,7 @@ namespace GL_RUNTIME
 			std::uint64_t lastFreezeWatermark{ 0 };
 			std::uint64_t lastPublishedWatermark{ 0 };
 			bool lastWasFull{ false };
+			std::size_t baselineCopies{};
 			GL_FRAME::Id epoch{ 0 };
 		};
 
@@ -216,6 +217,8 @@ namespace GL_RUNTIME
 			std::unordered_map<GL_FRAME::Id, GL_FRAME::Id> maxGeneration;      // candidate generation history
 			std::uint64_t frozenChanges{ 0 };
 			bool wasFull{ false };
+			bool patchOnly{};
+			std::vector<GL_FRAME::RenderProxy> updates;
 		};
 
 		struct DirtyMark

@@ -33,6 +33,18 @@ namespace GL_RUNTIME
 		}
 		LogManager::getInstance().setMinLevel(LogManager::Level::info);
 		const RuntimeApplicationShellConfig config = makeShellConfigFromArguments(argc, argv);
+		if (!frameVerification.active)
+		{
+			if (frameVerification.execution == "threaded" && !config.threaded)
+			{
+				std::cerr << "Unsupported: threaded execution requires the interactive forward renderer\n";
+				return 2;
+			}
+			std::cout << "FrameConfig requested=" << frameVerification.execution
+				<< " effective=" << frameVerification.execution << " sampling=" << config.verification.renderSampling
+				<< " trace=off backend=OpenGL contextOwner=" << (config.threaded ? "render-thread" : "main")
+				<< " caps=" << (config.enableGui ? "forward-ui" : "single-only") << " reason=selected" << std::endl;
+		}
 		std::string projectRootError;
 		if (!initializeProjectPathsFromShellConfig(config, &projectRootError))
 		{

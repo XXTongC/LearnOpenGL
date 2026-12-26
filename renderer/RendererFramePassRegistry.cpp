@@ -19,6 +19,7 @@
 #include "PBRShadowAtlasRenderPass.h"
 #include "PBRShadowAtlasRenderTargets.h"
 #include "RenderQueue.h"
+#include "mesh/mesh.h"
 #include "RendererFrameContext.h"
 #include "RendererFramePassProfile.h"
 #include "RendererGpuTimerQueryPool.h"
@@ -147,11 +148,25 @@ namespace
 			return;
 		}
 
+		// A legacy sky, orbit line or unlit sprite doesn't sample the
+		// legacy point-depth array. PBR samples its own independent atlas.
+		const auto usesPointMap = [](const auto& mesh) {
+			return mesh && mesh->getMaterialRef()
+				&& mesh->getMaterialRef()->getMaterialType() == MaterialType::PhongPointShadowMaterial;
+		};
+		const auto needsMap = [&](const auto& meshes) {
+			return std::any_of(meshes.begin(), meshes.end(), usesPointMap);
+		};
+		const bool pointReceiver = context.globalMaterial
+			? context.globalMaterial->getMaterialType() == MaterialType::PhongPointShadowMaterial
+			: needsMap(context.renderQueue->getLegacyOpacityObjects())
+				|| needsMap(context.renderQueue->getLegacyTransparentObjects());
+		static const std::vector<std::shared_ptr<PointLight>> noPoints;
 		const auto stats = context.shadowRenderer->render(
 			context.camera,
 			context.renderQueue->getShadowCandidates(),
 			context.dirLight,
-			pointLightsOrEmpty(context),
+			pointReceiver ? pointLightsOrEmpty(context) : noPoints,
 			*context.shaderLibrary
 		);
 		if (context.stats)
@@ -190,6 +205,8 @@ namespace
 			context.stats->pbrShadowAtlasPointFacesRendered = atlasStats.pointFacesRendered;
 			context.stats->pbrShadowAtlasDirectionalDrawCalls = atlasStats.directionalDrawCalls;
 			context.stats->pbrShadowAtlasPointDrawCalls = atlasStats.pointDrawCalls;
+			context.stats->pointInstancesTested = atlasStats.pointInstancesTested;
+			context.stats->pointInstancesDrawn = atlasStats.pointInstancesDrawn;
 			context.stats->pbrShadowAtlasDirectionalAlphaMaskedDrawCalls = atlasStats.directionalAlphaMaskedDrawCalls;
 			context.stats->pbrShadowAtlasPointAlphaMaskedDrawCalls = atlasStats.pointAlphaMaskedDrawCalls;
 			context.stats->pbrShadowAtlasDirectionalResolution = atlasStats.directionalResolution;

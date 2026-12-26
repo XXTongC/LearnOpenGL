@@ -65,12 +65,33 @@ namespace GLframework
 		}
 		~InstancedMesh( ) override
 		{
-			if (mMatrixVbo != 0)
+			if (!mBorrowed && mMatrixVbo != 0)
 			{
 				glDeleteBuffers(1, &mMatrixVbo);
 				mMatrixVbo = 0;
 			}
 		}
+		// Render slots retain the source VBO owner but never mutate its CPU
+		// state. Only the consumer can touch the VAO and upload this copy.
+		struct ProxyTag {};
+		InstancedMesh(ProxyTag, const InstancedMesh& source)
+			: Mesh(source), mBorrowed(true) {}
+		void freezeInstances(const InstancedMesh& source)
+		{
+			mMatrixCapacity = source.mMatrixCapacity;
+			mMatrixVbo = source.mMatrixVbo;
+			mInstanceCount = source.mInstanceCount;
+			mMatricesUpdateState = source.mMatricesUpdateState;
+			// Only the compact stream is consumed by the renderer. Picking
+			// uses the separately frozen GT stable indices and matrices.
+			mVisibleMatrices = source.mVisibleMatrices;
+			mInstanceRevision = source.mInstanceRevision;
+			mInstanceSetEpoch = source.mInstanceSetEpoch;
+			mVisibleRevision = source.mVisibleRevision;
+			mUploadedVisibleCount = mMatrixCapacity;
+		}
+		void uploadFrozenInstances() { if (mBorrowed) uploadVisibleMatrices(); }
+		inline static thread_local bool deferVisibleUploads = false;
 		InstancedMesh(const InstancedMesh&) = delete;
 		InstancedMesh& operator=(const InstancedMesh&) = delete;
 
@@ -249,7 +270,7 @@ namespace GLframework
 		}
 		void uploadVisibleMatrices()
 		{
-			if (mMatrixVbo == 0 || mMatrixCapacity == 0)
+			if (deferVisibleUploads || mMatrixVbo == 0 || mMatrixCapacity == 0)
 			{
 				return;
 			}
@@ -303,6 +324,7 @@ namespace GLframework
 			mUploadedVisibleCount = visibleCount;
 		}
 
+		bool mBorrowed{ false };
 		unsigned int	mInstanceCount{ 0 };
 		unsigned int	mMatrixVbo{ 0 };
 		unsigned int	mMatrixCapacity{ 0 };

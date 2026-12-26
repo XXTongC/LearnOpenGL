@@ -16,7 +16,7 @@ void GL_APPLICATION::Application::scrollCallback(GLFWwindow* window, double xoff
 	Application* self = static_cast<Application*>(glfwGetWindowUserPointer(window));
 	if(self->mScrollCallback!=nullptr)
 	{
-		self->mScrollCallback(yoffset);
+		self->onInput([=] { self->mScrollCallback(yoffset); });
 	}
 }
 
@@ -26,11 +26,12 @@ void GL_APPLICATION::Application::framebufferSizecallback(GLFWwindow* window, in
 {
 	//std::cout << "Resize as" << width <<":" << height << std::endl;
 	Application* self = static_cast<Application*>(glfwGetWindowUserPointer(window));
+	++self->mSurfaceVersion;
 	self->mWidth = width;
 	self->mHeight = height;
 	if(self->mResizeCallback!=nullptr)
 	{
-		self->mResizeCallback(width, height);
+		self->onInput([=] { self->mResizeCallback(width, height); });
 	}
 	
 	/*if(Application::getInstance()->mResizeCallback!=nullptr)
@@ -42,7 +43,7 @@ void GL_APPLICATION::Application::keyCallback(GLFWwindow* window, int key, int s
 	std::cout << "KeyboardCallback" << std::endl;
 	Application* self = static_cast<Application*>(glfwGetWindowUserPointer(window));
 	if (self->mKeyboardCallback != nullptr)
-		self->mKeyboardCallback(key, action, mods);
+		self->onInput([=] { self->mKeyboardCallback(key, action, mods); });
 }
 
 //鼠标响应静态函数实现
@@ -51,7 +52,7 @@ void GL_APPLICATION::Application::mouseCallback(GLFWwindow* window, int button, 
 	std::cout << "mouseCallback" << std::endl;
 	Application* self = static_cast<Application*>(glfwGetWindowUserPointer(window));
 	if (self->mMouseCallback != nullptr)
-		self->mMouseCallback(button, action, mods);
+		self->onInput([=] { self->mMouseCallback(button, action, mods); });
 }
 
 //位置响应静态函数实现
@@ -60,7 +61,7 @@ void GL_APPLICATION::Application::cursorCallback(GLFWwindow* window, double xpos
 	//std::cout << "cursorCallback" << std::endl;
 	Application* self = static_cast<Application*>(glfwGetWindowUserPointer(window));
 	if (self->mCursorCallback != nullptr)
-		self->mCursorCallback(xpos, ypos);
+		self->onInput([=] { self->mCursorCallback(xpos, ypos); });
 }
 
 
@@ -137,6 +138,27 @@ void GL_APPLICATION::Application::pollEvents()
 {
 	glfwPollEvents();
 }
+void GL_APPLICATION::Application::onInput(std::function<void()> event)
+{
+	if (mCollecting) mPendingInput.push_back(std::move(event));
+	else event();
+}
+
+void GL_APPLICATION::Application::collectInput()
+{
+	// GLFW and ImGui stay on the platform thread. Engine callbacks can mutate
+	// cameras, the document and GL targets, so replay them against the last delivered pick snapshot.
+	mCollecting = true;
+	glfwPollEvents();
+	mCollecting = false;
+}
+
+void GL_APPLICATION::Application::dispatchInput()
+{
+	for (auto& event : mPendingInput) event();
+	mPendingInput.clear();
+}
+
 bool GL_APPLICATION::Application::update()
 {
 	if (shouldClose())

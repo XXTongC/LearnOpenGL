@@ -21,6 +21,10 @@ namespace GL_RUNTIME
 		// callbacks, trace badge, Render, then freezes ImGui's draw lists into
 		// a self-contained UiPacket (application/RuntimeUiPacket.h).
 		static RuntimeGuiFrameResult freezeFrame(const RuntimeGuiFrameContext& context);
+		// The panel stage may edit the world. Finalizing ImGui draw data is
+		// platform-only work that can overlap the owner's scene passes.
+		static RuntimeGuiFrameResult buildPanels(const RuntimeGuiFrameContext& context);
+		static RuntimeGuiFrameResult finishFrame(std::uint64_t frameId);
 
 		// Owner thread. Draws one frozen packet through GlUiDraw into the
 		// current framebuffer (uses packet.displayWidth/displayHeight).

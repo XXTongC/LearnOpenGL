@@ -39,6 +39,8 @@ namespace GLframework
 		const IBLPrecomputePass& getIBLPrecomputePass() const;
 		IBLPrecomputePass& getIBLPrecomputePass();
 		const RendererFrameStats& getLastFrameStats() const;
+		void setRenderSlot(RendererFramePassProfile* profile, RendererFrameStats* stats);
+		void acceptFrameStats(const RendererFrameStats& stats);
 		const RendererFramePassProfile& getFramePassProfile() const;
 		RendererFramePassProfile& getFramePassProfile();
 		bool precomputeEnvironment(

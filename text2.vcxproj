@@ -272,6 +272,7 @@
     <ClCompile Include="application\RuntimeUiVerification.cpp" />
     <ClCompile Include="application\RuntimeCaptureVerification.cpp" />
     <ClCompile Include="application\RuntimeFrameExecution.cpp" />
+    <ClCompile Include="application\RuntimeProductionFrames.cpp" />
     <ClCompile Include="application\RuntimeRuntimeLifecycleVerification.cpp" />
     <ClCompile Include="application\RuntimeRuntimeSurfaceVerification.cpp" />
     <ClCompile Include="application\RuntimeDisplayHistory.cpp" />
@@ -685,6 +686,7 @@
     <ClInclude Include="renderer\renderer.h" />
     <ClInclude Include="renderer\SceneRenderPass.h" />
     <ClInclude Include="renderer\Frustum.h" />
+    <ClInclude Include="renderer\ShadowInstanceVisibility.h" />
     <ClInclude Include="renderer\VisibilityView.h" />
     <ClInclude Include="renderer\scene\RenderScene.h" />
     <ClInclude Include="renderer\scene\InstancePreparation.h" />
@@ -794,6 +796,8 @@
     <ClInclude Include="application\RuntimeUiVerification.h" />
     <ClInclude Include="application\RuntimeCaptureVerification.h" />
     <ClInclude Include="application\RuntimeFrameExecution.h" />
+    <ClInclude Include="application\RuntimeProductionFrames.h" />
+    <ClInclude Include="framework\RenderRevision.h" />
     <ClInclude Include="application\RuntimeRuntimeLifecycleVerification.h" />
     <ClInclude Include="application\RuntimeRuntimeSurfaceVerification.h" />
     <ClInclude Include="application\RuntimeDisplayHistory.h" />

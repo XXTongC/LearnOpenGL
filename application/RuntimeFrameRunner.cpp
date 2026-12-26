@@ -1,4 +1,5 @@
 #include "RuntimeFrameRunner.h"
+#include "RuntimeProductionFrames.h"
 #include "RuntimeSolarSystemVerification.h"
 
 #include "AppRuntimeContext.h"
@@ -15,6 +16,9 @@
 #include "../framework/scene.h"
 #include "../tools/sceneSetup/WorldSceneBuilder.h"
 #include "RuntimeFrameCallbacks.h"
+#include "RuntimeGuiHost.h"
+#include "RuntimeVerificationOutcome.h"
+#include <iostream>
 #include "RuntimeFrameBaselineReplay.h"
 #include "RuntimeFramePipelineVerification.h"
 #include "RuntimeLegacyExperimentLifecycle.h"
@@ -250,16 +254,39 @@ namespace GL_RUNTIME
 		traceSpan(frameId, GL_FRAME::TraceStage::InputBatch, inputBeginNs, inputEndNs);
 
 		const std::int64_t worldBeginNs = GL_FRAME::FrameTrace::nowNs();
-		RuntimeRendererStateResourceAdapter::syncClearColorToRenderer(context.renderResources);
+		if (!config.production) RuntimeRendererStateResourceAdapter::syncClearColorToRenderer(context.renderResources);
 		RuntimeLegacyExperimentLifecycle::update(context, legacyExperiments);
 		if (config.engine)
 		{
 			config.engine->tick(config.deltaSeconds);
 		}
 		const bool baseline = config.baselineFrameId != 0;
-		const bool replayOk = !baseline || RuntimeFrameBaselineReplay::advance(context, config.baselineFrameId);
+		const bool replayOk = !baseline || RuntimeFrameBaselineReplay::advance(context, config.baselineFrameId, config.production != nullptr);
+		if (!replayOk && config.production)
+		{
+			RuntimeVerificationOutcome::markFailed();
+			return;
+		}
 		const std::int64_t worldEndNs = GL_FRAME::FrameTrace::nowNs();
+		if (config.production) config.production->worldInterval(worldBeginNs, worldEndNs);
 		traceSpan(frameId, GL_FRAME::TraceStage::World, worldBeginNs, worldEndNs);
+
+		// Finish editor transactions before extracting this frame's camera, scene
+		// and VFX. The consumer only receives the owned UI draw packet.
+		RuntimeGuiFrameResult ui;
+		if (config.production && callbacks.makeUi)
+		{
+			auto uiContext = callbacks.makeUi();
+			uiContext.frameId = frameId;
+			uiContext.fixedDelta = config.productionFrameLimit > 0;
+			ui = RuntimeGuiHost::buildPanels(uiContext);
+			if (!ui.ok)
+			{
+				std::cerr << "UI freeze failed: " << ui.error << '\n';
+				RuntimeVerificationOutcome::markFailed();
+				return;
+			}
+		}
 
 		// View-dependent data must follow both camera controls and the world tick.
 		const std::int64_t extractBeginNs = GL_FRAME::FrameTrace::nowNs();
@@ -296,6 +323,19 @@ namespace GL_RUNTIME
 		const std::int64_t publishEndNs = GL_FRAME::FrameTrace::nowNs();
 		traceSpan(frameId, GL_FRAME::TraceStage::Publish, publishBeginNs, publishEndNs);
 
+		if (config.production)
+		{
+			auto* adapter = config.rendererSubsystem
+				? dynamic_cast<RuntimeRendererFrameBridgeAdapter*>(config.rendererSubsystem->getRendererBackend())
+				: nullptr;
+			if (!adapter || !adapter->present(config, callbacks))
+			{
+				std::cerr << "Forward renderer failed to present frame " << frameId << '\n';
+				RuntimeVerificationOutcome::markFailed();
+			}
+			return;
+		}
+
 		// C01: gpu trace requires the renderer's GPU timing profile so the pass
 		// registry and the timer pool issue per-pass queries for this frame.
 		if (RuntimeFramePipelineVerification::traceGpu())
@@ -328,10 +368,11 @@ namespace GL_RUNTIME
 		const std::int64_t prepareEndNs = GL_FRAME::FrameTrace::nowNs();
 		traceSpan(frameId, GL_FRAME::TraceStage::Prepare, prepareBeginNs, prepareEndNs);
 
-		if (callbacks.renderUi)
+		if (callbacks.makeUi)
 		{
 			const std::int64_t uiBeginNs = GL_FRAME::FrameTrace::nowNs();
-			callbacks.renderUi();
+			RuntimeGuiHost::renderFrame(callbacks.makeUi());
+			if (callbacks.recordDisplay) callbacks.recordDisplay();
 			const std::int64_t uiEndNs = GL_FRAME::FrameTrace::nowNs();
 			traceSpan(frameId, GL_FRAME::TraceStage::UI, uiBeginNs, uiEndNs);
 		}

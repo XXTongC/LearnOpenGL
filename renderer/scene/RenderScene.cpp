@@ -270,6 +270,43 @@ namespace GL_RUNTIME
 					"frameId " + std::to_string(delta.frameId) + " <= lastFrameId " + std::to_string(summary_.lastFrameId), true);
 		}
 
+		// A sorted, unique stream of value edits preserves all structural
+		// invariants. Preflight every edit before mutating either index.
+		// Irregular input uses the full validator and its exact diagnostics.
+		bool patch = !delta.full && ordered_.size() <= capacity_;
+		std::size_t nextOrder = 0;
+		for (const auto& change : delta.changes)
+		{
+			if (!patch) break;
+			const auto& value = change.value;
+			const auto mask = change.mask;
+			const auto it = map_.find(change.key);
+			std::string detail;
+			patch = change.kind == ProxyChangeKind::Update && it != map_.end()
+				&& value.key == change.key && mask && !(mask & ~(kFieldTransform | kFieldBounds))
+				&& it->second.traversalOrder >= nextOrder
+				&& !validateMaskedValues(value, mask, detail);
+			if (patch) nextOrder = std::size_t(it->second.traversalOrder) + 1;
+		}
+		if (patch)
+		{
+			for (const auto& change : delta.changes)
+			{
+				auto& current = map_.at(change.key);
+				current = applyMasked(current, change.value, change.mask);
+				ordered_[current.traversalOrder] = current;
+			}
+			summary_.appliedSeq = delta.nextSeq;
+			if (delta.frameId) summary_.lastFrameId = delta.frameId;
+			++summary_.deltaApplies;
+			summary_.appliedUpdates += delta.changes.size();
+			if (delta.changes.empty()) ++summary_.emptyDeltas;
+			else summary_.contentDigest = computeContentDigest();
+			ApplyStatus accepted;
+			accepted.ok = accepted.patched = true;
+			return accepted;
+		}
+
 		// ---- validate the whole batch into staging containers ----
 		ProxyMap nextMap;
 		std::vector<RenderProxy> nextOrdered;

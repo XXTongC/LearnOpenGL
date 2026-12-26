@@ -36,6 +36,7 @@ namespace GLframework
 		bool removeChild(const std::shared_ptr<Object>& obj);
 		std::shared_ptr<Object>						getParent();
 		std::vector<std::shared_ptr<Object>>		getChildren();
+		const auto& childrenView() const { return mChildren; }
 
 		//setType
 		ObjectType getType() const;
@@ -86,6 +87,32 @@ namespace GLframework
 		// changes (including children of a moved parent). Shadow-map caches use
 		// it to skip re-rendering depth that cannot have changed.
 		static std::uint64_t getTransformRevision();
+
+		// A render proxy owns its hierarchy. Never follow a link back
+		// into the producer's scene, even for a dirty parent transform.
+		void copyRenderNode(const Object& source, const std::shared_ptr<Object>& parent)
+		{
+			// The producer's child vector and parent are never render data.
+			mPosition = source.mPosition;
+			mAngleX = source.mAngleX;
+			mAngleY = source.mAngleY;
+			mAngleZ = source.mAngleZ;
+			mScale = source.mScale;
+			mName = source.mName;
+			mSerialId = source.mSerialId;
+			mCastShadow = source.mCastShadow;
+			mType = source.mType;
+			mWorldMatrix = source.mWorldMatrix;
+			mNormalMatrix = source.mNormalMatrix;
+			mLocalMatrix = source.mLocalMatrix;
+			mWorldDirty = source.mWorldDirty;
+			mNormalDirty = source.mNormalDirty;
+			mLocalDirty = source.mLocalDirty;
+			mWorldMatrixOverride = source.mWorldMatrixOverride;
+			mChildren.clear();
+			mParent = parent;
+			if (parent) parent->mChildren.push_back(shared_from_this());
+		}
 
 	protected:
 		glm::vec3 mPosition{ 0.0f };

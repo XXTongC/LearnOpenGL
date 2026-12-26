@@ -1,4 +1,5 @@
 #include "RuntimeEditorLifecycle.h"
+#include "Application.h"
 
 #include "RuntimeEditorLifecycleConfig.h"
 #include "RuntimeEditorLifecycleState.h"
@@ -51,18 +52,16 @@ namespace
 	// raced a command/undo is dropped instead of being applied to a new world.
 	GL_EDITOR::WorldIndex gDisplayedWorldIndex{};
 
-	void captureDisplayedPickFrame(
+	std::function<void()> freezeDisplayedPickFrame(
 		GLframework::AppRuntimeContext& context,
 		GL_RUNTIME::RuntimeEditorLifecycleState& state,
 		GL_EDITOR::EditorInputRouter& router,
-		GLFWwindow* window
+		GLFWwindow* window, std::uint64_t ticket
 	)
 	{
 		if (window == nullptr || context.cameraLights.camera == nullptr)
 		{
-			gDisplayedWorldIndex = GL_EDITOR::WorldIndex{};
-			router.invalidatePickFrame("no-camera");
-			return;
+			return [&router] { gDisplayedWorldIndex = {}; router.invalidatePickFrame("no-camera"); };
 		}
 
 		int windowWidth = 0;
@@ -73,14 +72,12 @@ namespace
 		glfwGetFramebufferSize(window, &framebufferWidth, &framebufferHeight);
 		if (windowWidth <= 0 || windowHeight <= 0)
 		{
-			gDisplayedWorldIndex = GL_EDITOR::WorldIndex{};
-			router.invalidatePickFrame("invalid-content-size");
-			return;
+			return [&router] { gDisplayedWorldIndex = {}; router.invalidatePickFrame("invalid-content-size"); };
 		}
 
 		GL_EDITOR::PickFrame frame;
 		frame.valid = true;
-		frame.frameId = static_cast<std::uint64_t>(ImGui::GetFrameCount());
+		frame.frameId = ticket;
 		frame.documentGeneration = GL_EDITOR::sharedDocumentGeneration();
 		frame.contentWidth = windowWidth;
 		frame.contentHeight = windowHeight;
@@ -121,9 +118,10 @@ namespace
 		frame.projectionVersion = displaySnapshot.valid
 			? displaySnapshot.projectionVersion
 			: GL_SCENE::worldProjectionVersion();
+		GL_EDITOR::WorldIndex index{};
 		if (const GLengine::World* world = context.engineAttachments.engineWorld)
 		{
-			gDisplayedWorldIndex = GL_EDITOR::WorldIndex::build(
+			index = GL_EDITOR::WorldIndex::build(
 				*world,
 				GL_EDITOR::makeWorldCommitStamp(
 					frame.documentGeneration,
@@ -137,11 +135,6 @@ namespace
 				)
 			);
 		}
-		else
-		{
-			gDisplayedWorldIndex = GL_EDITOR::WorldIndex{};
-		}
-		router.capturePickFrame(frame);
 		// FIX-3 / selection-design §6.4: warm geometry bounds here on the frame
 		// path (resource-ready) instead of lazily inside a click. The first click
 		// on a freshly loaded scene therefore never triggers the synchronous GPU
@@ -150,6 +143,11 @@ namespace
 		{
 			(void)GL_EDITOR::prewarmScenePickBounds(displayedScene);
 		}
+		return [&router, frame = std::move(frame), index = std::move(index)]() mutable
+		{
+			gDisplayedWorldIndex = std::move(index);
+			router.capturePickFrame(frame);
+		};
 	}
 
 	// F5-4b: a completed viewport click is resolved against the frame snapshot
@@ -309,11 +307,10 @@ namespace
 		}
 	}
 
-	void editorWindowCloseCallback(GLFWwindow* window)
+	void handleEditorClose()
 	{
 		// Defer the decision to the editor UI: keep the window alive until the
 		// File menu has resolved unsaved changes.
-		glfwSetWindowShouldClose(window, GLFW_FALSE);
 		if (gCloseRequestState != nullptr)
 		{
 			if (gGizmoState != nullptr && gGizmoState->editorGizmo().active())
@@ -329,6 +326,12 @@ namespace
 			}
 			gCloseRequestState->setCloseRequested(true);
 		}
+	}
+
+	void editorWindowCloseCallback(GLFWwindow* window)
+	{
+		glfwSetWindowShouldClose(window, GLFW_FALSE);
+		GL_APP->onInput(handleEditorClose);
 	}
 
 	// F5-5b: draw the selection outline for the current ordered selection using
@@ -556,7 +559,7 @@ namespace GL_RUNTIME
 			return callbacks;
 		}
 
-		callbacks.renderUi = [&context, &state, config]()
+		callbacks.makeUi = [&context, &state, config]()
 		{
 			// C02: the GPU results shown by this frame's stats may come from an
 			// earlier source frame; the debug badge shows both ids side by side.
@@ -571,7 +574,7 @@ namespace GL_RUNTIME
 			// flows into the packet and the trace debug badge.
 			const std::uint64_t frameId = static_cast<std::uint64_t>(
 				GL_FRAME::FrameTrace::instance().currentFrameId());
-			RuntimeGuiHost::renderFrame({
+			return RuntimeGuiFrameContext{
 				config.window,
 				[&context, &state, config]()
 				{
@@ -666,14 +669,18 @@ namespace GL_RUNTIME
 						// lights/camera agree without waiting for a save.
 						GL_RUNTIME::applyEditorCommittedRenderState(context, state.editorDocument().sceneAsset());
 					}
-
-					// Snapshot the frame that is being displayed so a click in
-					// the next frames picks against exactly these matrices.
-					captureDisplayedPickFrame(context, state, inputRouter, config.window);
 				},
 				gpuSourceFrameId,
 				frameId
-			});
+			};
+		};
+		callbacks.recordDisplay = [&context, &state, window = config.window]()
+		{
+			freezeDisplayedPickFrame(context, state, state.editorInputRouter(), window, ImGui::GetFrameCount())();
+		};
+		callbacks.freezeDisplay = [&context, &state, window = config.window](std::uint64_t ticket)
+		{
+			return freezeDisplayedPickFrame(context, state, state.editorInputRouter(), window, ticket);
 		};
 		return callbacks;
 	}

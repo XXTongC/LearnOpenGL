@@ -227,6 +227,8 @@ struct Renderer::Impl
 	IBLPrecomputePass iblPrecomputePass{};
 	RendererGpuTimerQueryPool gpuTimerQueries{};
 	RendererFrameStats lastFrameStats{};
+	RendererFramePassProfile* slotProfile{};
+	RendererFrameStats* slotStats{};
 	RendererFramePassProfile framePassProfile{};
 	GL_VFX::VfxRenderer vfxRenderer{};
 };
@@ -349,6 +351,17 @@ bool Renderer::precomputeEnvironment(const EnvironmentProfile& profile)
 	return precomputeEnvironment(environment, captureCube, brdfQuad);
 }
 
+void Renderer::setRenderSlot(RendererFramePassProfile* profile, RendererFrameStats* stats)
+{
+	mImpl->slotProfile = profile;
+	mImpl->slotStats = stats;
+}
+
+void Renderer::acceptFrameStats(const RendererFrameStats& stats)
+{
+	mImpl->lastFrameStats = stats;
+}
+
 void Renderer::render(
 	std::shared_ptr<Scene> scene,
 	Camera* camera,
@@ -360,9 +373,12 @@ void Renderer::render(
 	const RendererVfxFrame* vfxFrame
 )
 {
-	mImpl->lastFrameStats = {};
+	// Keep UI state separate from in-flight frame output.
+	auto& profile = mImpl->slotProfile ? *mImpl->slotProfile : mImpl->framePassProfile;
+	auto& stats = mImpl->slotStats ? *mImpl->slotStats : mImpl->lastFrameStats;
+	stats = {};
 	mImpl->pbrShadowAtlasTargets.resetFrameStats();
-	mImpl->gpuTimerQueries.beginFrame(mImpl->framePassProfile.rendererGpuTimingEnabled, mImpl->lastFrameStats);
+	mImpl->gpuTimerQueries.beginFrame(profile.rendererGpuTimingEnabled, stats);
 	RendererFrameContext frameContext{
 		scene,
 		camera,
@@ -389,16 +405,16 @@ void Renderer::render(
 		&mImpl->pbrGBufferTargets,
 		&mImpl->shaderLibrary,
 		&mImpl->environmentRenderTargets,
-		&mImpl->framePassProfile,
+		&profile,
 		&mImpl->gpuTimerQueries,
-		&mImpl->lastFrameStats
+		&stats
 	};
 	frameContext.vfxFrame = vfxFrame;
 
 	const auto& passPlan = RendererFramePassRegistry::buildPassPlan(
 		mGlobalMaterial
-			? mImpl->framePassProfile.globalMaterialOverridePassOrder
-			: mImpl->framePassProfile.defaultPassOrder
+			? profile.globalMaterialOverridePassOrder
+			: profile.defaultPassOrder
 	);
 
 	for (const auto* pass : passPlan)
@@ -424,8 +440,8 @@ void Renderer::render(
 			RendererFramePassRegistry::executePass(*pass, frameContext);
 		}
 	}
-	runVfxAdditiveStep(frameContext, vfxFrame, passPlanUsesDeferredLighting(passPlan), mImpl->vfxRenderer, mImpl->lastFrameStats);
-	mImpl->gpuTimerQueries.endFrame(mImpl->lastFrameStats);
+	runVfxAdditiveStep(frameContext, vfxFrame, passPlanUsesDeferredLighting(passPlan), mImpl->vfxRenderer, stats);
+	mImpl->gpuTimerQueries.endFrame(stats);
 }
 
 void Renderer::releaseVfxResources()

@@ -512,6 +512,7 @@ namespace
 		std::string capturePath;
 		GL_FRAME::FrameEnd expectedEnd{ GL_FRAME::FrameEnd::Swapped };
 		const char* statusContains{ nullptr };
+		bool resizeAfterAcquire{ false };
 	};
 
 	FrameCheckSpec makeSpec(const std::string& tag, std::uint64_t stateVersion, bool full, const std::string& capturePath,
@@ -543,6 +544,11 @@ namespace
 				return false;
 			}
 			lease = std::move(acquired.value);
+		}
+		if (spec.resizeAfterAcquire && !exec.requestResize(640, 360, 4))
+		{
+			sc.fail(spec.tag + "-late-resize");
+			return false;
 		}
 		const std::string capturePath = spec.capturePath;
 		GL_FRAME::FramePacket packet = RuntimeFrameExecution::makePacket(lease, spec.stateVersion, spec.full, capturePath);
@@ -1103,6 +1109,28 @@ namespace
 		{
 			ok = verifyPpm(sc, "fF-capture", "out/rt-t21-lost-f.ppm", 960, 540, 120);
 		}
+		// Change to a positive size after acquiring the old ticket. The old
+		// delta must survive even though its surface is no longer presentable.
+		if (ok)
+		{
+			auto stale = makeSpec("fG", 121, false, "", GL_FRAME::FrameEnd::SkippedSurface, "surface-superseded");
+			stale.resizeAfterAcquire = true;
+			ok = runCheckedFrame(sc, exec, stale, receipt);
+			if (ok && (receipt.ticket.surfaceEpoch != 3 || exec.facts().appliedState != 121))
+			{
+				sc.fail("lost-resize-delta");
+				ok = false;
+			}
+		}
+		if (ok)
+		{
+			ok = runCheckedFrame(sc, exec, makeSpec("fH", 121, false, "", GL_FRAME::FrameEnd::Swapped, nullptr), receipt);
+			if (ok && receipt.ticket.surfaceEpoch != 4)
+			{
+				sc.fail("wrong-resume-epoch");
+				ok = false;
+			}
+		}
 		const bool shutdownOk = session.finish();
 		if (ok && !shutdownOk)
 		{
@@ -1113,10 +1141,10 @@ namespace
 		{
 			const ExecutionDeviceFacts f = exec.facts();
 			const std::uint64_t expectedBytes = ppmFileSize(1280, 720) + 3 * ppmFileSize(960, 540);
-			const bool factsOk = f.framesExecuted == 6 && f.swaps == 4 && f.suspendedReceipts == 1 && f.resyncRequests == 1
-				&& f.targetAllocations == 3 && f.targetAllocationFailures == 0 && f.zeroSizeRequests == 1
-				&& f.resizesApplied == 3 && f.resizeControlsReceived == 3 && f.capturesWritten == 4 && f.captureFailures == 0
-				&& f.captureBytes == expectedBytes && f.appliedState == 120 && f.lastCapturePath == "out/rt-t21-lost-f.ppm"
+			const bool factsOk = f.framesExecuted == 8 && f.swaps == 5 && f.suspendedReceipts == 2 && f.resyncRequests == 1
+				&& f.targetAllocations == 4 && f.targetAllocationFailures == 0 && f.zeroSizeRequests == 1
+				&& f.resizesApplied == 4 && f.resizeControlsReceived == 4 && f.capturesWritten == 4 && f.captureFailures == 0
+				&& f.captureBytes == expectedBytes && f.appliedState == 121 && f.lastCapturePath == "out/rt-t21-lost-f.ppm"
 				&& f.lastCaptureError.empty() && f.lastSurfaceError.empty();
 			if (!factsOk)
 			{
@@ -1201,7 +1229,7 @@ namespace
 		{
 			const bool fileOk = verifyPpm(sc, "f2-capture", okPath, 800, 600, 2);
 			const ExecutionDeviceFacts f = exec.facts();
-			if (!fileOk || !(f.framesExecuted == 2 && f.swaps == 2 && f.capturesWritten == 1 && f.captureFailures == 0
+			if (!receipt.captureWritten || !receipt.captureError.empty() || !fileOk || !(f.framesExecuted == 2 && f.swaps == 2 && f.capturesWritten == 1 && f.captureFailures == 0
 				&& f.captureBytes == oneCaptureBytes && f.lastCapturePath == okPath && f.lastCaptureError.empty()))
 			{
 				if (fileOk)
@@ -1225,7 +1253,7 @@ namespace
 			const bool absent = !std::filesystem::exists(blockedPath, ec);
 			const bool stillFile = std::filesystem::is_regular_file("out/rt-block-file", ec);
 			const std::string errText = f.lastCaptureError.empty() ? std::string("none") : f.lastCaptureError;
-			if (!(absent && stillFile && f.framesExecuted == 3 && f.swaps == 3 && f.capturesWritten == 1 && f.captureFailures == 1
+			if (receipt.captureWritten || receipt.captureError != "create-dir-failed" || !(absent && stillFile && f.framesExecuted == 3 && f.swaps == 3 && f.capturesWritten == 1 && f.captureFailures == 1
 				&& f.captureBytes == oneCaptureBytes && f.lastCapturePath == blockedPath && errText == "create-dir-failed"))
 			{
 				sc.fail("f3-blocked-capture");
@@ -1244,7 +1272,7 @@ namespace
 		{
 			const bool fileOk = verifyPpm(sc, "f4-capture", recoveredPath, 800, 600, 4);
 			const ExecutionDeviceFacts f = exec.facts();
-			if (!fileOk || !(f.framesExecuted == 4 && f.swaps == 4 && f.capturesWritten == 2 && f.captureFailures == 1
+			if (!receipt.captureWritten || !receipt.captureError.empty() || !fileOk || !(f.framesExecuted == 4 && f.swaps == 4 && f.capturesWritten == 2 && f.captureFailures == 1
 				&& f.captureBytes == 2 * oneCaptureBytes && f.lastCapturePath == recoveredPath && f.lastCaptureError.empty()))
 			{
 				if (fileOk)

@@ -17,6 +17,8 @@
 // full and all-removed scene; removed stableId is not emitted as Remove again.
 #include "application/RuntimeFrameExtraction.h"
 #include "renderer/scene/RenderScene.h"
+#include "renderer/ShadowInstanceVisibility.h"
+#include <limits>
 #include "third_party/glm/gtc/matrix_transform.hpp"
 
 #include <cmath>
@@ -1329,8 +1331,82 @@ static void testEmptyFullAndAllRemoved()
 	}
 }
 
+static void testShadowBounds()
+{
+	using namespace GLframework;
+	const auto face = Frustum::fromViewProjection(glm::mat4(1));
+	glm::mat4 m(1);
+	const glm::vec3 center(0), half(.5f);
+	CHECK(shadowInstanceVisible(face, m, center, half));
+	m[3].x = 1.5f;
+	CHECK(shadowInstanceVisible(face, m, center, half)); // tangent
+	m[3].x = 2.f;
+	CHECK(!shadowInstanceVisible(face, m, center, half));
+	m[0].x = -3.f;
+	CHECK(shadowInstanceVisible(face, m, center, half));
+	m[3].x = 3.f;
+	m[1].x = 2.f;
+	CHECK(shadowInstanceVisible(face, m, center, half)); // shear
+	m[3].x = 100.f;
+	CHECK(!shadowInstanceVisible(face, m, center, half));
+	m[1].w = .2f;
+	CHECK(shadowInstanceVisible(face, m, center, half));
+	m[1].w = 0;
+	m[3].y = std::numeric_limits<float>::quiet_NaN();
+	CHECK(shadowInstanceVisible(face, m, center, half));
+}
+
+// A moving subset may update the published scene only on commit. The
+// validation of a later bad element must not leak an earlier good edit.
+static void testSparsePublication()
+{
+	PublicationStub stub;
+	RuntimeFrameExtraction ex;
+	RenderScene scene;
+	auto in = makeInput(1);
+	for (Id id = 1; id <= 40; ++id) in.nodes.push_back(makeNode(id));
+	auto next = [&](Id frame) {
+		auto r = stub.tryBegin(1, frame);
+		CHECK(r.ok);
+		return ex.freeze(in, r.ticket);
+	};
+	auto first = next(1);
+	CHECK(scene.apply(first.scene).ok);
+	CHECK(stub.publish(first.header.ticket).ok);
+	CHECK(ex.markPublished(1));
+	in.nodes[1].world[3].x = 3.f;
+	in.nodes[34].boundsMax.x = 4.f;
+	auto abandoned = next(2);
+	CHECK(ex.stats().baselineCopies == 2);
+	CHECK(stub.abandon(abandoned.header.ticket).ok);
+	CHECK(ex.markAbandoned(2));
+	auto retry = next(3);
+	CHECK(retry.scene.changes.size() == 2);
+	CHECK(scene.apply(retry.scene).patched);
+	CHECK(scene.findByIdentity(2)->world[3].x == 3.f);
+	CHECK(scene.list()[34].boundsMax.x == 4.f);
+	CHECK(scene.summary().contentDigest == scene.computeContentDigest());
+	CHECK(stub.publish(retry.header.ticket).ok);
+	CHECK(ex.markPublished(3));
+	auto empty = next(4);
+	CHECK(ex.stats().baselineCopies == 0 && empty.scene.changes.empty());
+	CHECK(scene.apply(empty.scene).patched);
+	CHECK(stub.publish(empty.header.ticket).ok);
+	CHECK(ex.markPublished(4));
+	const auto before = scene.computeContentDigest();
+	in.nodes[1].world[3].x = 12.f;
+	in.nodes[34].boundsMax.x = -10.f;
+	auto invalid = next(5);
+	CHECK(!scene.apply(invalid.scene).ok);
+	CHECK(scene.computeContentDigest() == before);
+	CHECK(scene.findByIdentity(2)->world[3].x == 3.f);
+	CHECK(scene.summary().appliedSeq == empty.scene.nextSeq);
+}
+
 int main()
 {
+	testShadowBounds();
+	testSparsePublication();
 	testPublicationStub();
 	testFirstFullAndEmptyDelta();
 	testSingleFieldMasks();

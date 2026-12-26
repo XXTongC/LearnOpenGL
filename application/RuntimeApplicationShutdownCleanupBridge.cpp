@@ -4,6 +4,7 @@
 #include "RuntimeApplicationShutdownEngineBridge.h"
 #include "RuntimeApplicationShutdownVerificationBridge.h"
 #include "RuntimeApplicationState.h"
+#include "RuntimeFrameLifecycleState.h"
 #include "RuntimeEngineLifecycleCleanupRefs.h"
 #include "RuntimeFrameRenderResourceAdapter.h"
 #include "RuntimeFrameBaselineReplay.h"
@@ -16,6 +17,7 @@ namespace GL_RUNTIME
 		const RuntimeVerificationConfig& config
 	)
 	{
+		state.frameLifecycle().finishProduction();
 		if (config.framePipelineBaseline)
 		{
 			state.runtime().frameExtras = nullptr;

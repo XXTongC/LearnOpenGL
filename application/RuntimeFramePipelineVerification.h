@@ -31,8 +31,7 @@ std::string rhiCase;
         std::string runtimeCase;
         // M9 editor verification: T18 | T19 | T20 (--frame-editor-case=).
         std::string editorCase;
-        // M8/M9: --render-execution=single|threaded (default single; threaded is
-        // only accepted by the dedicated runtime and editor verification modes).
+        // Interactive forward rendering and the runtime/editor verification modes.
         std::string execution{ "single" };
         // T06 outcome: impact | escape.
         std::string frameTimeOutcome{ "impact" };

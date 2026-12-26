@@ -185,6 +185,13 @@ namespace GL_RUNTIME
 
 	RuntimeGuiFrameResult RuntimeGuiHost::freezeFrame(const RuntimeGuiFrameContext& context)
 	{
+		auto started = buildPanels(context);
+		if (!started.ok) return started;
+		return finishFrame(context.frameId);
+	}
+
+	RuntimeGuiFrameResult RuntimeGuiHost::buildPanels(const RuntimeGuiFrameContext& context)
+	{
 		RuntimeGuiFrameResult result;
 		if (!gInitialized)
 		{
@@ -203,7 +210,7 @@ namespace GL_RUNTIME
 		// called (it creates shaders/font textures on the UI thread). The owner
 		// side (GlUiDraw) owns every GL object.
 		ImGui_ImplGlfw_NewFrame();
-		if (RuntimeFramePipelineVerification::active())
+		if (context.fixedDelta || RuntimeFramePipelineVerification::active())
 		{
 			// The replay drives editor operations explicitly. The FPS overlay and
 			// animation of the replay's UI follow its fixed simulation clock.
@@ -250,6 +257,16 @@ namespace GL_RUNTIME
 			draw->AddText(ImVec2(badgeStart.x + 7.0f, badgeStart.y + 2.0f), IM_COL32(255, 214, 120, 255), badge);
 		}
 
+		result.ok = true;
+		return result;
+	}
+
+	RuntimeGuiFrameResult RuntimeGuiHost::finishFrame(std::uint64_t frameId)
+	{
+		if (!gInitialized || std::this_thread::get_id() != gUiThread)
+			return { false, "invalid-ui-owner" };
+		RuntimeGuiFrameContext context{};
+		context.frameId = frameId;
 		return freezeFrameImpl(context);
 	}
 
