@@ -158,7 +158,7 @@ namespace GL_FRAME
 	FrameExchange::FrameExchange(ExchangeConfig config, FrameConsumer consumer, ConsumerLifecycle lifecycle)
 		: config_(config), consumer_(std::move(consumer)), lifecycle_(std::move(lifecycle))
 	{
-		if (config_.controlCapacity > 1024) config_.controlCapacity = 1024;
+		if (config_.controlCapacity > 32) config_.controlCapacity = 32;
 		sceneEpoch_ = config_.sceneEpoch;
 		surfaceEpoch_ = config_.surfaceEpoch;
 		nextFrameId_ = config_.firstFrameId;
@@ -465,6 +465,15 @@ namespace GL_FRAME
 			{
 				return QueueResult::failure(QueueCode::Closing, std::string("stop requested: ") + stopReasonName(stopReason_));
 			}
+			// Only adjacent resizes may merge. Never reorder across a reliable command.
+			if (message.kind == ControlMessage::Kind::Resize && !control_.empty()
+				&& control_.back().kind == ControlMessage::Kind::Resize)
+			{
+				surfaceEpoch_ = message.id;
+				control_.back() = std::move(message);
+				++stats_.controlCoalesced;
+				return QueueResult::success();
+			}
 			if (control_.size() >= config_.controlCapacity)
 			{
 				++stats_.controlRejected;
@@ -476,6 +485,7 @@ namespace GL_FRAME
 			if (control_.back().kind == ControlMessage::Kind::Resize)
 				surfaceEpoch_ = control_.back().id;
 			++stats_.controlPosted;
+			stats_.controlPeak = (std::max)(stats_.controlPeak, control_.size());
 		}
 		cv_.notify_all();
 		return QueueResult::success();
@@ -510,7 +520,7 @@ namespace GL_FRAME
 
 	QueueResult FrameExchange::join()
 	{
-		if (!closing_) requestStop(StopReason::Shutdown);
+		if (!closing()) requestStop(StopReason::Shutdown);
 		if (consumerThread_.joinable()) consumerThread_.join();
 		return QueueResult::success("joined");
 	}
@@ -780,6 +790,9 @@ namespace GL_FRAME
 		}
 		catch (...)
 		{
+			std::lock_guard lock(mutex_);
+			fatal_ = closing_ = true;
+			if (failureDetail_.empty()) failureDetail_ = "owner exit threw";
 		}
 	}
 
@@ -787,11 +800,21 @@ namespace GL_FRAME
 	{
 		if (!call || config_.mode != ExchangeMode::Threaded) return false;
 		std::unique_lock lock(mutex_);
-		if (fatal_ || closing_ || service_) return false;
+		if (fatal_ || closing_ || serviceBusy_) return false;
+		serviceBusy_ = true;
 		service_ = call;
 		serviceData_ = payload;
 		cv_.notify_all();
-		cv_.wait(lock, [this] { return !service_ || (!serviceRunning_ && (fatal_ || closing_)); });
+		const auto done = [this] { return !service_ || (!serviceRunning_ && (fatal_ || closing_)); };
+		while (!cv_.wait_for(lock, std::chrono::milliseconds(1), done))
+		{
+			// A running call borrows the caller's stack. Never return on timeout.
+			if (!lifecycle_.checkEvents) continue;
+			lock.unlock();
+			lifecycle_.checkEvents();
+			lock.lock();
+		}
+		serviceBusy_ = false;
 		const bool ran = !service_;
 		service_ = nullptr;
 		serviceData_ = nullptr;
@@ -853,7 +876,13 @@ namespace GL_FRAME
 						lock.lock();
 						serviceRunning_ = false;
 						service_ = nullptr;
-						if (failed) fatal_ = true;
+						if (failed)
+						{
+							fatal_ = closing_ = true;
+							stopReason_ = StopReason::ConsumerFailure;
+							failureDetail_ = "owner service threw";
+							cancelQueuedLocked_("owner failure");
+						}
 						cv_.notify_all();
 						continue;
 					}

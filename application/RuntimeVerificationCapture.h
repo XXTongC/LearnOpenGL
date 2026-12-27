@@ -4,6 +4,7 @@
 // is exercised at M6 level, before the full capture pipeline lands in M8).
 
 #include <cstdint>
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -24,6 +25,26 @@ namespace GL_RUNTIME
 	class RuntimeVerificationCapture
 	{
 	public:
+		static constexpr std::size_t capacity = 32u << 20;
+		static std::size_t rgbSize(unsigned width, unsigned height)
+		{
+			if (!width || !height || width > capacity / 3 / height) return 0;
+			return static_cast<std::size_t>(width) * height * 3;
+		}
+		struct Reservation
+		{
+			bool acquired{};
+			explicit Reservation(std::size_t bytes)
+			{
+				std::size_t empty{};
+				acquired = bytes && bytes <= capacity && live.compare_exchange_strong(empty, bytes);
+				if (acquired && bytes > peak) peak = bytes;
+			}
+			~Reservation() { if (acquired) live = 0; }
+			Reservation(const Reservation&) = delete;
+		};
+		inline static std::atomic<std::size_t> live{}, peak{};
+
 		// CPU only: writes a binary PPM (P6) from top-down RGB pixels and verifies
 		// header, row length, flush, close and the final file size. With announce=false
 		// no diagnostic line is printed to stdout (used by the RT consumer so the

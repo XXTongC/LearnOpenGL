@@ -1651,6 +1651,42 @@ namespace
 
 	void testControlChannel()
 	{
+		beginTest("control/saturation and owner failure");
+		{
+			ExchangeConfig limits;
+			limits.controlCapacity = 64;
+			FrameExchange bounded(limits, [](const FramePacket&, const Ticket&, std::stop_token) { return swappedSimple(1); });
+			for (unsigned n = 1; n < 32; ++n)
+				CHECK(bounded.postControl({ ControlMessage::Kind::Notice, n, "" }).ok);
+			CHECK(bounded.postControl({ ControlMessage::Kind::Resize, 32, "1x1" }).ok);
+			CHECK(bounded.postControl({ ControlMessage::Kind::Resize, 33, "2x2" }).ok);
+			CHECK(bounded.postControl({ ControlMessage::Kind::Release, 34, "" }).code == QueueCode::ControlFull);
+			bounded.requestStop();
+			CHECK(bounded.join().ok);
+			for (unsigned n = 1; n < 32; ++n)
+			{
+				auto item = bounded.pollControl();
+				CHECK(item && item->id == n);
+			}
+			auto item = bounded.pollControl();
+			CHECK(item && item->id == 33 && item->detail == "2x2");
+			CHECK(!bounded.pollControl());
+		}
+		{
+			FrameExchange broken({}, [](const FramePacket&, const Ticket&, std::stop_token) { return swappedSimple(1); });
+			CHECK(!broken.serviceOwner([](void*) { throw 42; }, nullptr));
+			CHECK(broken.failed() && broken.closing());
+			CHECK(broken.stopReason() == StopReason::ConsumerFailure && !broken.failureDetail().empty());
+			broken.join();
+		}
+		{
+			ConsumerLifecycle lifecycle;
+			lifecycle.threadExit = [] { throw 23; };
+			FrameExchange dying({}, {}, std::move(lifecycle));
+			dying.requestStop();
+			dying.join();
+			CHECK(dying.failed() && dying.failureDetail() == "owner exit threw");
+		}
 		beginTest("control/channel");
 		ExchangeConfig config;
 		config.mode = ExchangeMode::Single;

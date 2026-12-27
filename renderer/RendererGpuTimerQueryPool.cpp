@@ -4,6 +4,7 @@
 #include "RendererGpuTimerQueryPool.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <utility>
 
 #include "core.h"
@@ -142,7 +143,14 @@ void RendererGpuTimerQueryPool::beginFrame(bool enabled, RendererFrameStats& sta
 	stats.rendererGpuTimingEnabled = true;
 	stats.rendererGpuTimingDeferredReadback = true;
 
-	collectAvailableFrames(stats);
+	if (!holdForVerification) collectAvailableFrames(stats);
+	if (mPendingFrames.size() >= 8)
+	{
+		if (holdForVerification) std::puts("QuerySaturated pending=8");
+		stats.rendererGpuTimingDroppedQueries += static_cast<int>(mPendingFrames.front().size());
+		releaseFrameQueries(mPendingFrames.front(), "query-capacity");
+		mPendingFrames.pop_front();
+	}
 	updatePendingStats(stats);
 }
 

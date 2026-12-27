@@ -493,20 +493,9 @@ namespace GL_RUNTIME
 
 		// Clear only the dirty marks that were already frozen (serial <= the
 		// frozen watermark); edits recorded after the freeze stay pending.
-		std::vector<DirtyMark> remaining;
-		remaining.reserve(dirty_.size());
-		for (const DirtyMark& mark : dirty_)
-		{
-			if (mark.serial <= pending_.watermark)
-			{
-				++stats_.dirtyClearedTotal;
-			}
-			else
-			{
-				remaining.push_back(mark);
-			}
-		}
-		dirty_.swap(remaining);
+		stats_.dirtyClearedTotal += std::erase_if(dirty_, [&](const DirtyMark& mark) {
+			return mark.serial <= pending_.watermark;
+		});
 		stats_.dirtyPending = static_cast<std::uint64_t>(dirty_.size());
 
 		++stats_.publishedPackets;

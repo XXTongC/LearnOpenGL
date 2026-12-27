@@ -7,7 +7,7 @@ import hashlib
 import json
 from statistics import mean, median
 
-from evidence import latency_delta, check_resources, fields, input_rows, pair_changes, require, summarize
+from evidence import managed_resources, latency_delta, check_resources, fields, input_rows, pair_changes, require, summarize
 
 CASES = ("editor", "solar", "shadows", "pressure")
 M0 = "a06962ca20b5a8e12b227c07d5e3c8750b07022d302b8f178f07b38725676566"
@@ -530,8 +530,12 @@ def budgets(root, out, programs, cases):
             peaks = [int(x["peak"]) for x in regions]
             owner = fields(next(line for line in log.splitlines() if line.startswith("T23Upload ")))
             upload = int(owner["peak"])
+            ledger = {}
+            if "ResourceSummary " in log:
+                ledger = managed_resources(log, v, upload, peaks[3])
+            # Keep the historical two-image requirement for pre-PROD-17 probes.
             require(
-                min(peaks) > 0 and upload > 0 and peaks[3] >= 1920 * 1080 * 6,
+                min(peaks) > 0 and upload > 0 and peaks[3] >= 1920 * 1080 * (3 if ledger else 6),
                 f"{work}: missing allocations",
             )
             stats = fields(
@@ -553,6 +557,7 @@ def budgets(root, out, programs, cases):
                     inFlight=stats["peak"],
                     observedViolations=",".join(failures),
                     **{"live" + x["id"]: int(x["live"]) for x in regions},
+                    **{"managed_" + k: n for k, n in ledger.items()},
                 )
             )
     save(out / "memory.csv", observations)

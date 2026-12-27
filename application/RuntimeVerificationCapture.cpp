@@ -36,7 +36,7 @@ namespace GL_RUNTIME
 	{
 		CaptureWriteResult result{};
 		if (path.empty() || width == 0 || height == 0
-			|| rgbTopDown.size() != static_cast<std::size_t>(width) * height * 3)
+			|| !rgbSize(width, height) || rgbTopDown.size() != rgbSize(width, height))
 		{
 			result.error = "invalid-arguments";
 			if (announce) reportLine("Runtime verification capture failed: invalid arguments for " + path);
@@ -132,7 +132,13 @@ namespace GL_RUNTIME
 			return result;
 		}
 
-		std::vector<unsigned char> pixels(static_cast<std::size_t>(width) * height * 3);
+		const auto bytes = rgbSize(width, height);
+		if (!bytes) return { false, "capture-capacity" };
+		Reservation reservation(bytes);
+		if (!reservation.acquired) return { false, "capture-busy" };
+		std::vector<unsigned char> pixels;
+		try { pixels.resize(bytes); }
+		catch (const std::bad_alloc&) { return { false, "capture-memory" }; }
 		{
 			static bool loggedRenderer = false;
 			if (!loggedRenderer)
@@ -163,13 +169,13 @@ namespace GL_RUNTIME
 		}
 
 		// GL row 0 is the bottom row; writePpm expects top-down rows.
-		std::vector<unsigned char> topDown(pixels.size());
 		const std::size_t rowBytes = static_cast<std::size_t>(width) * 3;
-		for (unsigned int row = 0; row < height; ++row)
+		for (unsigned int row = 0; row < height / 2; ++row)
 		{
 			const std::size_t sourceRow = static_cast<std::size_t>(height - 1 - row);
-			std::copy_n(pixels.data() + sourceRow * rowBytes, rowBytes, topDown.data() + static_cast<std::size_t>(row) * rowBytes);
+			auto* bottom = pixels.data() + sourceRow * rowBytes;
+			std::swap_ranges(bottom, bottom + rowBytes, pixels.data() + static_cast<std::size_t>(row) * rowBytes);
 		}
-		return writePpm(path, width, height, topDown);
+		return writePpm(path, width, height, pixels);
 	}
 }

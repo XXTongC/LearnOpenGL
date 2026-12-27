@@ -833,23 +833,22 @@ namespace GL_RUNTIME
 				expect(!execution.failed(), tally, "failed-true");
 				FrameExchange& exchange = execution.exchange();
 
-				// Fill the bounded control channel while no frame is queued: the
-				// consumer only drains controls before executing a frame, so eight
-				// non-zero Resize controls are accepted and the ninth is rejected.
+				// Adjacent resizes coalesce. Confirm the replacement first, then
+				// fill the remaining slots with reliable notices. The last notice
+				// is a barrier: the next resize must return ControlFull.
 				int acceptedControls = 0;
 				bool controlFull = false;
 				std::string controlError = "-";
-				for (int k = 0; k < kControlCapacity; ++k)
+				expect(execution.requestResize(kResizeWidth + 1, kResizeHeight, 2), tally, "first-resize");
+				if (execution.requestResize(kResizeWidth, kResizeHeight, 3)) ++acceptedControls;
+				expect(exchange.stats().controlCoalesced == 1 && exchange.stats().controlPosted == 1,
+					tally, "resize-not-merged");
+				for (int k = 1; k < kControlCapacity; ++k)
 				{
-					if (execution.requestResize(kResizeWidth, kResizeHeight, static_cast<std::uint64_t>(2 + k)))
-					{
-						++acceptedControls;
-					}
-					else
-					{
-						controlError = execution.lastError();
-					}
+					if (exchange.postControl({ GL_FRAME::ControlMessage::Kind::Notice,
+						static_cast<std::uint64_t>(k), "reliable" }).ok) ++acceptedControls;
 				}
+				expect(exchange.stats().controlPeak == kControlCapacity, tally, "control-high-water");
 				if (execution.requestResize(kResizeWidth, kResizeHeight, static_cast<std::uint64_t>(2 + kControlCapacity)))
 				{
 					++acceptedControls;

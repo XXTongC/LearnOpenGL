@@ -12,6 +12,7 @@ namespace GLframework
 		bool rendererGpuTimingDeferredReadback{ false };
 		int rendererGpuTimedPassCount{ 0 };
 		int rendererGpuTimingPendingQueries{ 0 };
+		int rendererGpuTimingDroppedQueries{};
 		std::uint64_t rendererGpuFrameTimeNs{ 0 };
 		std::uint64_t rendererGpuBeginFrameTimeNs{ 0 };
 		std::uint64_t rendererGpuShadowMapsTimeNs{ 0 };

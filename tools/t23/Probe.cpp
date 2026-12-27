@@ -191,17 +191,3 @@ namespace T23
         std::printf("T23Upload peak=%zu calls=%zu\n", uploadPeak, maxCalls);
     }
 }
-
-// The probe executable is separate from both wall-clock binaries.
-void* operator new(size_t bytes)
-{
-    auto* p = std::malloc(bytes ? bytes : 1);
-    if (!p) throw std::bad_alloc();
-    T23::add(p, bytes);
-    return p;
-}
-void operator delete(void* p) noexcept { T23::remove(p); std::free(p); }
-void operator delete(void* p, size_t) noexcept { ::operator delete(p); }
-void* operator new[](size_t n) { return ::operator new(n); }
-void operator delete[](void* p) noexcept { ::operator delete(p); }
-void operator delete[](void* p, size_t) noexcept { ::operator delete(p); }

@@ -3,6 +3,20 @@ from evidence import latency, summarize, input_rows, check_resources, pair_chang
 
 
 class AcceptanceTests(unittest.TestCase):
+    def test_page_evidence(self):
+        from evidence import managed_resources
+
+        row = ("ResourceSummary cpuLive=0 cpuPeak=16777216 cpuSlots=2 pagesLive=0 "
+               "uploadPeak=1024 pagesPeak=3 pageWait=1 pageWaitNs=100 "
+               "retiring=0 retiringPeak=3 captureLive=0 capturePeak=6220800 pending=0")
+        self.assertEqual(managed_resources(row, "C", 1024, 6220800)["pagesPeak"], 3)
+        for bad in ("", row + "\n" + row, row.replace("cpuLive=0", "cpuLive=1"),
+                    row.replace("pagesPeak=3", "pagesPeak=4"), row.replace("cpuSlots=2", "cpuSlots=1"),
+                    row.replace("retiring=0", "retiring=1"), row.replace("6220800", "0"), row.replace("16777216", "16777217"),
+                    row.replace("uploadPeak=1024", "uploadPeak=1025")):
+            with self.assertRaises(ValueError):
+                managed_resources(bad, "C", 1024, 6220800)
+
     def test_queue_delay_is_included(self):
         self.assertEqual(latency(1000000, 9000000, 11000000), (10, 2))
         for times in [(1, 0, 2), (3, 2, 5), (1, 4, 4)]:

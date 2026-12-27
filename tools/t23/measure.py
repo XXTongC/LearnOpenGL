@@ -106,6 +106,7 @@ def run(work, v, case, width, height, n=721, diagnostic="wall"):
         "DSH_T23_CPU",
         "DSH_T23_PAUSE",
         "DSH_TEST_FRAME_BACKPRESSURE",
+        "DSH_TEST_PROD17",
     ):
         env.pop(key, None)
     if diagnostic in ("input", "pause", "arrival"):
@@ -132,6 +133,7 @@ def run(work, v, case, width, height, n=721, diagnostic="wall"):
         )
         try:
             h = 0
+            last_size, last_progress, warned = 0, t0, False
             while p.poll() is None:
                 if not h:
                     h = window(p.pid)
@@ -154,6 +156,17 @@ def run(work, v, case, width, height, n=721, diagnostic="wall"):
                         with (work / "samples.csv").open("a", encoding="ascii") as f:
                             print(elapsed, *row, sep=",", file=f)
                     next_sample = elapsed + 2
+                # The limited runtime flushes a receipt per swap. Monitor the
+                # child's output without touching its context or the GT.
+                written = os.fstat(out.fileno()).st_size
+                now = time.monotonic()
+                if written > last_size:
+                    last_size, last_progress, warned = written, now, False
+                if not warned and now - last_progress >= 5:
+                    print(f"warning: no progress for 5s in {work}", file=sys.stderr, flush=True)
+                    warned = True
+                if now - last_progress >= 30:
+                    raise TimeoutError(f"no progress for 30s in {work}")
                 if elapsed > (1800 if soak else 420):
                     raise TimeoutError(work)
                 if diagnostic == "arrival" and h and actual == (width, height):

@@ -64,6 +64,24 @@ def latency_delta(rows):
     return median(changes), sum(x <= 2 for x in changes)
 
 
+def managed_resources(log, variant, upload, capture):
+    """Cross-check production ledgers against the independent 1080p probe."""
+    rows = [fields(line) for line in log.splitlines() if line.startswith("ResourceSummary ")]
+    require(len(rows) == 1, "missing or duplicate production ledger")
+    data = {key: int(val) for key, val in rows[0].items()}
+    for name in ("cpuLive", "pagesLive", "retiring", "captureLive", "pending"):
+        require(data.get(name) == 0, f"missing or outstanding {name}")
+    require(data.get("cpuSlots") == (1 if variant == "B" else 2), "incorrect slot count")
+    require(0 < data.get("cpuPeak", 0) <= 16 << 20, "slot budget")
+    require(1 <= data.get("pagesPeak", 0) <= 3, "page budget")
+    require(0 <= data.get("retiringPeak", -1) <= data["pagesPeak"], "retirement mismatch")
+    # The probe also sees static buffer initialization during draw.
+    require(0 < data.get("uploadPeak", 0) <= upload <= 16 << 20, "upload mismatch")
+    require(data.get("capturePeak") == 1920 * 1080 * 3 <= capture <= 32 << 20, "readback mismatch")
+    require(data.get("pageWait", -1) >= 0 and data.get("pageWaitNs", -1) >= 0, "wait evidence")
+    return data
+
+
 def check_resources(slot, upload, capture, outstanding, pending):
     mib = 1 << 20
     bounds = [

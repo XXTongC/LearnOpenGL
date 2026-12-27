@@ -1,0 +1,22 @@
+single-cpu PASS ResourceSummary cpuLive=0 cpuPeak=597908 cpuSlots=1 pagesLive=0 uploadPeak=105476 pagesPeak=2 pageWait=0 pageWaitNs=0 retiring=0 retiringPeak=2 captureLive=0 capturePeak=6220800 pending=0
+single-upload PASS ResourceSummary cpuLive=0 cpuPeak=597908 cpuSlots=1 pagesLive=0 uploadPeak=105476 pagesPeak=2 pageWait=0 pageWaitNs=0 retiring=0 retiringPeak=2 captureLive=0 capturePeak=6220800 pending=0
+single-pages PASS ResourceSummary cpuLive=0 cpuPeak=597908 cpuSlots=1 pagesLive=0 uploadPeak=105476 pagesPeak=3 pageWait=9 pageWaitNs=114400 retiring=0 retiringPeak=3 captureLive=0 capturePeak=6220800 pending=0
+single-capture PASS ResourceSummary cpuLive=0 cpuPeak=597908 cpuSlots=1 pagesLive=0 uploadPeak=105476 pagesPeak=2 pageWait=0 pageWaitNs=0 retiring=0 retiringPeak=2 captureLive=0 capturePeak=33554432 pending=0
+single-epoch PASS ResourceSummary cpuLive=0 cpuPeak=597908 cpuSlots=1 pagesLive=0 uploadPeak=109892 pagesPeak=2 pageWait=0 pageWaitNs=0 retiring=0 retiringPeak=2 captureLive=0 capturePeak=6220800 pending=0
+single-query PASS ResourceSummary cpuLive=0 cpuPeak=597908 cpuSlots=1 pagesLive=0 uploadPeak=105476 pagesPeak=2 pageWait=0 pageWaitNs=0 retiring=0 retiringPeak=2 captureLive=0 capturePeak=6220800 pending=0
+single-page-timeout PASS ResourceSummary cpuLive=0 cpuPeak=597908 cpuSlots=1 pagesLive=0 uploadPeak=105476 pagesPeak=3 pageWait=1 pageWaitNs=1004772800 retiring=0 retiringPeak=3 captureLive=0 capturePeak=6220800 pending=0
+single-late-upload PASS ResourceSummary cpuLive=0 cpuPeak=597908 cpuSlots=1 pagesLive=0 uploadPeak=105476 pagesPeak=2 pageWait=0 pageWaitNs=0 retiring=0 retiringPeak=2 captureLive=0 capturePeak=6220800 pending=0
+single-rt PASS ResourceSummary cpuLive=0 cpuPeak=597908 cpuSlots=1 pagesLive=0 uploadPeak=105476 pagesPeak=2 pageWait=0 pageWaitNs=0 retiring=0 retiringPeak=2 captureLive=0 capturePeak=6220800 pending=0
+single-restart PASS ResourceSummary cpuLive=0 cpuPeak=597908 cpuSlots=1 pagesLive=0 uploadPeak=105476 pagesPeak=2 pageWait=0 pageWaitNs=0 retiring=0 retiringPeak=2 captureLive=0 capturePeak=6220800 pending=0
+threaded-cpu PASS ResourceSummary cpuLive=0 cpuPeak=597908 cpuSlots=2 pagesLive=0 uploadPeak=105476 pagesPeak=2 pageWait=0 pageWaitNs=0 retiring=0 retiringPeak=2 captureLive=0 capturePeak=6220800 pending=0
+threaded-upload PASS ResourceSummary cpuLive=0 cpuPeak=597908 cpuSlots=2 pagesLive=0 uploadPeak=105476 pagesPeak=2 pageWait=0 pageWaitNs=0 retiring=0 retiringPeak=2 captureLive=0 capturePeak=6220800 pending=0
+threaded-pages PASS ResourceSummary cpuLive=0 cpuPeak=597908 cpuSlots=2 pagesLive=0 uploadPeak=105476 pagesPeak=3 pageWait=9 pageWaitNs=161600 retiring=0 retiringPeak=3 captureLive=0 capturePeak=6220800 pending=0
+threaded-capture PASS ResourceSummary cpuLive=0 cpuPeak=597908 cpuSlots=2 pagesLive=0 uploadPeak=105476 pagesPeak=2 pageWait=0 pageWaitNs=0 retiring=0 retiringPeak=2 captureLive=0 capturePeak=33554432 pending=0
+threaded-epoch PASS ResourceSummary cpuLive=0 cpuPeak=597876 cpuSlots=2 pagesLive=0 uploadPeak=109892 pagesPeak=2 pageWait=0 pageWaitNs=0 retiring=0 retiringPeak=2 captureLive=0 capturePeak=6220800 pending=0
+threaded-query PASS ResourceSummary cpuLive=0 cpuPeak=597908 cpuSlots=2 pagesLive=0 uploadPeak=105476 pagesPeak=2 pageWait=0 pageWaitNs=0 retiring=0 retiringPeak=2 captureLive=0 capturePeak=6220800 pending=0
+threaded-page-timeout PASS ResourceSummary cpuLive=0 cpuPeak=597908 cpuSlots=2 pagesLive=0 uploadPeak=105476 pagesPeak=3 pageWait=1 pageWaitNs=1004726500 retiring=0 retiringPeak=3 captureLive=0 capturePeak=6220800 pending=0
+threaded-late-upload PASS ResourceSummary cpuLive=0 cpuPeak=588892 cpuSlots=2 pagesLive=0 uploadPeak=105476 pagesPeak=2 pageWait=0 pageWaitNs=0 retiring=0 retiringPeak=2 captureLive=0 capturePeak=6220800 pending=0
+threaded-rt PASS ResourceSummary cpuLive=0 cpuPeak=588892 cpuSlots=2 pagesLive=0 uploadPeak=105476 pagesPeak=2 pageWait=0 pageWaitNs=0 retiring=0 retiringPeak=2 captureLive=0 capturePeak=6220800 pending=0
+threaded-restart PASS ResourceSummary cpuLive=0 cpuPeak=597908 cpuSlots=2 pagesLive=0 uploadPeak=105476 pagesPeak=2 pageWait=0 pageWaitNs=0 retiring=0 retiringPeak=2 captureLive=0 capturePeak=6220800 pending=0
+WARNING: threaded-hang no progress for 5s after 2 swaps
+threaded-hang PASS external watchdog after 2 swaps, 30s

@@ -2,6 +2,9 @@
 #include "../tools/t23/Probe.h"
 #endif
 #include "RuntimeProductionFrames.h"
+#include "FrameStorage.h"
+#include "../renderer/rhi/gl/GlUploadPages.h"
+#include "../renderer/RendererGpuTimerQueryPool.h"
 
 #include "Application.h"
 #include "AppRuntimeContext.h"
@@ -73,6 +76,7 @@
 #include <semaphore>
 #include <atomic>
 #include <mutex>
+#undef APIENTRY
 #include <windows.h>
 
 namespace GL_RUNTIME
@@ -410,14 +414,14 @@ namespace GL_RUNTIME
 			RuntimeGuiFrameResult ui;
 			Ns worldBegin{}, worldEnd{}, sceneBegin{}, sceneEnd{};
 			Ns copyNs{}, extractNs{}, applyNs{}, uiNs{}, presentWaitNs{}, swapBegin{};
-		bool fenceChecked{};
+			bool fenceChecked{};
 			size_t copies{};
 			bool patched{};
 			std::uint64_t owner{}, revision{};
 			size_t projected{};
 			bool withUi{}, limited{}, capture{};
 
-			void freeze(AppRuntimeContext& source, Projection& projection)
+			void freeze(AppRuntimeContext& source, Projection& projection, const std::shared_ptr<Scene>& root)
 			{
 				auto& lights = render.cameraLights;
 				const auto& original = source.cameraLights;
@@ -447,7 +451,7 @@ namespace GL_RUNTIME
 				tree.used = 0;
 				tree.uploads.clear();
 				tree.vboLeases.clear();
-				dst.sceneOffScreen() = std::static_pointer_cast<Scene>(tree.copy(src.sceneOffScreen(), {}, &projection));
+				dst.sceneOffScreen() = std::static_pointer_cast<Scene>(tree.copy(root, {}, &projection));
 				projected = tree.used;
 				dst.screenQuad() = std::static_pointer_cast<Mesh>(tree.copy(src.screenQuad()));
 				render.frameExtras = nullptr;
@@ -483,7 +487,22 @@ namespace GL_RUNTIME
 		GLFWwindow* window{ GL_APP->getWindow() };
 		const std::uint64_t gt{ GL_RHI::glOwnerGateOwnerThreadHash() };
 		const std::uint64_t rejectedAtStart{ GL_RHI::glOwnerGateRejectedCalls() };
-		std::array<RenderSlot, FrameExchange::kSlotCount> slots{};
+		std::array<std::unique_ptr<RenderSlot>, FrameExchange::kSlotCount> slots{};
+		GL_RHI::GlUploadPages uploads;
+		char fault[24]{};
+		bool test(std::string_view name) const { return name == fault; }
+
+		void resetStorage()
+		{
+			for (auto& s : slots) s.reset();
+			projection = {};
+			extraction = {};
+		}
+
+		static size_t live()
+		{
+			return FrameStorage::slots[0].live.load() + FrameStorage::slots[1].live.load();
+		}
 		std::unique_ptr<FrameExchange> queue;
 		Lease building;
 		// Receipt metadata never crosses into RT or occupies a published slot.
@@ -504,6 +523,7 @@ namespace GL_RUNTIME
 		RenderScene scene;
 		GL_RHI::GlPresentationFence presentation;
 		std::weak_ptr<GLframework::Scene> previousRoot;
+		std::shared_ptr<GLframework::Scene> emptyFixture;
 		Id epoch{ 1 };
 		Ns worldBegin{}, worldEnd{};
 		Id worldCount{};
@@ -518,28 +538,45 @@ namespace GL_RUNTIME
 			if (threaded)
 			{
 				releaseDevice();
+				lifecycle.checkEvents = []() noexcept {
+					// May be inside an input callback. Check without dispatching recursively.
+					MSG msg{};
+					PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE);
+				};
 				lifecycle.threadStart = [this, started](std::string& error) {
 					const bool ok = acquireDevice(window);
-					if (!ok) error = "production GL handoff failed";
 					started->set_value(ok);
+					if (!ok) error = "production GL handoff failed";
 					return ok;
 				};
 				lifecycle.threadExit = [this] {
+					uploads.reset();
 					presentation.reset();
 					releaseDevice();
 				};
 			}
+			uploads.install();
 			try
 			{
 				queue = std::make_unique<FrameExchange>(
-					ExchangeConfig{ threaded ? ExchangeMode::Threaded : ExchangeMode::Single, 1, surface, 4, 0, 1 },
-					[this](const FramePacket& packet, const Ticket&, std::stop_token) { return draw(packet); },
+					ExchangeConfig{ threaded ? ExchangeMode::Threaded : ExchangeMode::Single, 1, surface, 32, 0, 1 },
+					[this](const FramePacket& packet, const Ticket&, std::stop_token stop) { return draw(packet, stop); },
 					std::move(lifecycle));
-				if (threaded && !started->get_future().get()) throw std::runtime_error("GL owner unavailable");
+				if (threaded)
+				{
+					auto owner = started->get_future();
+					while (owner.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready)
+					{
+						if (queue->failed()) throw std::runtime_error(queue->failureDetail());
+						GL_APP->collectInput();
+					}
+					if (!owner.get()) throw std::runtime_error("GL owner unavailable");
+				}
 			}
 			catch (...)
 			{
 				queue.reset();
+				uploads.uninstall();
 				if (threaded) acquireDevice(window);
 				throw;
 			}
@@ -561,6 +598,11 @@ namespace GL_RUNTIME
 			GLframework::InstancedMesh::deferVisibleUploads = false;
 			queue->requestStop();
 			queue->join();
+			uploads.uninstall();
+			if (!threaded) uploads.reset();
+			if (threaded && !acquireDevice(window)) RuntimeVerificationOutcome::markFailed();
+			if (!collect()) RuntimeVerificationOutcome::markFailed();
+			resetStorage();
 #ifdef DSH_T23_PROBE
 			T23::finish();
 #endif
@@ -571,16 +613,27 @@ namespace GL_RUNTIME
 				<< " swapped=" << stats.swapped << " outstanding=" << stats.outstanding << " rejected=" << rejected
 				<< " peak=" << stats.maxOutstanding << " skipped=" << stats.skippedSurface
 				<< " pendingFences=" << presentation.pending() << std::endl;
-			if (presentation.pending() || stats.outstanding || stats.published != stats.collected || rejected || stats.failed)
+			if (queue->failed() || presentation.pending() || stats.outstanding || stats.published != stats.collected || rejected || stats.failed)
 				RuntimeVerificationOutcome::markFailed();
-			if (threaded && !acquireDevice(window)) RuntimeVerificationOutcome::markFailed();
+			const auto peak = (std::max)(FrameStorage::slots[0].peak, FrameStorage::slots[1].peak);
+			std::cout << "ResourceSummary cpuLive=" << live() << " cpuPeak=" << peak
+				<< " cpuSlots=" << (threaded ? 2 : 1) << " pagesLive=" << uploads.live
+				<< " uploadPeak=" << uploads.peak << " pagesPeak=" << uploads.pagesPeak
+				<< " pageWait=" << uploads.waits << " pageWaitNs=" << uploads.waitNs
+				<< " retiring=" << uploads.retiring << " retiringPeak=" << uploads.retiringPeak
+				<< " captureLive=" << RuntimeVerificationCapture::live.load()
+				<< " capturePeak=" << RuntimeVerificationCapture::peak.load()
+				<< " pending=" << pending.size() << std::endl;
+			if (live() || uploads.live || uploads.retiring || !pending.empty() || RuntimeVerificationCapture::live)
+				RuntimeVerificationOutcome::markFailed();
 		}
 
 		// Normal publication is contiguous. Scene replacement drains both
 		// slots before abandoning an old lease and reserving the new epoch.
-		RenderSlot& slot(Id id) { return slots[id % slots.size()]; }
+		size_t index(Id id) const { return threaded ? id % slots.size() : 0; }
+		RenderSlot& slot(Id id) { return *slots[index(id)]; }
 
-		ConsumerResult draw(const FramePacket& packet)
+		ConsumerResult draw(const FramePacket& packet, std::stop_token stop)
 		{
 #ifdef DSH_T23_PROBE
 			T23::Scope owner(T23::Render);
@@ -615,6 +668,12 @@ namespace GL_RUNTIME
 				node->setWorldMatrix(proxy.world);
 				node->setCastShadow(proxy.castShadow);
 			}
+			GL_RHI::GlUploadPages::Frame stream(uploads, test("pages"), test("page-timeout"), stop);
+			if (ticket.frameId == 3 && test("rt")) throw std::runtime_error("injected RT exception");
+			if (ticket.frameId == 3 && test("hang")) std::this_thread::sleep_for(std::chrono::seconds(45));
+			RendererGpuTimerQueryPool::holdForVerification = test("query");
+			struct ResetQueries { ~ResetQueries() { RendererGpuTimerQueryPool::holdForVerification = false; } } queryGuard;
+			if (test("query")) s.profile.rendererGpuTimingEnabled = true;
 			auto& resources = s.render.renderResources;
 			auto& renderer = *resources.renderer();
 			renderer.setClearColor(resources.clearColor());
@@ -632,6 +691,12 @@ namespace GL_RUNTIME
 				const auto drawn = RuntimeGuiHost::drawFrozen(s.ui.packet);
 				if (!drawn.ok) return { FrameEnd::Failed, false, drawn.error };
 			}
+			if (ticket.frameId == 3 && test("late-upload"))
+			{
+				const unsigned byte{};
+				glBufferSubData(GL_ARRAY_BUFFER, 0, GL_RHI::GlUploadPages::capacity + 1, &byte);
+			}
+			stream.finish();
 			ConsumerResult result;
 			if (profileCosts) s.uiNs = FrameTrace::nowNs() - s.sceneEnd;
 			if (packet.blocks && !packet.blocks->capturePath.empty())
@@ -639,6 +704,22 @@ namespace GL_RUNTIME
 #ifdef DSH_T23_PROBE
 				T23::Scope readback(T23::Capture);
 #endif
+				if (test("capture") && ticket.frameId == 1)
+				{
+					using C = RuntimeVerificationCapture;
+					const auto attempt = [](unsigned w, unsigned h) {
+						return C::captureDefaultFramebuffer("out", w, h).error;
+					};
+					const bool overflow = attempt(UINT_MAX, UINT_MAX) == "capture-capacity";
+					bool busy{};
+					{
+						C::Reservation held(C::capacity);
+						busy = held.acquired && attempt(1, 1) == "capture-busy";
+					}
+					const bool failed = attempt(1, 1) == "open-failed";
+					std::cout << "CaptureRecovery overflow=" << overflow << " busy=" << busy
+						<< " writeFailure=" << failed << std::endl;
+				}
 				const auto capture = RuntimeVerificationCapture::captureDefaultFramebuffer(
 					packet.blocks->capturePath, s.viewport.framebufferWidth, s.viewport.framebufferHeight);
 				result.captureWritten = capture.ok;
@@ -671,6 +752,7 @@ namespace GL_RUNTIME
 
 		bool collect()
 		{
+			bool ok = true;
 			while (queue->pollReceipt()) {}
 			for (auto& r : queue->takeCollected())
 			{
@@ -678,7 +760,7 @@ namespace GL_RUNTIME
 				if (pending.empty() || pending.front().ticket != r.ticket || r.ticket != s.ticket) return false;
 				auto record = std::move(pending.front());
 				pending.pop_front();
-				if (r.end == FrameEnd::SkippedSurface && !s.capture) continue;
+				if (!ok || (r.end == FrameEnd::SkippedSurface && !s.capture)) continue;
 				const auto errors = GL_RHI::glOwnerGateRejectedCalls() - rejectedAtStart;
 				if (r.end != FrameEnd::Swapped || !r.statusOk || (s.capture && !r.captureWritten)
 					|| errors || (gt != s.owner) != threaded)
@@ -686,12 +768,13 @@ namespace GL_RUNTIME
 					std::cerr << "Frame failed: " << r.status << " capture=" << r.captureError
 						<< " rejected=" << errors << " last=" << (GL_RHI::glOwnerGateLastRejectedFunction()
 							? GL_RHI::glOwnerGateLastRejectedFunction() : "") << '\n';
-					return false;
+					ok = false;
+					continue;
 				}
 				delivered = s.result;
 				s.render.renderResources.renderer()->acceptFrameStats(s.stats);
 				if (RuntimeFrameBaselineReplay::active() && !RuntimeFrameBaselineReplay::report(
-					s.render, static_cast<unsigned>(r.ticket.frameId))) return false;
+					s.render, static_cast<unsigned>(r.ticket.frameId))) { ok = false; continue; }
 				if (record.commit && r.ticket.surfaceEpoch == GL_APP->surfaceVersion()) record.commit();
 				if (profileCosts)
 					std::cout << "FrameCost id=" << r.ticket.frameId << " copy=" << s.copyNs
@@ -718,14 +801,21 @@ namespace GL_RUNTIME
 						<< " fenceChecked=" << s.fenceChecked << " presentWaitNs=" << s.presentWaitNs
 						<< " swapCallNs=" << r.swapReturnedAtNs - s.swapBegin << std::endl;
 			}
-			return true;
+			return ok;
 		}
 
 		bool flush()
 		{
 			if (pending.empty()) return true;
 			const auto last = pending.back().ticket;
-			return queue->drainThrough(last, deadlineAfterMs(30000)).ok && collect() && pending.empty();
+			const auto until = deadlineAfterMs(30000);
+			for (;;)
+			{
+				const auto wait = queue->drainThrough(last, deadlineAfterMs(1));
+				if (wait.ok) return collect() && pending.empty();
+				if (wait.code != QueueCode::Timeout || std::chrono::steady_clock::now() >= until) return false;
+				GL_APP->collectInput();
+			}
 		}
 
 		bool pump()
@@ -742,6 +832,8 @@ namespace GL_RUNTIME
 		{
 			if (id == 1 && limited)
 			{
+				size_t length{};
+				getenv_s(&length, fault, sizeof fault, "DSH_TEST_PROD17");
 				int width{}, height{};
 				glfwGetFramebufferSize(window, &width, &height);
 				std::cout << "FrameSurface requested=" << GL_APP->getWidth() << 'x' << GL_APP->getHeight()
@@ -822,7 +914,12 @@ namespace GL_RUNTIME
 		const RuntimeFrameConfig& config, const RuntimeFrameCallbacks& callbacks, GLengine::RendererFrameResult& result)
 	{
 		auto& p = *impl_;
-		const auto& root = context.renderResources.sceneOffScreen();
+		auto root = context.renderResources.sceneOffScreen();
+		if (p.test("epoch") && config.frameId >= 5 && config.frameId < 9)
+		{
+			if (!p.emptyFixture) p.emptyFixture = std::make_shared<GLframework::Scene>();
+			root = p.emptyFixture;
+		}
 		if (config.frameId > 1 && p.previousRoot.lock() != root)
 		{
 			if (!p.flush()) return false;
@@ -831,14 +928,22 @@ namespace GL_RUNTIME
 			auto fresh = p.queue->tryAcquire();
 			if (!fresh.ok) return false;
 			p.building = std::move(fresh.value);
-			p.projection = {};
+			auto drain = [](void* ptr) { static_cast<Impl*>(ptr)->uploads.reset(); };
+			if (!p.threaded) drain(&p);
+			else if (!p.queue->serviceOwner(drain, &p)) return false;
+			if (p.uploads.retiring) return false;
+			p.resetStorage();
+			std::cout << "EpochDrain epoch=" << p.epoch << " cpuLive=" << p.live()
+				<< " pagesLive=" << p.uploads.live << " pending=" << p.pending.size() << std::endl;
 		}
 		p.previousRoot = root;
 		const auto ticket = p.building.ticket();
 #ifdef DSH_T23_PROBE
 		T23::Scope freeze(ticket.frameId % 2 ? T23::Odd : T23::Even);
 #endif
-		auto& s = p.slot(ticket.frameId);
+		auto& storage = p.slots[p.index(ticket.frameId)];
+		if (!storage) storage = std::make_unique<RenderSlot>();
+		auto& s = *storage;
 		s.ticket = ticket;
 		s.worldBegin = p.worldBegin;
 		s.worldEnd = p.worldEnd;
@@ -852,35 +957,62 @@ namespace GL_RUNTIME
 		const bool last = s.limited && config.frameId == static_cast<unsigned>(config.productionFrameLimit);
 		s.capture = s.limited && (config.frameId == 1 || last || (p.probe && config.frameId == 41));
 		input.worldStamp.projectionVersion = RuntimeFrameDisplayRecorder::snapshot().projectionVersion;
-		input.blocks.capturePath.clear();
-		if (s.capture) input.blocks.capturePath = last ? "out/production-last.ppm"
-			: (config.frameId == 1 ? "out/production-first.ppm" : "out/production-held.ppm");
-		if (s.withUi)
-		{
-			s.ui = RuntimeGuiHost::finishFrame(config.frameId);
-			if (!s.ui.ok) return false;
-		}
-		auto display = callbacks.freezeDisplay ? callbacks.freezeDisplay(ticket.frameId) : RuntimeDisplayWork{};
-		Impl::Pending record{ ticket, std::move(display.commit) };
-		const auto buildIndex = [&](Impl::Pending& target) {
-			if (!display.build) return;
-			if (s.limited) target.indexBegin = FrameTrace::nowNs();
-			display.build();
-			if (s.limited) target.indexEnd = FrameTrace::nowNs();
+		FramePacket packet;
+		Ns copyStart{}, extractStart{};
+		const bool inject = s.limited && config.frameId == 3;
+		if (inject && p.test("cpu")) p.extraction.markDirty(1, 1);
+		const bool limited = s.limited;
+		auto reject = [&](const char* reason) {
+			p.extraction.markAbandoned(ticket.frameId);
+			p.queue->abandon(std::move(p.building));
+			// A hole in frame ids breaks modulo-slot reuse until older receipts retire.
+			storage.reset();
+			std::cerr << "FrameRejected id=" << ticket.frameId << " reason=" << reason
+				<< " live=" << p.live() << " dirty=" << p.extraction.stats().dirtyPending << std::endl;
+			result = p.delivered;
+			return p.flush() && (!limited || (inject && p.test(reason)));
 		};
-		// Single mode executes the whole draw inline in publish().
-		if (!p.threaded) buildIndex(record);
-		const auto copyStart = p.profileCosts ? FrameTrace::nowNs() : 0;
-		try { s.freeze(context, p.projection); }
+		try
+		{
+			FrameStorage::Scope budget(&FrameStorage::slots[p.index(ticket.frameId)]);
+			input.blocks.capturePath.clear();
+			if (s.capture) input.blocks.capturePath = last ? "out/production-last.ppm"
+				: (config.frameId == 1 ? "out/production-first.ppm" : "out/production-held.ppm");
+			if (s.withUi)
+			{
+				s.ui = RuntimeGuiHost::finishFrame(config.frameId);
+				if (!s.ui.ok) return false;
+			}
+			copyStart = p.profileCosts ? FrameTrace::nowNs() : 0;
+			s.freeze(context, p.projection, root);
+			s.viewport = { config.framebufferWidth, config.framebufferHeight };
+			std::erase_if(p.projection.keys, [&](const auto& entry) { return entry.second.seen != ticket.frameId; });
+			extractStart = p.profileCosts ? FrameTrace::nowNs() : 0;
+			packet = p.extraction.freeze(input, ticket);
+			if (inject && p.test("cpu"))
+				::operator delete(::operator new(FrameStorage::limit + 1));
+		}
+		catch (const FrameStorage::Full&) { return reject("cpu"); }
 		catch (const std::exception& error)
 		{
 			std::cerr << "Frame freeze failed: " << error.what() << '\n';
+			p.extraction.markAbandoned(ticket.frameId);
 			return false;
 		}
-		s.viewport = { config.framebufferWidth, config.framebufferHeight };
-		std::erase_if(p.projection.keys, [&](const auto& entry) { return entry.second.seen != ticket.frameId; });
-		const auto extractStart = p.profileCosts ? FrameTrace::nowNs() : 0;
-		auto packet = p.extraction.freeze(input, ticket);
+		// Known packet streams are sized before publication. RT-only streams
+		// (shadow visibility, uniforms, VFX) use the remaining page at emission.
+		size_t space = GL_RHI::GlUploadPages::capacity;
+		const auto fits = [&](size_t bytes) {
+			if (bytes > space) return false;
+			space -= bytes;
+			return true;
+		};
+		for (const auto* mesh : s.tree.uploads)
+			if (!fits(mesh->frozenUploadBytes())) return reject("upload");
+		if ((s.withUi && (!fits(s.ui.packet.vertices.size() * sizeof(UI::UiVertex))
+			|| !fits(s.ui.packet.indices.size() * sizeof(std::uint32_t))))
+			|| (inject && p.test("upload") && !fits(GL_RHI::GlUploadPages::capacity + 1)))
+			return reject("upload");
 		if (p.profileCosts)
 		{
 			s.copyNs = extractStart - copyStart;
@@ -892,15 +1024,29 @@ namespace GL_RUNTIME
 			s.profile.rendererGpuTimingEnabled = true;
 #endif
 		}
+		auto display = callbacks.freezeDisplay ? callbacks.freezeDisplay(ticket.frameId) : RuntimeDisplayWork{};
+		Impl::Pending record{ ticket, std::move(display.commit) };
+		const auto buildIndex = [&](Impl::Pending& target) {
+			if (!display.build) return;
+			if (s.limited) target.indexBegin = FrameTrace::nowNs();
+			display.build();
+			if (s.limited) target.indexEnd = FrameTrace::nowNs();
+		};
+		// Single mode executes the whole draw inline in publish().
+		if (!p.threaded) buildIndex(record);
+		// Reserve receipt metadata before ownership crosses the queue.
+		p.pending.push_back(std::move(record));
 		const auto accepted = p.queue->publish(std::move(p.building), std::move(packet));
 		if (!accepted.ok)
 		{
+			p.pending.pop_back();
 			p.extraction.markAbandoned(ticket.frameId);
 			return false;
 		}
 		if (!p.extraction.markPublished(ticket.frameId)) return false;
+		if (p.test("cpu") && config.frameId == 4)
+			std::cout << "FrameRecovered id=4 dirty=" << p.extraction.stats().dirtyPending << std::endl;
 		const Ns published = FrameTrace::nowNs();
-		p.pending.push_back(std::move(record));
 		// RT now owns the frozen packet. Finish the GT-only lookup before
 		// collecting any receipt, pumping events or advancing the world.
 		if (p.threaded) buildIndex(p.pending.back());

@@ -276,6 +276,7 @@
     <ClCompile Include="application\RuntimeUiVerification.cpp" />
     <ClCompile Include="application\RuntimeCaptureVerification.cpp" />
     <ClCompile Include="application\RuntimeFrameExecution.cpp" />
+    <ClCompile Include="application\FrameStorage.cpp" />
     <ClCompile Include="application\RuntimeProductionFrames.cpp" />
     <ClCompile Include="application\RuntimeRuntimeLifecycleVerification.cpp" />
     <ClCompile Include="application\RuntimeRuntimeSurfaceVerification.cpp" />
@@ -802,6 +803,8 @@
     <ClInclude Include="application\RuntimeUiVerification.h" />
     <ClInclude Include="application\RuntimeCaptureVerification.h" />
     <ClInclude Include="application\RuntimeFrameExecution.h" />
+    <ClInclude Include="application\FrameStorage.h" />
+    <ClInclude Include="renderer\rhi\gl\GlUploadPages.h" />
     <ClInclude Include="application\RuntimeProductionFrames.h" />
     <ClInclude Include="framework\RenderRevision.h" />
     <ClInclude Include="application\RuntimeRuntimeLifecycleVerification.h" />

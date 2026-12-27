@@ -37,7 +37,7 @@ python -B tools/t23/analyze.py $run
 
 可用 `--cases editor solar shadows` 和 `--cases pressure` 分批采集。同一负载保持六轮，禁止覆盖原轮。分析器可用 `--groups wall input` 只检查已经完成的组。结果保存在 results 下。wall 的首末截图位于第 1、721 帧，冻结 A 仅提供末帧。wall-intervals.csv 的 intervalMs 是相邻交换返回差值，其余时间列以 ns 计。wall-slow.csv 的 before 包含上一交换返回至场景开始的整个区间，不能全部计为等待。A 的 frameBody 和 B/C 的 scene 覆盖范围不同。
 
-输入测试给当前 GLFW 窗口定向投递鼠标移动消息。时间戳起于引擎回调，止于首次消费该次输入的帧交换返回。只测软件路径，未测鼠标硬件、物理显示或画面响应。真实帧时钟与按帧编号重放的场景动作分开。GPU 查询统计仅采用异步返回并带来源编号的结果。内存模式记录渲染槽构建、绘制和截图各阶段普通 C++ new 的存活请求字节峰值，包括在该阶段创建的缓存。未覆盖驱动内部、直接 malloc 与过对齐分配。GL 上传量仅统计有数据的 glBufferData 和 glBufferSubData 调用。
+输入测试给当前 GLFW 窗口定向投递鼠标移动消息。时间戳起于引擎回调，止于首次消费该次输入的帧交换返回。只测软件路径，未测鼠标硬件、物理显示或画面响应。真实帧时钟与按帧编号重放的场景动作分开。GPU 查询统计仅采用异步返回并带来源编号的结果。内存模式记录渲染槽构建、绘制和截图各阶段 C++ new 的存活请求字节峰值，包括在该阶段创建的缓存。未覆盖驱动内部和直接 malloc。PROD-17 起纳入过对齐 new。GL 上传量仅统计有数据的 glBufferData 和 glBufferSubData 调用。
 
 ## 如何判定
 
@@ -65,3 +65,16 @@ python -B tools/t23/arrival.py $run
 ```
 
 check_prod16.py 检查各负载的配对增量、程序和回执，并按负载要求至少一次稳态场景绘制重叠。追加 `--every-round` 会额外要求每一轮都出现重叠。即使不指定该参数，也会逐项列出无交集的轮次。arrival.py 用独立投递的序号校验慢帧是否把时间转移到回调前。详见 [PROD-16 报告](../../docs/multithread-render/acceptance/prod16-latency-20261227.md)。
+
+## PROD-17　资源保护与故障注入
+
+使用 Release x64。先按前文构建正式版和独立探针，指定一个未使用的测试目录和探针绝对路径。下列命令从仓库根目录执行。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/test_prod17.ps1 -TimeoutCase
+python -B tools/t23/test_evidence.py
+python -B tools/t23/measure.py $run memory --probe $probe
+python -B tools/t23/analyze.py $run --groups memory
+```
+
+-TimeoutCase 额外执行一次 30 秒外部超时。独立目录保存在 audit/run/p17。脚本按已交换帧数判断无进展，测量工具按日志增长监督进程。退出码 1 只在脚本明确注入的失败场景中有效。对带 ResourceSummary 的新日志，检查单槽峰值、页数、退役、截图和回执。memory.csv 的 managed_ 列来自受管资源，原字段保留按构建阶段统计的含义。详情见 [PROD-17 报告](../../docs/multithread-render/acceptance/prod17-resources-20261227.md)。

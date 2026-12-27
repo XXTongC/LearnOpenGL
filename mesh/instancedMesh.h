@@ -90,6 +90,7 @@ namespace GLframework
 			mVisibleRevision = source.mVisibleRevision;
 			mUploadedVisibleCount = mMatrixCapacity;
 		}
+		size_t frozenUploadBytes() const { return sizeof(glm::mat4) * mMatrixCapacity; }
 		void uploadFrozenInstances() { if (mBorrowed) uploadVisibleMatrices(); }
 		inline static thread_local bool deferVisibleUploads = false;
 		InstancedMesh(const InstancedMesh&) = delete;

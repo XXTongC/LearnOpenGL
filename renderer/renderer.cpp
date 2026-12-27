@@ -353,6 +353,8 @@ bool Renderer::precomputeEnvironment(const EnvironmentProfile& profile)
 
 void Renderer::setRenderSlot(RendererFramePassProfile* profile, RendererFrameStats* stats)
 {
+	// No draw list may retain the previous slot after its receipt is issued.
+	if (!profile) mImpl->renderQueue.clear();
 	mImpl->slotProfile = profile;
 	mImpl->slotStats = stats;
 }

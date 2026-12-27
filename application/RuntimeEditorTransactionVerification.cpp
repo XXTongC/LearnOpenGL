@@ -502,6 +502,11 @@ namespace
 			check.require(prepared.ok && candidateId != 0, "prepare-failed");
 			check.require(handoff.stats().blocksPending == kBlocks, "pending-not-tracked");
 
+			std::uint64_t extra{};
+			check.require(handoff.prepare(candidate, "overflow", extra).code == HandoffCode::Busy && extra == 0, "two-candidates");
+			check.require(handoff.f5Stage(extra).code == HandoffCode::Busy && extra == 0, "f5-overlap");
+			check.require(handoff.stats().blocksPending == kBlocks, "second-reservation");
+
 			// While the candidate waits for the swap point, the old document is
 			// edited.
 			const HandoffResult edited = handoff.applyEdit(EditOp{ EditKind::CameraDistance, handoff.content().cameraDistance + 9.0 + static_cast<double>(i) });

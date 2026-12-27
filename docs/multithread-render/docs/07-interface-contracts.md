@@ -214,3 +214,11 @@ Result<T> 成功独占 T，失败含 code、stage、可选 ticket、资源键与
 - `FramePacer` 只交换时间量和序号，预测不授予帧槽。RT 通过互斥量发布节拍和服务耗时，GT 不持锁等待。正常路径无需等待刚提交帧的交换确认。缺槽只等最早在途帧，换景、退出等仍按原边界排空。
 - 阴影缓存使用冻结网格的来源标识。几何或材质替换时更新标识，材质遮罩、实例和变换仍独立检查。文档内程序几何按几何编号和着色器布局复用。阴影流使用独立 VAO，保留相机通道实例数据。
 - [PROD-16 输入延迟复验](../acceptance/prod16-latency-20261227.md) 记录脚本投递、独立到达和系统唤醒时间的不同口径。
+
+## 2026-12-27　PROD-17　资源保护与退出协议
+
+- `FrameStorage::Scope` 只在 GT 冻结 UI、代理树及提取数据时关联实际帧槽。单线程 1 槽、双线程 2 槽，每槽 16 MiB。可跨线程归还，分配前先与剩余额度比较。C++ 分配器元数据、直接 malloc、拾取历史、静态资源与驱动副本独立核算。拒绝时不发布、保留脏标记，重用取模槽前排空旧回执。
+- `GlUploadPages::Frame` 由 GL 所有者取得一页，容量 16 MiB，最多三页。GT 预检实例与 UI 的已知总量。RT 产生的动态数据在每次 GL 复制前校验剩余量，迟到的越界禁止截图和交换并关闭会话。换景前在所有者线程等待退役，超时不进入新代次。独立 GL 完成点不由 CPU 回执替代。
+- `RuntimeVerificationCapture::Reservation` 校验乘法和 32 MiB 上限，只允许一个 RGB8 读回，范围退出释放。控制通道默认和硬上限为 32，邻接 Resize 只保留最新值，可靠消息形成顺序边界，未接受返回 ControlFull。候选准备与 F5 共享一个位置，冲突返回 Busy。
+- `serviceOwner` 只在负载存活期间借用指针。等待按 1 ms 检查平台事件。发生致命错误时停止接收、取消未执行帧并清算，已开始执行的调用返回前不能释放栈或上下文。5 秒告警和 30 秒无进展超时由外部测试监督。
+- `ResourceSummary` 的 cpuPeak 为单槽最高请求字节，uploadPeak 为单页最高写入字节，pagesPeak 为峰值页数，pageWaitNs 为满页等待总纳秒，retiringPeak 为排空时持有完成标记的页数峰值。验收要求 cpuLive、pagesLive、retiring、captureLive、pending 为零，同时检查 ProductionSummary 与实际交换数。

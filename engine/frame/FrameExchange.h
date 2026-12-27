@@ -189,6 +189,8 @@ namespace GL_FRAME
 	{
 		std::function<bool(std::string& why)> threadStart;
 		std::function<void()> threadExit;
+		// Nonblocking event check while GT lends a synchronous payload.
+		void (*checkEvents)() noexcept {};
 	};
 
 	// One terminal receipt per accepted frame (C04 Receipt, M7 subset; M8
@@ -232,7 +234,7 @@ namespace GL_FRAME
 		ExchangeMode mode{ ExchangeMode::Threaded };
 		Id sceneEpoch{ 1 };
 		Id surfaceEpoch{ 1 };
-		std::size_t controlCapacity{ 4 };
+		std::size_t controlCapacity{ 32 };
 		Id firstFrameId{ 0 };          // next frameId = firstFrameId + 1
 		Id firstPublicationSeq{ 0 };   // first publicationSeq = firstPublicationSeq
 	};
@@ -255,6 +257,8 @@ namespace GL_FRAME
 		std::uint64_t staleLeaseRejects{ 0 };
 		std::uint64_t invalidRejects{ 0 };
 		std::uint64_t forgedLeaseRejects{ 0 };
+		std::size_t controlPeak{};
+		std::uint64_t controlCoalesced{};
 		std::uint64_t controlPosted{ 0 };
 		std::uint64_t controlPolled{ 0 };
 		std::uint64_t controlRejected{ 0 };
@@ -448,6 +452,7 @@ namespace GL_FRAME
 		std::deque<std::size_t> order_{};   // publication order of accepted slots
 		std::unordered_map<Id, TicketRecord> tickets_{};
 		std::deque<FrameReceipt> collected_{};
+		bool serviceBusy_{};
 		void (*service_)(void*){};
 		void* serviceData_{};
 		bool serviceRunning_{ false };

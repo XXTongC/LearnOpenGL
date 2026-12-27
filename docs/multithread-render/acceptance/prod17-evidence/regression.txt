@@ -1,0 +1,120 @@
+Release x64 SHA-256 fb992cf0107df7d85a4ea314e2a42b6afa61fa307b999e02c6207107c642ad85
+Probe SHA-256 06a2be72818460174945b6a7aa297af019b0dde56fc206c6abc6c986a3449d85
+single/baseline Ok
+single/editor/T18 Ok
+single/editor/T19 Ok
+single/editor/T20 Ok
+single/queue/T15 Ok
+single/queue/T16 Ok
+single/rhi/T12 Ok
+single/rhi/T13 Ok
+single/rhi/T14 Ok
+single/runtime/T17 Ok
+single/runtime/T21 Ok
+single/scene/T07 Ok
+single/scene/T08 Ok
+single/scene/T09 Ok
+single/time/T04 Ok
+single/time/T05 Ok
+single/time/T06/exact-escape Ok
+single/time/T06/exact-impact Ok
+single/time/T06 Ok
+single/time/T06/smooth-escape Ok
+single/time/T06/smooth-impact Ok
+single/trace/T02/control-off Ok
+single/trace/T02 Ok
+single/trace/T03 Ok
+single/ui/T22 Ok
+single/view/T10 Ok
+single/view/T11 Ok
+threaded/editor/T18 Ok
+threaded/editor/T19 Ok
+threaded/editor/T20 Ok
+threaded/runtime/T17 Ok
+threaded/runtime/T21 Ok
+single FrameRuntimeSubcheck id=T17 sub=full-queue-close passed=yes observed=iters=20,controlFull=20,queueFull=20,published=40,receipts=40,swapped=40,cancelled=0,failed=0,shutdownTrue=20,maxShutdownMs=0,serial=2/3/4/5/6,gl=15/4/0,ctx=1111,own=110,gate=529/529/0,dev=0/1
+threaded FrameRuntimeSubcheck id=T17 sub=full-queue-close passed=yes observed=iters=20,controlFull=20,queueFull=20,published=40,receipts=40,swapped=5,cancelled=35,failed=0,shutdownTrue=20,maxShutdownMs=1,serial=2/3/4/5/6,gl=15/4/0,ctx=1111,own=110,gate=499/499/0,dev=1/0
+frame_exchange
+FrameExchange test: checks=1113 passed=yes
+test_frame_exchange exit=0 passed=yes fails=0
+display_history
+DisplayHistory test: checks=462 passed=yes
+test_display_history exit=0 passed=yes fails=0
+frame_extraction
+FrameExtraction tests passed (736 checks)
+test_frame_extraction exit=0 passed=yes
+frame_trace
+FrameTrace T02/T03 tests passed: delayed source, duplicate/unknown/expired, 8 pending groups, 512 frames, shutdown and CSV
+test_frame_trace exit=0 passed=yes
+test_compare_frame_runs
+compare runs self-test passed=yes checks=121 fails=0
+test_production_frames
+editor-single passed 12 frames
+editor-threaded passed 12 frames
+solar-single passed 12 frames
+solar-threaded passed 12 frames
+meteor-single passed 120 frames
+1 cross-frame world/scene overlaps
+meteor-threaded passed 120 frames
+test_production_replay
+replay-editor-single passed
+replay-editor-threaded passed
+replay-solar-follow-single passed
+replay-solar-follow-threaded passed
+replay-pressure-single passed
+replay-pressure-threaded passed
+cast
+replay-editor-single passed
+replay-editor-threaded passed
+replay-solar-follow-single passed
+replay-solar-follow-threaded passed
+replay-pressure-single passed
+replay-pressure-threaded passed
+FramePressure held=41 published=42 blocked=43 worldCount=42 capacity=2
+ProductionSummary published=120 collected=120 swapped=120 outstanding=0 rejected=0 peak=2 skipped=0 pendingFences=0
+single-cpu.log
+FrameRecovered id=4 dirty=0
+ProductionSummary published=11 collected=11 swapped=11 outstanding=0 rejected=0 peak=1 skipped=0 pendingFences=0
+FrameRejected id=3 reason=cpu live=9184 dirty=1
+single-upload.log
+ProductionSummary published=11 collected=11 swapped=11 outstanding=0 rejected=0 peak=1 skipped=0 pendingFences=0
+FrameRejected id=3 reason=upload live=9184 dirty=0
+single-epoch.log
+EpochDrain epoch=2 cpuLive=0 pagesLive=0 pending=0
+EpochDrain epoch=3 cpuLive=0 pagesLive=0 pending=0
+ProductionSummary published=12 collected=12 swapped=12 outstanding=0 rejected=0 peak=1 skipped=0 pendingFences=0
+single-late-upload.log
+ProductionSummary published=3 collected=3 swapped=2 outstanding=0 rejected=0 peak=1 skipped=0 pendingFences=0
+Frame failed: consumer-exception: upload page overflow or fence failure capture= rejected=0 last=
+single-page-timeout.log
+ProductionSummary published=4 collected=4 swapped=3 outstanding=0 rejected=0 peak=1 skipped=0 pendingFences=0
+Frame failed: consumer-exception: PageWait stopped or timed out capture= rejected=0 last=
+single-rt.log
+ProductionSummary published=3 collected=3 swapped=2 outstanding=0 rejected=0 peak=1 skipped=0 pendingFences=0
+Frame failed: consumer-exception: injected RT exception capture= rejected=0 last=
+single-capture.log
+CaptureRecovery overflow=1 busy=1 writeFailure=1
+ProductionSummary published=12 collected=12 swapped=12 outstanding=0 rejected=0 peak=1 skipped=0 pendingFences=0
+threaded-cpu.log
+FrameRecovered id=4 dirty=0
+ProductionSummary published=11 collected=11 swapped=11 outstanding=0 rejected=0 peak=2 skipped=0 pendingFences=0
+FrameRejected id=3 reason=cpu live=255133 dirty=1
+threaded-upload.log
+ProductionSummary published=11 collected=11 swapped=11 outstanding=0 rejected=0 peak=2 skipped=0 pendingFences=0
+FrameRejected id=3 reason=upload live=255133 dirty=0
+threaded-epoch.log
+EpochDrain epoch=2 cpuLive=0 pagesLive=0 pending=0
+EpochDrain epoch=3 cpuLive=0 pagesLive=0 pending=0
+ProductionSummary published=12 collected=12 swapped=12 outstanding=0 rejected=0 peak=2 skipped=0 pendingFences=0
+threaded-late-upload.log
+ProductionSummary published=3 collected=3 swapped=2 outstanding=0 rejected=0 peak=2 skipped=0 pendingFences=0
+Frame failed: consumer-exception: upload page overflow or fence failure capture= rejected=0 last=
+threaded-page-timeout.log
+ProductionSummary published=5 collected=5 swapped=3 outstanding=0 rejected=0 peak=2 skipped=0 pendingFences=0
+Frame failed: consumer-exception: PageWait stopped or timed out capture= rejected=0 last=
+threaded-rt.log
+ProductionSummary published=3 collected=3 swapped=2 outstanding=0 rejected=0 peak=2 skipped=0 pendingFences=0
+Frame failed: consumer-exception: injected RT exception capture= rejected=0 last=
+threaded-capture.log
+CaptureRecovery overflow=1 busy=1 writeFailure=1
+ProductionSummary published=12 collected=12 swapped=12 outstanding=0 rejected=0 peak=2 skipped=0 pendingFences=0

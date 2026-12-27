@@ -148,6 +148,7 @@ M2/M3 可分别实现纯计算和代理。M5 的命令校验与 M7 的模拟调�
 - [x] T23–T24 用缺轮次、程序散列不符、effective 错误及旧截图检查比较器会拒绝无效结论。先验证不完整样本会暴露问题。落地：`tools/test_compare_frame_runs.ps1` 61 用例/121 checks 全过（含缺轮次、程序散列不符、effective 错误、旧截图、样本不足、资源超限、耐久不合格等拒绝；`CLI` exit 0/1/2 符合）；合成 bundle 自测**不构成 T23 证据**（[M10 记录](../acceptance/m10-independent-acceptance.md) §2）。
 - [x] 按 05 执行 A/B/C 配对，分开测量墙钟、CPU、GPU、真实输入、资源与耐久。[T23 原生复验](../acceptance/t23-native-20261226.md) 记录 1080p 六轮、720p 单轮、逐帧重叠和暂停结果。**已执行，未通过晋级。**
 - [x] [PROD-16 输入延迟复验](../acceptance/prod16-latency-20261227.md)。四组回调至交换的 P95 配对增量均 ≤2 ms。GT 在发布后构建当前帧拾取索引，仍可跨帧推进。单次事件等待配置不超过 2 ms。
-- [ ] 完成冻结版与新单线程的独立对照、资源饱和保护和 T24 人工交互。跟踪独立输入、系统调度超时和轻载重叠。保留原晋级门槛。
+- [x] [PROD-17 资源饱和与异常恢复](../acceptance/prod17-resources-20261227.md)。完成生产路径限额、资源回收、已接受票据的终态检查以及超时监督。设备错误采用退出重启，留存恢复范围与已知限制。
+- [ ] 完成冻结版与新单线程的独立对照和 T24 人工交互。跟踪独立输入、系统调度超时和轻载重叠。保留原晋级门槛。
 - [x] 独立重建跑全部 24 组、原测试与人工清单，提交原始证据位置、分档结论、已知限制和回退演练。未测项保留未测。落地：清空重建 Release/Debug；T01–T22 全量 both × 两配置、T24/write-fail 自动子例双配置、8 步旧路径回归、EvidenceOnly、回退演练（`7c53f42` worktree）；T23 未测、T24 人工清单未签收保留未测；见 [验收报告](../acceptance/lead-m10-accept-release/report.md)、[M10 记录](../acceptance/m10-independent-acceptance.md)、[回退记录](../acceptance/m10-rollback.md)。
 - [x] 提交 `test(frame): 记录双线程独立验收与晋级结论`（`e075c6a`）。默认模式变更、合并原分支和第三线程实验另行决策（保持 `single` 默认）。

@@ -4,6 +4,8 @@
 
 正式入口已支持 GT/RT 跨帧执行。[T23 原生复验](acceptance/t23-native-20261226.md) 已完成本轮测量，未达到默认切换条件。保持 `single` 默认，`threaded` 仅供试用。T24 人工交互尚未签验。
 
+2026-12-27　[PROD-17 资源饱和与异常恢复](acceptance/prod17-resources-20261227.md)。可恢复超限在发布前放弃整帧，设备执行异常按会话退出处理。已验证三页繁忙、场景排空及无进展超时。未切换默认模式。
+
 2026-12-27　[PROD-16 输入延迟复验](acceptance/prod16-latency-20261227.md) 四个负载达到同轮增量目标。压力场景双线程比单线程快 58.91%，输入 P95 配对差为 −5.761 ms。独立消息投递和逐轮重叠另列，保留单线程默认。
 
 工程 `text2-refactor`　·　开发分支 `codex/multithread-render`　·　源分支 `codex/text2-refactor`　·　基线 `389ee34be5788afdad69c99f081dc174cc308b30`

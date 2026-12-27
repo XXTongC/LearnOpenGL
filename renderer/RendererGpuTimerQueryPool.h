@@ -14,6 +14,7 @@ namespace GLframework
 	class RendererGpuTimerQueryPool
 	{
 	public:
+		inline static thread_local bool holdForVerification{};
 		~RendererGpuTimerQueryPool();
 
 		void beginFrame(bool enabled, RendererFrameStats& stats);

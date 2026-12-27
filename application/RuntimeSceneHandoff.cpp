@@ -310,6 +310,7 @@ namespace GL_RUNTIME
 	HandoffResult SceneHandoff::prepare(const SceneContent& candidateContent, const std::string& action, std::uint64_t& candidateId, bool fail)
 	{
 		candidateId = 0;
+		if (stats_.blocksPending) return HandoffResult::failure(HandoffCode::Busy, "candidate-pending");
 		++stats_.candidatesPrepared;
 		if (fail)
 		{
@@ -328,7 +329,8 @@ namespace GL_RUNTIME
 		candidate.action = action;
 		candidate.state = Candidate::State::Prepared;
 		candidate.f5 = false;
-		candidates_.push_back(candidate);
+		candidates_.clear();
+		candidates_.push_back(std::move(candidate));
 
 		// The candidate owns a pending block / proxy set until it is activated
 		// or discarded.
@@ -337,7 +339,7 @@ namespace GL_RUNTIME
 		stats_.proxiesPending += kProxiesPerGeneration;
 		stats_.proxiesAllocated += kProxiesPerGeneration;
 
-		candidateId = candidate.id;
+		candidateId = candidates_.back().id;
 		return HandoffResult::success("prepared");
 	}
 
@@ -495,6 +497,7 @@ namespace GL_RUNTIME
 	HandoffResult SceneHandoff::f5Stage(std::uint64_t& candidateId)
 	{
 		candidateId = 0;
+		if (stats_.blocksPending) return HandoffResult::failure(HandoffCode::Busy, "candidate-pending");
 		if (quarantined_)
 		{
 			return HandoffResult::failure(HandoffCode::Quarantined, "input-quarantined");
@@ -513,7 +516,8 @@ namespace GL_RUNTIME
 		candidate.action = "f5-reload";
 		candidate.state = Candidate::State::Prepared;
 		candidate.f5 = true;
-		candidates_.push_back(candidate);
+		candidates_.clear();
+		candidates_.push_back(std::move(candidate));
 
 		stats_.blocksPending += kBlocksPerGeneration;
 		stats_.blocksAllocated += kBlocksPerGeneration;
@@ -521,7 +525,7 @@ namespace GL_RUNTIME
 		stats_.proxiesAllocated += kProxiesPerGeneration;
 		++stats_.f5Staged;
 
-		candidateId = candidate.id;
+		candidateId = candidates_.back().id;
 		return HandoffResult::success("f5-staged");
 	}
 
